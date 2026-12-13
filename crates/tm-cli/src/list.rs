@@ -384,14 +384,12 @@ pub(crate) fn line_within(view: &IssueView, title_bytes: usize) -> String {
     line
 }
 
-/// A line for each of `violations`, as `tm show` gives them.
 pub(crate) fn write_violations(text: &mut String, violations: &[Violation]) {
     for violation in violations {
         let _ = writeln!(text, "breaks the Scheme: {}", broken(violation));
     }
 }
 
-/// How `violation` breaks the Scheme, as a reader is told it.
 fn broken(violation: &Violation) -> String {
     match violation {
         Violation::MissingField { field } => format!("{field} is required"),
