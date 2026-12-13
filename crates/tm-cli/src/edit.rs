@@ -139,7 +139,7 @@ fn check_parent_types(
         .iter()
         .find(|(field, value)| {
             field == "type"
-                && store.scheme().issue_type(value).is_some()
+                && store.schemes().of(view.project).issue_type(value).is_some()
                 && view.issue_type() != Some(value.as_str())
         })
         .map(|(_, value)| value.as_str());
@@ -202,7 +202,8 @@ pub(crate) fn write(
     } else {
         "give the text to add"
     };
-    let mut values = fields::read_resolved(here, &given, blank)?;
+    let scheme = here.store.schemes().of(view.project).clone();
+    let mut values = fields::read_resolved(here, &scheme, &given, blank)?;
     for (field, value) in &mut values {
         if field == "description" {
             *value = mention::resolve(here, value)?;
@@ -264,8 +265,9 @@ fn check_before_reading(
     actor: &Actor,
     (based_on, reparents): (i64, bool),
 ) -> Result<(), CliError> {
-    let set = fields::resolved(here, &edit.set)?;
-    let mut written = fields::written(here.store.scheme(), view, &set, &edit.unset);
+    let scheme = here.store.schemes().of(view.project);
+    let set = fields::resolved(here, scheme, &edit.set)?;
+    let mut written = fields::written(scheme, view, &set, &edit.unset);
     written.extend(edit.append.iter().map(|(field, _)| field.as_str()));
     if reparents {
         written.push("parent");
@@ -304,7 +306,7 @@ fn refuse_status(reference: &str, edit: &Edit) -> Result<(), CliError> {
 /// the Scheme lacks or computes, one that cannot be cleared, a blank label
 /// to add, or a label both added and removed.
 fn check_flags(store: &Store, view: &IssueView, edit: &Edit) -> Result<(), CliError> {
-    let scheme = store.scheme();
+    let scheme = store.schemes().of(view.project);
     fields::known(
         scheme,
         edit.set.iter().chain(&edit.append).map(|(field, _)| field),
@@ -405,7 +407,7 @@ fn changes(
     appended: &[(String, String)],
     parent: Option<Uuid>,
 ) -> Result<(Vec<Change>, Vec<Changed>), CliError> {
-    let scheme = here.store.scheme();
+    let scheme = here.store.schemes().of(view.project);
     let mut changes = Vec::new();
     let mut report = Vec::new();
     let mut field = |name: &str, after: Value, before: Option<&Value>| {
@@ -474,8 +476,10 @@ fn changes(
         });
     }
     for changed in &mut report {
-        changed.before = fields::shown_value(&here.store, &changed.field, changed.before.take())?;
-        changed.after = fields::shown_value(&here.store, &changed.field, changed.after.take())?;
+        changed.before =
+            fields::shown_value(&here.store, scheme, &changed.field, changed.before.take())?;
+        changed.after =
+            fields::shown_value(&here.store, scheme, &changed.field, changed.after.take())?;
     }
     Ok((changes, report))
 }
@@ -497,7 +501,8 @@ fn unsettable(store: &Store, view: &IssueView, name: &str) -> Result<(), CliErro
         )
         .with("field", name));
     }
-    if let Some(def) = store.scheme().field(name) {
+    let scheme = store.schemes().of(view.project);
+    if let Some(def) = scheme.field(name) {
         if def.field_type.is_multi() {
             return Err(CliError::new(
                 "invalid_value",
@@ -505,10 +510,10 @@ fn unsettable(store: &Store, view: &IssueView, name: &str) -> Result<(), CliErro
             )
             .with("field", name));
         }
-        tm_store::settable(store.scheme(), name)?;
+        tm_store::settable(scheme, name)?;
         store.check_unset(view.id, name)?;
     } else if !view.fields.contains_key(name) {
-        tm_store::settable(store.scheme(), name)?;
+        tm_store::settable(scheme, name)?;
     }
     Ok(())
 }

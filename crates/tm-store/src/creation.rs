@@ -31,9 +31,10 @@ impl Store {
         new: &NewIssue,
     ) -> Result<(Written<Vec<Op>>, Created), StoreError> {
         let issue = Uuid::now_v7();
-        let changes = new.changes(&self.scheme);
+        let scheme = self.schemes.of(project);
+        let changes = new.changes(scheme);
         let active = new.issue_type.as_deref().is_some_and(|issue_type| {
-            status(&changes).and_then(|status| self.scheme.category(issue_type, status))
+            status(&changes).and_then(|status| scheme.category(issue_type, status))
                 == Some(Category::Active)
         });
         let drafts = changes
@@ -47,10 +48,10 @@ impl Store {
             .collect();
         let (written, starts) = match new.parent {
             Some(parent) if active => {
-                let scheme = self.scheme.clone();
+                let schemes = self.schemes.clone();
                 let options = WriteOptions::default();
                 self.append_with_lineage(drafts, parent, &options, |lineage| {
-                    family::start(&scheme, lineage.issues(), lineage, actor)
+                    family::start(&schemes, lineage.issues(), lineage, actor)
                 })?
             }
             _ => (self.append_all(drafts)?, Vec::new()),

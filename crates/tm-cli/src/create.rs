@@ -46,7 +46,7 @@ fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), C
         Some(reference) => Some(here.issue(reference)?),
         None => None,
     };
-    let scheme = here.store.scheme().clone();
+    let scheme = here.store.schemes().of(project).clone();
     fields::known(&scheme, create.set.iter().map(|(field, _)| field))?;
     fields::labels(&create.labels)?;
     fields::several(&scheme, &create.add, &[], |_, _| false)?;
@@ -60,12 +60,13 @@ fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), C
             .into());
         }
         if let Some(parent) = parent {
-            here.store.check_new_parent_type(issue_type, parent)?;
+            here.store
+                .check_new_parent_type(project, issue_type, parent)?;
         }
     }
     // Read once all else is checked, so a mistake keeps the piped text.
     // Stdin is spent once read, so from here on `set` holds what it gave.
-    create.set = fields::read_resolved(here, &create.set, "leave the field out")?;
+    create.set = fields::read_resolved(here, &scheme, &create.set, "leave the field out")?;
     for (field, value) in &mut create.set {
         if field == "description" {
             *value = mention::resolve(here, value)?;

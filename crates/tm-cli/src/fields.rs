@@ -105,11 +105,12 @@ pub(crate) fn typed(scheme: &Scheme, field: &str, value: &str) -> Value {
 /// the id the field stores; a `-` still to be read is left.
 pub(crate) fn resolved(
     here: &Here,
+    scheme: &Scheme,
     set: &[(String, String)],
 ) -> Result<Vec<(String, String)>, CliError> {
     let mut set = set.to_vec();
     for (field, value) in &mut set {
-        if value != "-" && is_reference(here.store.scheme(), field) {
+        if value != "-" && is_reference(scheme, field) {
             *value = here.issue(value.trim())?.to_string();
         }
     }
@@ -120,11 +121,12 @@ pub(crate) fn resolved(
 /// stdin is read, so a mistake keeps the piped text.
 pub(crate) fn read_resolved(
     here: &Here,
+    scheme: &Scheme,
     set: &[(String, String)],
     blank: &str,
 ) -> Result<Vec<(String, String)>, CliError> {
-    let set = resolved(here, set)?;
-    resolved(here, &read_stdin(&set, blank)?)
+    let set = resolved(here, scheme, set)?;
+    resolved(here, scheme, &read_stdin(&set, blank)?)
 }
 
 /// Whether `field` holds an Issue's id: `parent`, or a Scheme field of that type.
@@ -145,9 +147,14 @@ pub(crate) fn referred(store: &Store, id: &str) -> Result<Value, CliError> {
 
 /// A value of `field` as a change line shows it: an Issue reference as
 /// [`referred`] gives it, anything else as it is.
-pub(crate) fn shown_value(store: &Store, field: &str, value: Value) -> Result<Value, CliError> {
+pub(crate) fn shown_value(
+    store: &Store,
+    scheme: &Scheme,
+    field: &str,
+    value: Value,
+) -> Result<Value, CliError> {
     match value {
-        Value::String(id) if is_reference(store.scheme(), field) => referred(store, &id),
+        Value::String(id) if is_reference(scheme, field) => referred(store, &id),
         other => Ok(other),
     }
 }

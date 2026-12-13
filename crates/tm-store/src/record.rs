@@ -11,9 +11,9 @@ use tm_core::Scheme;
 use tm_core::scheme::{FieldType, WAITING_ON};
 use uuid::Uuid;
 
-use crate::StoreError;
 use crate::apply::uuid_from;
 use crate::read::{self, IssueView};
+use crate::{Schemes, StoreError};
 
 /// The source a tm export gives its own Issues.
 pub(crate) const TM_SOURCE: &str = "tm:";
@@ -201,7 +201,7 @@ pub(crate) fn rfc3339(ms: i64) -> Result<String, StoreError> {
 /// transaction.
 pub(crate) fn issue_records(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
 ) -> Result<Vec<IssueRecord>, StoreError> {
     let ids = {
         let mut stmt = conn.prepare("SELECT id FROM issues ORDER BY id")?;
@@ -211,11 +211,11 @@ pub(crate) fn issue_records(
     };
     let keys = project_keys(conn)?;
     let mut places = places(conn)?;
-    read::issues(conn, scheme, &ids)?
+    read::issues(conn, schemes, &ids)?
         .into_iter()
         .map(|view| {
             let place = places.remove(&view.id);
-            issue_record(conn, scheme, &keys, view, place)
+            issue_record(conn, schemes.of(view.project), &keys, view, place)
         })
         .collect()
 }

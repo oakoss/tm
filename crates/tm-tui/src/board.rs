@@ -316,7 +316,7 @@ fn listed(store: &Store, view: &View, actions: &dyn Actions) -> Result<Vec<Colum
     cards(store, &read::in_project(&typed, actions), None, actions)
         .map_err(|why| format!("{}: {why}", view.name))?;
     let lane = lane_field(view);
-    let scheme = store.scheme();
+    let scheme = store.schemes().here();
     let mut filled = Vec::with_capacity(view.columns.len());
     for column in &view.columns {
         let status = scheme
@@ -429,7 +429,9 @@ impl Board {
         let lane = view.and_then(lane_field);
         let read = if let Some(Err(why)) = view.map(parses) {
             Err(why)
-        } else if let Some(field) = lane.filter(|field| store.scheme().field(field).is_none()) {
+        } else if let Some(field) =
+            lane.filter(|field| store.schemes().here().field(field).is_none())
+        {
             Err(format!(
                 "{}: no field {field:?}",
                 view.map_or("", |view| &view.name)
@@ -442,7 +444,8 @@ impl Board {
             cards(store, &filter, lane, actions).map(|cards| {
                 // A filter naming a state may admit done or cancelled
                 // Issues, which need their own columns, not the triage one.
-                let mut columns = columns(store.scheme(), self.all || names_a_state(&typed));
+                let mut columns =
+                    columns(store.schemes().here(), self.all || names_a_state(&typed));
                 for card in cards {
                     if let Some(at) = place(&columns, &card.status) {
                         columns[at].cards.push(card);
@@ -470,7 +473,7 @@ impl Board {
             .get(self.column)
             .map(|column| column.status.clone());
         self.lanes = match self.view.as_ref().and_then(lane_field) {
-            Some(field) => lanes(store.scheme(), field, &mut filled),
+            Some(field) => lanes(store.schemes().here(), field, &mut filled),
             None => Vec::new(),
         };
         self.columns = filled;

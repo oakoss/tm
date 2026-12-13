@@ -288,12 +288,12 @@ impl Store {
             paths,
         };
         let draft = self.claim_draft(actor.clone(), issue, take(None, Vec::new()))?;
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let mut made = T::default();
         let mut kept = None;
         let written = self.append_with(Vec::new(), |tx, at_ms| {
             let held = current(tx, issue)?;
-            let (more, out) = extend(&crate::family::lineage(tx, &scheme, issue, at_ms)?);
+            let (more, out) = extend(&crate::family::lineage(tx, &schemes, issue, at_ms)?);
             made = out;
             // Taken again when it is to cover other files.
             if let Some(own) = held.as_ref().filter(|held| {

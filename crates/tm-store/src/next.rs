@@ -40,7 +40,7 @@ impl Store {
         taking: impl Into<Taking>,
         extend: impl FnOnce(&Lineage) -> (Vec<Draft>, T),
     ) -> Result<Written<Option<Next<T>>>, StoreError> {
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let writer = actor.clone();
         let Taking {
             ttl_ms,
@@ -51,15 +51,15 @@ impl Store {
         let mut chosen = None;
         let mut made = T::default();
         let written = self.append_with(Vec::new(), |tx, at_ms| {
-            let blocks = open_blocks(tx, &scheme)?;
-            for view in crate::read::issues(tx, &scheme, candidates)? {
+            let blocks = open_blocks(tx, &schemes)?;
+            for view in crate::read::issues(tx, &schemes, candidates)? {
                 let todo = view.category == Some(Category::Todo);
-                if !todo || !passed_over(tx, &scheme, &view, &blocks, at_ms)?.is_empty() {
+                if !todo || !passed_over(tx, &schemes, &view, &blocks, at_ms)?.is_empty() {
                     continue;
                 }
                 let twice = || StoreError::Corrupt("tm next began two Issues".into());
                 let extend = extend.take().ok_or_else(twice)?;
-                let (begin, out) = extend(&crate::family::lineage(tx, &scheme, view.id, at_ms)?);
+                let (begin, out) = extend(&crate::family::lineage(tx, &schemes, view.id, at_ms)?);
                 made = out;
                 chosen = Some(view.id);
                 let mut drafts = Vec::with_capacity(begin.len() + 1);

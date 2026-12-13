@@ -2,12 +2,12 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
-use tm_core::{Change, ProjectId, Scheme, Subject, memory, shortlist};
+use tm_core::{Change, ProjectId, Subject, memory, shortlist};
 use uuid::Uuid;
 
 use super::{Restore, Target, UndoPlan};
-use crate::StoreError;
 use crate::apply::issue_project;
+use crate::{Schemes, StoreError};
 
 /// The record a restore writes to, as read before it.
 pub(super) enum Record {
@@ -94,14 +94,14 @@ impl Record {
     pub(super) fn state(
         &self,
         conn: &Connection,
-        scheme: &Scheme,
+        schemes: &Schemes,
         (id, field, elem): (Uuid, &str, &str),
     ) -> Result<Value, StoreError> {
         match self {
             Self::List(_) => list_state(conn, id, field, elem),
             Self::Memory(memory) => memory_state(memory, field),
             Self::Notification { .. } => read_state(conn, id),
-            Self::Issue => super::current_state(conn, scheme, id, field, elem),
+            Self::Issue => super::current_state(conn, schemes, id, field, elem),
         }
     }
 

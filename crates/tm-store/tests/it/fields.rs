@@ -971,7 +971,7 @@ fn a_parent_its_type_does_not_allow_is_refused_either_way_round() {
         ..new
     };
     let mut drafts: Vec<_> = under_epic
-        .changes(store.scheme())
+        .changes(store.schemes().here())
         .into_iter()
         .map(|change| draft(fresh, change))
         .collect();

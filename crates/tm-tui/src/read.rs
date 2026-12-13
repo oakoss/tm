@@ -27,7 +27,7 @@ impl Read {
     pub(crate) fn moves(&self, store: &Store) -> Vec<crate::picker::Choice> {
         let from = self.view.fields.get("status").and_then(Value::as_str);
         self.view
-            .workflow(store.scheme())
+            .workflow(store.schemes().of(self.view.project))
             .map_or_else(Vec::new, |workflow| {
                 let allowed: Vec<_> = workflow
                     .statuses

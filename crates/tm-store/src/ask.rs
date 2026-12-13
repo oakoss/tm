@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use tm_core::op::ClaimAction;
 use tm_core::scheme::WAITING_ON;
-use tm_core::{Actor, Change, Op};
+use tm_core::{Actor, Change, Op, ProjectId};
 use uuid::Uuid;
 
 use crate::apply::issue_project;
@@ -45,7 +45,7 @@ impl Store {
                 body: question.to_owned(),
                 options: options.to_vec(),
             }),
-            draft(self.waiting_on(Some(of))),
+            draft(self.waiting_on(project, Some(of))),
         ];
         if let Some(held) = held {
             drafts.push(draft(Change::Claim {
@@ -57,10 +57,10 @@ impl Store {
                 },
             }));
         }
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let drafts = drafts.into_iter().map(|draft| (draft, None)).collect();
         self.append_with(drafts, |tx, now_ms| {
-            if crate::shortlist::finished(tx, &scheme, issue)? {
+            if crate::shortlist::finished(tx, schemes.of_issue(tx, issue)?, issue)? {
                 return Err(invalid_wait(
                     "cannot wait on anyone once the Issue is finished",
                 ));
@@ -131,7 +131,10 @@ impl Store {
             subject: issue,
             change,
         };
-        let drafts = vec![(draft(change), None), (draft(self.waiting_on(None)), None)];
+        let drafts = vec![
+            (draft(change), None),
+            (draft(self.waiting_on(project, None)), None),
+        ];
         let guard = |tx: &rusqlite::Transaction<'_>, _| {
             // That it still waits at all is the write's own check.
             let open = read::open_question(tx, issue)?.map(|asked| asked.id);
@@ -164,9 +167,10 @@ impl Store {
         read::settled(&self.conn, claim)
     }
 
-    fn waiting_on(&self, who: Option<&str>) -> Change {
+    fn waiting_on(&self, project: ProjectId, who: Option<&str>) -> Change {
         let label = self
-            .scheme
+            .schemes
+            .of(project)
             .field(WAITING_ON)
             .map_or_else(|| WAITING_ON.to_owned(), |field| field.label.clone());
         Change::SetField {

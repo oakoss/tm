@@ -46,13 +46,14 @@ pub(crate) fn report(
                 )
             }
             ParentOutcome::Lacking { to, fields } => {
+                let scheme = store.scheme_of(start.id)?;
                 let fix = ["tm", "edit", name.as_str()]
                     .map(crate::fields::quoted)
                     .into_iter()
                     .chain(
                         fields
                             .iter()
-                            .map(|field| crate::fields::placeholder(store.scheme(), field)),
+                            .map(|field| crate::fields::placeholder(&scheme, field)),
                     );
                 format!(
                     "{} requires {}; {}",
@@ -112,7 +113,8 @@ pub(crate) fn next(
         (Category::Done, "closing")
     };
     let from = Some(text(&parent, "status")).filter(|status| !status.is_empty());
-    let to = match first(store.scheme(), text(&parent, "type"), from, category) {
+    let scheme = store.schemes().of(parent.project);
+    let to = match first(scheme, text(&parent, "type"), from, category) {
         Ok(to) => to,
         Err(no) => {
             warnings.push(format!("tm cannot suggest {verb} {key}: {}", no.told()));

@@ -76,7 +76,7 @@ fn shown(at: &Place, here: here::Here) -> Result<Result<tm_tui::Ended, CliError>
     // file, so the list's reader is opened again on each change, and first
     // after the watch starts, so no change between the two is missed.
     let snapshot = here.snapshot.is_some();
-    let scheme = std::sync::Arc::clone(here.store.scheme());
+    let schemes = here.store.schemes().clone();
     let workspace = here.workspace;
     let open = || {
         let store = if snapshot {
@@ -84,7 +84,7 @@ fn shown(at: &Place, here: here::Here) -> Result<Result<tm_tui::Ended, CliError>
         } else {
             Store::open_existing(&workspace.store_path(), workspace.id)
         };
-        store.map(|store| store.with_scheme(std::sync::Arc::clone(&scheme)))
+        store.map(|store| store.with_schemes(schemes.clone()))
     };
     let mut watch = watch::watch()?;
     let store = open()?;

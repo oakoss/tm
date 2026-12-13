@@ -7,7 +7,9 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::Scheme;
 use tm_core::scheme::{Category, FieldType, Status, WAITING_ON};
-use tm_store::{ClaimState, CommentRole, CommentView, IssueView, LinkView, Store, StoreError};
+use tm_store::{
+    ClaimState, CommentRole, CommentView, IssueView, LinkView, Schemes, Store, StoreError,
+};
 use uuid::Uuid;
 
 use crate::claim::{self, claim_json};
@@ -109,7 +111,7 @@ pub(crate) fn render_with(
             })
             .collect();
         let comments = shown_comments(store, &view, limit, named)?;
-        let children = count_children(store.scheme(), &store.children(id)?);
+        let children = count_children(store.schemes(), &store.children(id)?);
         let membership = membership(store, &view)?;
         let version = store.issue_version(id)?;
         let sessions = store.sessions(id)?;
@@ -123,7 +125,8 @@ pub(crate) fn render_with(
         ))
     })?;
     let ((comments, earlier), children, membership, version, sessions) = below;
-    let moves = moves_to(store.scheme(), &view);
+    let scheme = store.schemes().of(view.project);
+    let moves = moves_to(scheme, &view);
     let mut fields = view.fields.clone();
     fields.remove("shortlist");
     fields.remove("shortlist_rank");
@@ -158,7 +161,7 @@ pub(crate) fn render_with(
         .unwrap_or("");
     let mut text = format!("{name}  {}\n", printable(title));
     for (field, value) in fields.iter().filter(|(field, _)| *field != "title") {
-        write_field(&mut text, store, field, value, referred.get(field));
+        write_field(&mut text, scheme, field, value, referred.get(field));
         if field == "status" && !moves.is_empty() {
             let _ = writeln!(text, "moves to: {}", moves_line(&moves));
         }
@@ -370,13 +373,12 @@ fn link_line(link: &LinkView, other: Option<&IssueView>) -> String {
 /// local time, and text of several lines indented under the field's name.
 fn write_field(
     text: &mut String,
-    store: &Store,
+    scheme: &Scheme,
     field: &str,
     value: &Value,
     referred: Option<&Value>,
 ) {
-    let instant = store
-        .scheme()
+    let instant = scheme
         .field(field)
         .filter(|def| def.field_type == FieldType::Datetime)
         .and(value.as_i64());
@@ -549,7 +551,7 @@ impl Children {
 /// Where a Status sorts: by category, then later in its Workflow first.
 type Place = (u8, Reverse<usize>);
 
-fn count_children(scheme: &Scheme, children: &[IssueView]) -> Children {
+fn count_children(schemes: &Schemes, children: &[IssueView]) -> Children {
     let mut by_status: Vec<(Place, Option<String>, usize)> = Vec::new();
     let mut archived = 0;
     for child in children {
@@ -567,7 +569,7 @@ fn count_children(scheme: &Scheme, children: &[IssueView]) -> Children {
             Some(Category::Cancelled) => 4,
         };
         let place = child
-            .workflow(scheme)
+            .workflow(schemes.of(child.project))
             .and_then(|workflow| {
                 workflow
                     .statuses
@@ -604,7 +606,7 @@ fn referred(store: &Store, view: &IssueView) -> Result<BTreeMap<String, Value>, 
     let mut referred = BTreeMap::new();
     for (field, value) in &view.fields {
         if let Some(id) = value.as_str()
-            && fields::is_reference(store.scheme(), field)
+            && fields::is_reference(store.schemes().of(view.project), field)
         {
             referred.insert(field.clone(), fields::referred(store, id)?);
         }
@@ -674,7 +676,7 @@ mod tests {
 
     #[test]
     fn children_order_the_same_whatever_order_they_are_read_in() {
-        let scheme = Scheme::built_in();
+        let schemes = Schemes::one(Scheme::built_in());
         let mut children = vec![
             // An undefined type has no category.
             child("gone", Some("done"), None),
@@ -685,12 +687,12 @@ mod tests {
             child("task", None, None),
         ];
         let line = "Children: 2 done, 1 in_progress, 1 with no status, 1 blocked, 1 cancelled";
-        let counted = count_children(&scheme, &children);
+        let counted = count_children(&schemes, &children);
         assert_eq!(counted.line().as_deref(), Some(line));
         let unset = json!({ "status": null, "count": 1 });
         assert_eq!(counted.json()["by_status"][2], unset);
         children.reverse();
-        let reversed = count_children(&scheme, &children);
+        let reversed = count_children(&schemes, &children);
         assert_eq!(reversed.line().as_deref(), Some(line));
     }
 }

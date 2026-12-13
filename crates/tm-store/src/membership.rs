@@ -5,7 +5,7 @@
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tm_core::filter::{Context, OPEN, parse, resolve};
+use tm_core::filter::{Context, OPEN, parse};
 use tm_core::link::BLOCKS;
 use tm_core::scheme::{Category, MoveGap, Scheme, WAITING_ON};
 use tm_core::{Actor, Change, Op, ProjectId, rank};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::apply::uuid_from;
 use crate::read::IssueView;
-use crate::{Draft, Named, Shortlist, Store, StoreError, query};
+use crate::{Draft, Named, Schemes, Shortlist, Store, StoreError, query};
 
 /// Where Issues go on a Short-list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,10 +108,10 @@ impl Store {
         let now_ms = self.utc_ms()?;
         self.read(|store| {
             let views = store.issues(issues)?;
-            let blocks = open_blocks(&store.conn, &store.scheme)?;
+            let blocks = open_blocks(&store.conn, &store.schemes)?;
             let mut members = Vec::with_capacity(views.len());
             for view in views {
-                let passed_over = passed_over(&store.conn, &store.scheme, &view, &blocks, now_ms)?;
+                let passed_over = passed_over(&store.conn, &store.schemes, &view, &blocks, now_ms)?;
                 members.push(Member {
                     issue: view,
                     passed_over,
@@ -163,13 +163,13 @@ impl Store {
         issues: &[Uuid],
         at: Place,
     ) -> Result<Placed, StoreError> {
-        let (scheme, writer) = (self.scheme.clone(), actor.clone());
+        let (schemes, writer) = (self.schemes.clone(), actor.clone());
         let mut from = Vec::new();
         let ops = self.append_with(Vec::new(), |tx, _| {
             let list = live(tx, list)?;
-            let drafts = placing(tx, &scheme, &writer, &list, issues, at, true)?;
+            let drafts = placing(tx, &schemes, &writer, &list, issues, at, true)?;
             for issue in distinct(issues) {
-                match list_of(tx, &scheme, issue) {
+                match list_of(tx, &schemes, issue) {
                     Ok(was) if was != list.id => from.push((issue, was)),
                     Ok(_) | Err(StoreError::NotOnShortlist(_)) => {}
                     Err(err) => return Err(err),
@@ -195,12 +195,12 @@ impl Store {
         issue: Uuid,
         at: Place,
     ) -> Result<Placed, StoreError> {
-        let (scheme, writer) = (self.scheme.clone(), actor.clone());
+        let (schemes, writer) = (self.schemes.clone(), actor.clone());
         let mut from = Vec::new();
         let ops = self.append_with(Vec::new(), |tx, _| {
-            let list = live(tx, list_of(tx, &scheme, issue)?)?;
+            let list = live(tx, list_of(tx, &schemes, issue)?)?;
             from.push((issue, list.id));
-            placing(tx, &scheme, &writer, &list, &[issue], at, false)
+            placing(tx, &schemes, &writer, &list, &[issue], at, false)
         })?;
         Ok(Placed {
             ops: ops.unpassed(),
@@ -219,13 +219,13 @@ impl Store {
         actor: &Actor,
         issues: &[Uuid],
     ) -> Result<Placed, StoreError> {
-        let (scheme, writer) = (self.scheme.clone(), actor.clone());
+        let (schemes, writer) = (self.schemes.clone(), actor.clone());
         let mut from = Vec::new();
         let ops = self.append_with(Vec::new(), |tx, _| {
             let mut drafts = Vec::new();
             for issue in distinct(issues) {
-                from.push((issue, list_of(tx, &scheme, issue)?));
-                let project = view(tx, &scheme, issue)?.project;
+                from.push((issue, list_of(tx, &schemes, issue)?));
+                let project = view(tx, &schemes, issue)?.project;
                 for field in ["shortlist", "shortlist_rank"] {
                     drafts.push(draft(&writer, project, issue, field, Value::Null));
                 }
@@ -245,15 +245,15 @@ fn live(conn: &Connection, list: Uuid) -> Result<Shortlist, StoreError> {
         .ok_or(StoreError::UnknownShortlist(list))
 }
 
-fn view(conn: &Connection, scheme: &Scheme, issue: Uuid) -> Result<IssueView, StoreError> {
-    crate::read::issues(conn, scheme, &[issue])?
+fn view(conn: &Connection, schemes: &Schemes, issue: Uuid) -> Result<IssueView, StoreError> {
+    crate::read::issues(conn, schemes, &[issue])?
         .pop()
         .ok_or(StoreError::UnknownIssue(issue))
 }
 
 /// The list `issue` reads as a member of.
-fn list_of(conn: &Connection, scheme: &Scheme, issue: Uuid) -> Result<Uuid, StoreError> {
-    view(conn, scheme, issue)?
+fn list_of(conn: &Connection, schemes: &Schemes, issue: Uuid) -> Result<Uuid, StoreError> {
+    view(conn, schemes, issue)?
         .fields
         .get("shortlist")
         .and_then(Value::as_str)
@@ -273,7 +273,7 @@ fn key(conn: &Connection, issue: Uuid) -> Result<String, StoreError> {
 /// cap leave, respaces the whole list in the same batch.
 fn placing(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     actor: &Actor,
     list: &Shortlist,
     issues: &[Uuid],
@@ -308,7 +308,7 @@ fn placing(
             index + usize::from(matches!(at, Place::After(_)))
         }
     };
-    let views = crate::read::issues(conn, scheme, &issues)?;
+    let views = crate::read::issues(conn, schemes, &issues)?;
     if let Some(missing) = issues.iter().find(|id| !views.iter().any(|v| v.id == **id)) {
         return Err(StoreError::UnknownIssue(*missing));
     }
@@ -336,7 +336,7 @@ fn placing(
         .chain(rest[at..].iter().map(|(id, _)| *id))
         .collect();
     let off_list_refused = if adding { joining.as_slice() } else { &[] };
-    blocker_order(conn, scheme, &order, &views, off_list_refused)?;
+    blocker_order(conn, schemes, &order, &views, off_list_refused)?;
 
     let mut drafts = Vec::new();
     for (issue, rank) in ranks(&rest, at, &issues, &order)? {
@@ -362,12 +362,12 @@ fn placing(
 /// that became blocked later stays where it is.
 fn blocker_order(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     order: &[Uuid],
     placed: &[IssueView],
     off_list_refused: &[Uuid],
 ) -> Result<(), StoreError> {
-    let blocks = open_blocks(conn, scheme)?;
+    let blocks = open_blocks(conn, schemes)?;
     let index = |id: Uuid| order.iter().position(|member| *member == id);
     let refuse = |view: &IssueView, reason: String| StoreError::CannotJoin {
         issue: named(view),
@@ -406,11 +406,12 @@ fn blocker_order(
 /// take read this one function, so they cannot disagree.
 pub(crate) fn passed_over(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     view: &IssueView,
     blocks: &[(Uuid, Uuid)],
     now_ms: i64,
 ) -> Result<Vec<PassedOver>, StoreError> {
+    let scheme = schemes.of(view.project);
     let mut passed_over = Vec::new();
     if blocks.iter().any(|(_, blocked)| *blocked == view.id) {
         passed_over.push(PassedOver::Blocked);
@@ -475,9 +476,9 @@ pub(crate) fn cannot_start(scheme: &Scheme, view: &IssueView) -> bool {
 /// whatever the Issue it blocks.
 pub(crate) fn open_blocks(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
 ) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
-    let open = resolve(&parse(OPEN)?, scheme, Context { me: None })?;
+    let open = schemes.resolve(&parse(OPEN)?, Context { me: None })?;
     let (sql, params) = query::blocks_from_open(&open, BLOCKS);
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {

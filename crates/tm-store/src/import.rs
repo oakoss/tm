@@ -230,7 +230,7 @@ impl Store {
         runner: &Actor,
     ) -> Result<RecordsImported, StoreError> {
         for (line, record) in &parsed.issues {
-            check_record(&self.scheme, record)
+            check_record(self.schemes.of_key(&self.conn, &record.project)?, record)
                 .map_err(|cause| refused(*line, &record.source, cause, (&[], &[])))?;
         }
         crate::import_list::check_lists(parsed)?;
@@ -308,20 +308,19 @@ impl Store {
         now: WallTime,
     ) -> Result<(RecordOutcome, Option<Uuid>), StoreError> {
         let new = Uuid::now_v7();
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let plan = |conn: &Connection| -> Result<(Uuid, bool, Plan), StoreError> {
-            Ok(match find(conn, &record.source)? {
-                Some(issue) => (
-                    issue,
-                    false,
-                    update_plan(conn, &scheme, record, issue, runner, now)?,
-                ),
-                None => (
-                    new,
-                    true,
-                    create_plan(conn, &scheme, record, new, runner, now)?,
-                ),
-            })
+            if let Some(issue) = find(conn, &record.source)? {
+                let scheme = schemes.of_issue(conn, issue)?;
+                let plan = update_plan(conn, scheme, record, issue, runner, now)?;
+                return Ok((issue, false, plan));
+            }
+            let scheme = schemes.of_key(conn, &record.project)?;
+            Ok((
+                new,
+                true,
+                create_plan(conn, scheme, record, new, runner, now)?,
+            ))
         };
         let (issue, created, mut planned) = plan(&self.conn)?;
         // Read inside the write, so another writer's move is not taken for
@@ -373,7 +372,7 @@ impl Store {
         (runner, now): (&Actor, WallTime),
     ) -> Result<(), StoreError> {
         let (issue, created) = (outcome.issue, outcome.created);
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let plan = |conn: &Connection| {
             let writer = Writer::of(record, created, runner, now)?;
             let target = Relations {
@@ -381,7 +380,13 @@ impl Store {
                 listed,
                 detach,
             };
-            relations_plan(conn, &scheme, record, &target, &writer)
+            relations_plan(
+                conn,
+                schemes.of_issue(conn, issue)?,
+                record,
+                &target,
+                &writer,
+            )
         };
         let planned = plan(&self.conn)?;
         let ops = self.write_plan(&planned, issue, |conn| plan(conn).map(Some))?;
@@ -877,7 +882,7 @@ pub(crate) fn adopted(conn: &Connection, source: &str, issue: Uuid) -> Result<bo
 }
 
 fn view(conn: &Connection, scheme: &Scheme, issue: Uuid) -> Result<IssueView, StoreError> {
-    read::issues(conn, scheme, &[issue])?
+    read::issues_under(conn, scheme, &[issue])?
         .pop()
         .ok_or(StoreError::UnknownIssue(issue))
 }

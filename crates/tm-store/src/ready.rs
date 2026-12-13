@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use tm_core::ProjectId;
-use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse, resolve};
+use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
 use tm_core::link::BLOCKS;
 use uuid::Uuid;
 
@@ -42,7 +42,9 @@ impl Store {
         let now_ms = self.utc_ms()?;
         self.read(|store| {
             let category = |filter: &str| {
-                resolve(&parse(filter)?, &store.scheme, Context { me: None })
+                store
+                    .schemes
+                    .resolve(&parse(filter)?, Context { me: None })
                     .map_err(StoreError::from)
             };
             let mut todo = category("category:todo")?;
@@ -64,9 +66,11 @@ impl Store {
                 .map(|id| uuid_from(&id?))
                 .collect::<Result<Vec<_>, _>>()?;
             // Workflow transitions are no column, so these are judged as read.
-            let stuck: HashSet<Uuid> = crate::read::issues(&store.conn, &store.scheme, &ready)?
+            let stuck: HashSet<Uuid> = crate::read::issues(&store.conn, &store.schemes, &ready)?
                 .iter()
-                .filter(|view| crate::membership::cannot_start(&store.scheme, view))
+                .filter(|view| {
+                    crate::membership::cannot_start(store.schemes.of(view.project), view)
+                })
                 .map(|view| view.id)
                 .collect();
             let ready: Vec<Uuid> = ready.into_iter().filter(|id| !stuck.contains(id)).collect();
@@ -115,7 +119,7 @@ impl Store {
 
     /// `(blocker, blocked)` for each `blocks` Link whose both ends are open.
     fn blocks_between_open(&self) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
-        let open = resolve(&parse(OPEN)?, &self.scheme, Context { me: None })?;
+        let open = self.schemes.resolve(&parse(OPEN)?, Context { me: None })?;
         let (sql, params) = query::open_blocks(&open, BLOCKS);
         let mut stmt = self.conn.prepare(&sql)?;
         let mut blocks = Vec::new();
@@ -141,7 +145,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tm-store-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("store.db")).unwrap();
-        let open = resolve(&parse(OPEN).unwrap(), &store.scheme, Context { me: None }).unwrap();
+        let open = store
+            .schemes
+            .resolve(&parse(OPEN).unwrap(), Context { me: None })
+            .unwrap();
         let (sql, params) = query::open_blocks(&open, BLOCKS);
         let plan: Vec<String> = store
             .conn
@@ -165,12 +172,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tm-store-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open(&dir.join("store.db")).unwrap();
-        let resolved = resolve(
-            &parse("is:blocked").unwrap(),
-            &store.scheme,
-            Context { me: None },
-        )
-        .unwrap();
+        let resolved = store
+            .schemes
+            .resolve(&parse("is:blocked").unwrap(), Context { me: None })
+            .unwrap();
         let (sql, params) = query::compile(&resolved);
         let plan: Vec<String> = store
             .conn

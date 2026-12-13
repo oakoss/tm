@@ -155,7 +155,7 @@ impl Store {
                 write_line(out, &Record::Op(Box::new(op_record(row)?)))?;
                 ops += 1;
             }
-            let issues = issue_records(&store.conn, &store.scheme)?;
+            let issues = issue_records(&store.conn, &store.schemes)?;
             let count = issues.len();
             for issue in issues {
                 write_line(out, &Record::Issue(Box::new(issue)))?;
