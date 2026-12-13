@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use tm_store::workspace::{RepoFile, Workspace};
+use tm_core::Actor;
+use tm_store::workspace::{PathProject, RepoFile, Workspace};
 
 use crate::support::{Scratch, data, doc, initialized, tm, tm_piped};
 
@@ -18,6 +19,57 @@ fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
 fn repo_scheme(repo: &Path, text: &str) {
     fs::create_dir_all(repo.join(".config/tm")).unwrap();
     fs::write(repo.join(".config/tm/scheme.toml"), text).unwrap();
+}
+
+/// A repo mapping its root to TM and `tui/` to TUI, whose Scheme alone has
+/// the fields `area` and `urgent`; returns the repo and `tui/`.
+fn two_projects(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let (repo, mut store, _) = initialized(scratch);
+    store
+        .create_project(&Actor::human("jace"), "TUI", "Terminal UI")
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "tui".into(),
+        project: "TUI".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(
+        &repo,
+        "[projects.TUI.fields.area]\ntype = \"number\"\n[projects.TUI.fields.urgent]\ntype = \"boolean\"\n",
+    );
+    let tui = repo.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    (repo, tui)
+}
+
+#[test]
+fn an_issue_is_checked_and_read_by_its_own_projects_scheme_from_another_projects_directory() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    let new = |dir: &Path, args: &[&str]| {
+        let args = [&["create", "--type", "task", "--title", "t"][..], args].concat();
+        let out = tm(&scratch, dir, &args);
+        assert!(out.status.success(), "{out:?}");
+    };
+    new(&repo, &[]);
+    new(&tui, &["--set", "urgent=true"]);
+
+    let edited = tm(&scratch, &repo, &["edit", "TUI-1", "--set", "area=4"]);
+    assert!(edited.status.success(), "{edited:?}");
+    let shown = data(&tm(&scratch, &repo, &["--json", "show", "TUI-1"]));
+    assert_eq!(shown["fields"]["urgent"], json!(true), "{shown}");
+    assert_eq!(shown["fields"]["area"], json!(4), "{shown}");
+
+    let refused = tm(
+        &scratch,
+        &tui,
+        &["--json", "edit", "TM-1", "--set", "area=4"],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(doc(&refused)["error"], "unknown_field", "{refused:?}");
 }
 
 #[test]

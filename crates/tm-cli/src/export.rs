@@ -251,8 +251,10 @@ pub(crate) fn import_records(
         let target = workspace::locate(&home, &found)?;
         let staged = Staged::new(&std::env::temp_dir())?;
         tm_store::copy_store(&target.store_path(), &staged.store())?;
-        let scheme = here::scheme_at(&found, &target, &cwd)?;
-        let mut copy = Store::open_existing(&staged.store(), target.id)?.with_scheme(scheme);
+        let all = here::schemes_at(&found, &target, &cwd)?;
+        let copy = Store::open_existing(&staged.store(), target.id)?;
+        let schemes = here::by_project(&copy, all)?;
+        let mut copy = copy.with_schemes(schemes);
         // The copy's batches, on success or refusal, are gone with it.
         let key = project(&copy)?;
         let (mut imported, dropped) = write(&mut copy, &key).map_err(|err| match err {
