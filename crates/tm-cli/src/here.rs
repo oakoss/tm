@@ -617,6 +617,26 @@ impl Here {
         mapped_project(&self.store, &self.found, &self.cwd).map(|(project, _)| project)
     }
 
+    /// Every Project the repo file maps, by its key and its paths', with its
+    /// current key, which a retired key the file still names resolves to:
+    /// those whose Scheme files this repo reads. A key the Workspace lacks
+    /// is left out.
+    pub(crate) fn repo_projects(&self) -> Result<Vec<(ProjectId, String)>, StoreError> {
+        let file = &self.found.file;
+        let keys =
+            std::iter::once(&file.project).chain(file.paths.iter().map(|path| &path.project));
+        let mut projects: Vec<(ProjectId, String)> = Vec::new();
+        for key in keys {
+            if let Some(id) = self.store.project_by_key(key)?
+                && !projects.iter().any(|(held, _)| *held == id)
+            {
+                let current = self.store.project_key(id)?.unwrap_or_else(|| key.clone());
+                projects.push((id, current));
+            }
+        }
+        Ok(projects)
+    }
+
     /// Records git's `user.name` as the name of the person writing as git's
     /// `user.email` (ADR 0019), once their command has written: a dry run or
     /// a refusal leaves the log as it was. Under `TM_ACTOR` or as an Agent
