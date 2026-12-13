@@ -93,6 +93,32 @@ impl Edit {
             if_version,
         }
     }
+
+    /// `tm edit ISSUE` giving `field` the value `value` by the flag that
+    /// takes it: `--label`, `--parent`, `--add` for a field of several
+    /// values, else `--set`.
+    pub(crate) fn giving(issue: &str, field: &str, value: &str, multi: bool) -> Self {
+        let mut edit = Self::field(issue, field, Some(value), None);
+        match field {
+            "labels" => edit.labels = vec![value.to_owned()],
+            "parent" => edit.parent = Some(value.to_owned()),
+            _ if multi => edit.add = std::mem::take(&mut edit.set),
+            _ => return edit,
+        }
+        edit.set.clear();
+        edit
+    }
+
+    /// `tm edit ISSUE --remove FIELD=ELEM` for each of `elements`.
+    pub(crate) fn removing(issue: &str, field: &str, elements: &[String]) -> Self {
+        let mut edit = Self::field(issue, field, None, None);
+        edit.unset.clear();
+        edit.remove = elements
+            .iter()
+            .map(|elem| (field.to_owned(), elem.clone()))
+            .collect();
+        edit
+    }
 }
 
 /// `--set FIELD=VALUE`. Labels and parent have their own flags; a Status is
@@ -572,6 +598,31 @@ pub(crate) fn summary(change: &Changed) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_given_by_the_one_flag_its_field_takes() {
+        let given = |field, multi| {
+            let edit = Edit::giving("TM-1", field, "v", multi);
+            let filled = [
+                ("set", !edit.set.is_empty()),
+                ("label", !edit.labels.is_empty()),
+                ("parent", edit.parent.is_some()),
+                ("add", !edit.add.is_empty()),
+            ];
+            let filled: Vec<&str> = (filled.iter())
+                .filter(|(_, filled)| *filled)
+                .map(|(flag, _)| *flag)
+                .collect();
+            filled
+        };
+        assert_eq!(given("area", false), ["set"]);
+        assert_eq!(given("labels", true), ["label"]);
+        assert_eq!(given("parent", false), ["parent"]);
+        assert_eq!(given("paths", true), ["add"]);
+        let removing = Edit::removing("TM-1", "paths", &["a".into(), "b".into()]);
+        assert!(removing.unset.is_empty() && removing.set.is_empty());
+        assert_eq!(removing.remove.len(), 2);
+    }
 
     #[test]
     fn a_number_is_the_same_whether_read_as_an_integer_or_a_float() {

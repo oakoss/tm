@@ -1,0 +1,5 @@
+---
+tm-cli: minor
+---
+
+`tm fix` mends the Issues that break their Scheme. At a terminal it asks about each Violation in turn: a value for a missing field, whether to clear a field the Issue's type does not carry, a Status of the Workflow, or a type the Scheme knows. A blank answer skips one, and end of input stops. An Agent, a pipe or `--json` gets each Violation with the `tm edit` or `tm move` command that mends it. `tm fix --status FROM=TO` moves every Issue in a Status its Workflow no longer has, each as its own move. It goes on past an Issue it cannot move and then fails with `not_moved`, listing every Issue it moved and every one it could not, with the reason. It works on the Issues `tm doctor` checks: archived ones included, only those of the Projects the repo file maps, with the same warning for the Issues of other Projects. When `tm doctor` would check none, as when the repo maps no Project the Workspace has, it fails with `not_checked`. `tm doctor` points to `tm fix` when it lists Violations.

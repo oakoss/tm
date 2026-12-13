@@ -28,7 +28,7 @@ pub(crate) struct RepoIssues {
     pub(crate) unchecked: usize,
 }
 
-pub(crate) fn repo_issues(here: &Here) -> Result<RepoIssues, StoreError> {
+fn repo_issues(here: &Here) -> Result<RepoIssues, StoreError> {
     let projects = here.repo_projects()?;
     let (issues, other): (Vec<IssueView>, Vec<IssueView>) = (here.store.every_issue()?)
         .into_iter()
@@ -40,19 +40,55 @@ pub(crate) fn repo_issues(here: &Here) -> Result<RepoIssues, StoreError> {
     })
 }
 
-/// The Issues judged, or why none were: the reason finishes "Issues are
-/// not checked against their Scheme ...".
+/// Why no Issue can be checked.
+pub(crate) enum Unchecked {
+    Store(StoreError),
+    Unmapped,
+}
+
+impl Unchecked {
+    /// What finishes "Issues are not checked against their Scheme ...".
+    pub(crate) fn reason(&self) -> String {
+        match self {
+            Self::Store(err) => format!("as the store could not read them: {err}"),
+            Self::Unmapped => "as this repo maps no Project the Workspace has".to_owned(),
+        }
+    }
+}
+
+/// The Issues to check, `tm doctor`'s and `tm fix`'s alike, or why none can
+/// be.
+pub(crate) fn scoped(here: &Here) -> Result<RepoIssues, Unchecked> {
+    let read = repo_issues(here).map_err(Unchecked::Store)?;
+    if read.projects.is_empty() {
+        return Err(Unchecked::Unmapped);
+    }
+    Ok(read)
+}
+
+/// The all-clear for the Projects `read` checked.
+pub(crate) fn fits(read: &RepoIssues) -> String {
+    let keys: Vec<&str> = read.projects.iter().map(|(_, key)| key.as_str()).collect();
+    format!("every Issue in {} fits its Scheme", keys.join(", "))
+}
+
+/// What `read` left out, when it left any out.
+pub(crate) fn unchecked_line(read: &RepoIssues) -> Option<String> {
+    match read.unchecked {
+        0 => None,
+        1 => Some("1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it".to_owned()),
+        n => Some(format!("{n} Issues of Projects this repo does not map were not checked; tm doctor where they are mapped checks them")),
+    }
+}
+
+/// The Issues judged, or why none were.
 fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), String> {
     // A Scheme that cannot be read leaves the built-in one, which would
     // judge every Issue by rules nobody configured.
     if fault {
         return Err("until the Scheme can be read".to_owned());
     }
-    let read =
-        repo_issues(here).map_err(|err| format!("as the store could not read them: {err}"))?;
-    if read.projects.is_empty() {
-        return Err("as this repo maps no Project the Workspace has".to_owned());
-    }
+    let read = scoped(here).map_err(|why| why.reason())?;
     let by_rule = by_rule(&read);
     Ok((read, by_rule))
 }
@@ -121,30 +157,19 @@ pub(crate) fn run() -> Result<Output, CliError> {
         Err(why) => {
             let _ = writeln!(text, "Issues are not checked against their Scheme {why}");
         }
-        Ok((
-            RepoIssues {
-                projects,
-                unchecked,
-                ..
-            },
-            by_rule,
-        )) => {
+        Ok((read, by_rule)) => {
             if by_rule.is_empty() {
-                let keys: Vec<&str> = projects.iter().map(|(_, key)| key.as_str()).collect();
-                let _ = writeln!(text, "every Issue in {} fits its Scheme", keys.join(", "));
+                let _ = writeln!(text, "{}", fits(read));
             } else {
                 text.push_str("Issues that break their Scheme, by rule:\n");
                 for ((project, violation), issues) in by_rule {
                     let broken = list::broken(violation);
                     let _ = writeln!(text, "  {project}  {broken}: {}", issues.join(", "));
                 }
+                text.push_str("tm fix mends them\n");
             }
-            match unchecked {
-                0 => {}
-                1 => text.push_str("1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it\n"),
-                n => {
-                    let _ = writeln!(text, "{n} Issues of Projects this repo does not map were not checked; tm doctor where they are mapped checks them");
-                }
+            if let Some(line) = unchecked_line(read) {
+                let _ = writeln!(text, "{line}");
             }
         }
     }
