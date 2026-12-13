@@ -13,8 +13,8 @@ use crate::project::ProjectId;
 
 pub use parse::parse;
 pub use resolve::{
-    Condition, Context, IssueField, Literal, Resolved, Sort, SortTarget, Target, resolve,
-    takes_issue,
+    CategoryScope, Condition, Context, IssueField, Literal, Placing, Resolved, Sort, SortTarget,
+    Target, resolve, resolve_placed, takes_issue,
 };
 
 /// The open Issues: not done or cancelled.

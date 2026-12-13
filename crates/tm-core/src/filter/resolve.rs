@@ -15,6 +15,22 @@ pub struct Context<'a> {
     pub me: Option<&'a str>,
 }
 
+/// A Scheme whose Workflows place the Issues of `projects` in categories;
+/// `None` for every Project no other names.
+#[derive(Debug, Clone, Copy)]
+pub struct Placing<'a> {
+    pub projects: Option<&'a [ProjectId]>,
+    pub scheme: &'a Scheme,
+}
+
+/// The (type, Status) pairs of one [`Placing`], by Project id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryScope {
+    pub projects: Option<Vec<String>>,
+    pub pairs: Vec<(String, String)>,
+    pub known: Vec<(String, String)>,
+}
+
 /// Where a condition reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -96,12 +112,11 @@ pub enum Condition {
         target: Target,
         present: bool,
     },
-    /// The Issue's (type, Status) pair is one of `pairs`. With
-    /// `include_unknown`, a pair outside `known` also matches, since a Status
-    /// the Scheme does not define reads as Triage.
+    /// The Issue's (type, Status) pair is one of its Project's scope's
+    /// `pairs`. With `include_unknown`, a pair outside `known` also matches,
+    /// since a Status the Scheme does not define reads as Triage.
     Category {
-        pairs: Vec<(String, String)>,
-        known: Vec<(String, String)>,
+        scopes: Vec<CategoryScope>,
         include_unknown: bool,
         negated: bool,
     },
@@ -371,6 +386,26 @@ pub fn resolve(
     scheme: &Scheme,
     context: Context<'_>,
 ) -> Result<Resolved, FilterError> {
+    let placing = [Placing {
+        projects: None,
+        scheme,
+    }];
+    resolve_placed(query, scheme, &placing, context)
+}
+
+/// [`resolve`], with `category:`, `is:` and open work placing each Issue by
+/// its own Project's Scheme in `placing`; names are still checked against
+/// `scheme`.
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub fn resolve_placed(
+    query: &Query,
+    scheme: &Scheme,
+    placing: &[Placing<'_>],
+    context: Context<'_>,
+) -> Result<Resolved, FilterError> {
     let fields = filterable(scheme);
     let mut resolved = Resolved::default();
     for term in &query.terms {
@@ -382,7 +417,7 @@ pub fn resolve(
             } => {
                 let def = lookup(&fields, field)?;
                 resolved.archived_named |= def.name == "archived";
-                match_condition(def, values, *negated, scheme, context)?
+                match_condition(def, values, *negated, (scheme, placing), context)?
             }
             Term::Has { field, present } => {
                 let def = lookup(&fields, field)?;
@@ -466,7 +501,7 @@ fn match_condition(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    scheme: &Scheme,
+    (scheme, placing): (&Scheme, &[Placing<'_>]),
     context: Context<'_>,
 ) -> Result<Condition, FilterError> {
     let target = match &def.kind {
@@ -485,8 +520,8 @@ fn match_condition(
         Kind::Session => Target::Sessions,
         Kind::Text => Target::Text,
         Kind::Words(field, _) => Target::Words(field.clone()),
-        Kind::Category => return category(def, values, negated, scheme),
-        Kind::Is => return is(def, values, negated, scheme),
+        Kind::Category => return category(def, values, negated, placing),
+        Kind::Is => return is(def, values, negated, (scheme, placing)),
         Kind::Later(construct, _) => {
             return Err(FilterError::Unsupported {
                 construct: (*construct).to_owned(),
@@ -633,7 +668,7 @@ fn category(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    scheme: &Scheme,
+    placing: &[Placing<'_>],
 ) -> Result<Condition, FilterError> {
     let ids: Vec<String> = Category::ALL.iter().map(|c| c.id().to_owned()).collect();
     let mut chosen = Vec::new();
@@ -658,23 +693,35 @@ fn category(
             })?;
         chosen.push(category);
     }
-    let mut pairs = Vec::new();
-    let mut known = Vec::new();
-    for issue_type in &scheme.types {
-        let Some(workflow) = scheme.workflow(&issue_type.id) else {
-            continue;
-        };
-        for status in &workflow.statuses {
-            let pair = (issue_type.id.clone(), status.id.clone());
-            if chosen.contains(&status.category) {
-                pairs.push(pair.clone());
+    let scopes = placing
+        .iter()
+        .map(|placing| {
+            let scheme = placing.scheme;
+            let mut pairs = Vec::new();
+            let mut known = Vec::new();
+            for issue_type in &scheme.types {
+                let Some(workflow) = scheme.workflow(&issue_type.id) else {
+                    continue;
+                };
+                for status in &workflow.statuses {
+                    let pair = (issue_type.id.clone(), status.id.clone());
+                    if chosen.contains(&status.category) {
+                        pairs.push(pair.clone());
+                    }
+                    known.push(pair);
+                }
             }
-            known.push(pair);
-        }
-    }
+            CategoryScope {
+                projects: placing
+                    .projects
+                    .map(|projects| projects.iter().map(ToString::to_string).collect()),
+                pairs,
+                known,
+            }
+        })
+        .collect();
     Ok(Condition::Category {
-        pairs,
-        known,
+        scopes,
         include_unknown: chosen.contains(&Category::Triage),
         negated,
     })
@@ -684,7 +731,7 @@ fn is(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    scheme: &Scheme,
+    (scheme, placing): (&Scheme, &[Placing<'_>]),
 ) -> Result<Condition, FilterError> {
     let ids = ["blocked".to_owned(), "blocking".to_owned()];
     let mut asked = ids.clone().map(|_| false);
@@ -700,7 +747,7 @@ fn is(
     }
     // A value added to `ids` fails to compile here until it has a meaning.
     let [blocked, blocking] = asked;
-    let open = resolve(&parse(OPEN)?, scheme, Context::default())?.conditions;
+    let open = resolve_placed(&parse(OPEN)?, scheme, placing, Context::default())?.conditions;
     Ok(Condition::Is {
         blocked,
         blocking,
@@ -1152,12 +1199,15 @@ mod tests {
     fn a_category_covers_its_statuses_and_triage_covers_unknown_ones() {
         let resolved = run("category:active").unwrap();
         let Condition::Category {
-            pairs,
+            scopes,
             include_unknown,
             ..
         } = &resolved.conditions[0]
         else {
             panic!("{resolved:?}");
+        };
+        let [CategoryScope { pairs, .. }] = scopes.as_slice() else {
+            panic!("{scopes:?}");
         };
         assert!(pairs.contains(&("bug".into(), "in_review".into())));
         assert!(!pairs.iter().any(|(_, status)| status == "todo"));

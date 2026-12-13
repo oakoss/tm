@@ -3,7 +3,7 @@
 //! stays correct for negation and will compose under `OR`.
 
 use rusqlite::types::Value as Sql;
-use tm_core::filter::{Condition, Literal, Resolved, Sort, SortTarget, Target};
+use tm_core::filter::{CategoryScope, Condition, Literal, Resolved, Sort, SortTarget, Target};
 use tm_core::link::BLOCKS;
 use tm_core::scheme::WAITING_ON;
 
@@ -247,21 +247,14 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
             negated,
         } => is_sql(b, (*blocked, *blocking), open, *negated),
         Condition::Category {
-            pairs,
-            known,
+            scopes,
             include_unknown,
             negated,
-        } => category_sql(b, pairs, known, *include_unknown, *negated),
+        } => category_sql(b, scopes, *include_unknown, *negated),
     }
 }
 
-fn category_sql(
-    b: &mut Builder,
-    pairs: &[(String, String)],
-    known: &[(String, String)],
-    include_unknown: bool,
-    negated: bool,
-) {
+fn category_sql(b: &mut Builder, scopes: &[CategoryScope], include_unknown: bool, negated: bool) {
     // coalesce: an Issue with no Status has no category, so it is
     // outside every category rather than unknown to the comparison.
     b.push(if negated {
@@ -269,6 +262,39 @@ fn category_sql(
     } else {
         "coalesce("
     });
+    let named: Vec<Literal> = scopes
+        .iter()
+        .flat_map(|scope| scope.projects.iter().flatten())
+        .map(|project| Literal::Text(project.clone()))
+        .collect();
+    if let [scope] = scopes
+        && scope.projects.is_none()
+    {
+        in_category(b, scope, include_unknown);
+    } else {
+        for (i, scope) in scopes.iter().enumerate() {
+            if i > 0 {
+                b.push(" OR ");
+            }
+            if let Some(projects) = &scope.projects {
+                b.push("(project IN ");
+                let projects: Vec<Literal> = projects.iter().cloned().map(Literal::Text).collect();
+                b.list(&projects);
+            } else {
+                b.push("(project NOT IN ");
+                b.list(&named);
+            }
+            b.push(" AND (");
+            in_category(b, scope, include_unknown);
+            b.push("))");
+        }
+    }
+    b.push(", 0)");
+}
+
+/// Whether the Issue's (type, Status) pair is in `scope`'s category.
+fn in_category(b: &mut Builder, scope: &CategoryScope, include_unknown: bool) {
+    let CategoryScope { pairs, known, .. } = scope;
     if pairs.is_empty() {
         b.push("0");
     } else {
@@ -282,7 +308,6 @@ fn category_sql(
         b.pairs(known);
         b.push("))");
     }
-    b.push(", 0)");
 }
 
 /// `id [NOT] IN (SELECT issue_id FROM table WHERE field = ? …)`. Both tables

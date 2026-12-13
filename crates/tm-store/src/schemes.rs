@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
-use tm_core::filter::{Context, FilterError, Query, Resolved};
+use tm_core::filter::{Context, FilterError, Placing, Query, Resolved, resolve_placed};
 use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
@@ -85,12 +85,37 @@ impl Schemes {
         )
     }
 
-    /// Checks `query` against the Schemes, as [`tm_core::filter::resolve`].
+    /// Checks `query`'s names against the directory's Scheme, and places
+    /// each Issue in a category by its own Project's.
     pub(crate) fn resolve(
         &self,
         query: &Query,
         context: Context<'_>,
     ) -> Result<Resolved, FilterError> {
-        tm_core::filter::resolve(query, &self.here, context)
+        let mut groups: Vec<(Vec<ProjectId>, &Arc<Scheme>)> = Vec::new();
+        for (project, scheme) in &self.projects {
+            if Arc::ptr_eq(scheme, &self.rest) || **scheme == *self.rest {
+                continue;
+            }
+            match groups
+                .iter_mut()
+                .find(|(_, held)| Arc::ptr_eq(held, scheme))
+            {
+                Some((projects, _)) => projects.push(*project),
+                None => groups.push((vec![*project], scheme)),
+            }
+        }
+        let placing: Vec<Placing<'_>> = groups
+            .iter()
+            .map(|(projects, scheme)| Placing {
+                projects: Some(projects),
+                scheme,
+            })
+            .chain(std::iter::once(Placing {
+                projects: None,
+                scheme: &self.rest,
+            }))
+            .collect();
+        resolve_placed(query, &self.here, &placing, context)
     }
 }

@@ -73,6 +73,46 @@ fn an_issue_is_checked_and_read_by_its_own_projects_scheme_from_another_projects
 }
 
 #[test]
+fn a_category_filter_places_each_issue_by_its_own_projects_workflow() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        r#"
+[projects.TUI.workflows.checked]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "qa", category = "active" },
+  { id = "done", category = "done" },
+]
+
+[projects.TUI.types.task]
+workflow = "checked"
+"#,
+    );
+    for dir in [&repo, &tui] {
+        let out = tm(&scratch, dir, &["create", "--type", "task", "--title", "t"]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let moved = tm(&scratch, &tui, &["move", "TUI-1", "qa"]);
+    assert!(moved.status.success(), "{moved:?}");
+
+    let keys = |filter: &str| -> Vec<String> {
+        let found = data(&tm(&scratch, &repo, &["--json", "list", filter]));
+        found["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(keys("category:active"), ["TUI-1"]);
+    assert_eq!(keys("category:todo"), ["TM-1"]);
+    assert_eq!(keys("category:triage"), Vec::<String>::new());
+}
+
+#[test]
 fn a_workspace_field_applies_and_a_repo_removal_leaves_its_values_readable() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
