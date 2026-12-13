@@ -151,6 +151,7 @@ pub(crate) fn render_with(
         "children": children.json(),
         "moves_to": moves.iter().map(|status| status_json(status)).collect::<Vec<_>>(),
         "sessions": sessions.iter().map(crate::session::json).collect::<Vec<_>>(),
+        "violations": view.violations,
     });
 
     let name = view.shown_key();
@@ -167,6 +168,7 @@ pub(crate) fn render_with(
         }
     }
     let _ = writeln!(text, "version: {version}");
+    crate::list::write_violations(&mut text, &view.violations);
     text.extend(membership.as_ref().map(Membership::line));
     for (field, members) in &view.sets {
         let shown: Vec<String> = members.values().map(|member| printable(member)).collect();
@@ -642,6 +644,7 @@ mod tests {
             category,
             fields,
             sets: BTreeMap::new(),
+            violations: Vec::new(),
         }
     }
 

@@ -320,7 +320,8 @@ fn show_gives_an_issues_fields_parent_labels_and_claim() {
           }
         },
         "shortlist": null,
-        "version": 11
+        "version": 11,
+        "violations": []
       },
       "schema_version": 1,
       "warnings": []

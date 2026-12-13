@@ -2,19 +2,46 @@
 //! but a merge or a Scheme edit can leave one, so they are judged from an
 //! Issue's state rather than from the write that reached it.
 
+use serde::ser::{Serialize, SerializeMap, Serializer};
+
 use crate::scheme::{Field, Scheme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Violation {
     /// A field the Scheme requires holds no value.
-    MissingField(String),
+    MissingField { field: String },
     /// A field the Issue's Status requires holds no value; naming the Status
     /// keeps it new when the Issue enters another that requires it too.
     MissingForStatus { status: String, field: String },
     /// The Issue holds a value for a field its type does not carry.
-    UncarriedField(String),
+    UncarriedField { field: String },
     /// The Status is not one of its type's Workflow; an unknown type has none.
     StatusOutsideWorkflow,
+}
+
+/// `{"field", "rule", "status"}` with the keys it has, in the order a JSON
+/// value sorts them, so a list written field by field matches one built as
+/// a value.
+impl Serialize for Violation {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (rule, field, status) = match self {
+            Self::MissingField { field } => ("missing_field", Some(field), None),
+            Self::MissingForStatus { status, field } => {
+                ("missing_for_status", Some(field), Some(status))
+            }
+            Self::UncarriedField { field } => ("uncarried_field", Some(field), None),
+            Self::StatusOutsideWorkflow => ("status_outside_workflow", None, None),
+        };
+        let mut map = serializer.serialize_map(None)?;
+        if let Some(field) = field {
+            map.serialize_entry("field", field)?;
+        }
+        map.serialize_entry("rule", rule)?;
+        if let Some(status) = status {
+            map.serialize_entry("status", status)?;
+        }
+        map.end()
+    }
 }
 
 /// The Violations of an Issue of `issue_type` in `status` under `scheme`:
@@ -31,7 +58,9 @@ pub fn violations(
         .fields
         .iter()
         .filter(|field| field.required && !holds(field))
-        .map(|field| Violation::MissingField(field.name.clone()))
+        .map(|field| Violation::MissingField {
+            field: field.name.clone(),
+        })
         .collect();
     if let (Some(issue_type), Some(status)) = (issue_type, status) {
         found.extend(
@@ -51,7 +80,9 @@ pub fn violations(
                 .fields
                 .iter()
                 .filter(|field| !scheme.carries(issue_type, field) && holds(field))
-                .map(|field| Violation::UncarriedField(field.name.clone())),
+                .map(|field| Violation::UncarriedField {
+                    field: field.name.clone(),
+                }),
         );
     }
     if let (Some(issue_type), Some(status)) = (issue_type, status)
@@ -77,7 +108,7 @@ mod tests {
     use crate::scheme::FieldType;
 
     fn missing(name: &str) -> Violation {
-        Violation::MissingField(name.into())
+        Violation::MissingField { field: name.into() }
     }
 
     #[test]
@@ -117,7 +148,9 @@ mod tests {
         let held = |field: &Field| field.name != "description";
         assert_eq!(
             violations(&scheme, (Some("bug"), Some("todo")), held),
-            [Violation::UncarriedField("area".into())]
+            [Violation::UncarriedField {
+                field: "area".into()
+            }]
         );
         assert_eq!(violations(&scheme, (Some("task"), Some("todo")), held), []);
         let without_area = |field: &Field| field.name != "area";

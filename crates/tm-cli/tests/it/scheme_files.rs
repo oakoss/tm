@@ -304,6 +304,53 @@ fn a_renamed_project_takes_its_current_keys_tables_over_a_retired_keys() {
 }
 
 #[test]
+fn an_issue_a_scheme_change_leaves_short_shows_its_violations_and_stays_editable() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let gated = |todo: &str| {
+        format!(
+            "[fields.area]\ntype = \"number\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\"{todo} }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"gated\"\n"
+        )
+    };
+    fs::write(&scheme, gated("")).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&["create", "--type", "chore", "--title", "t"]);
+    fs::write(&scheme, gated(", requires = [\"area\"]")).unwrap();
+
+    let short = json!([{"field": "area", "rule": "missing_for_status", "status": "todo"}]);
+    assert_eq!(data(&run(&["--json", "show", "TM-1"]))["violations"], short);
+    assert_eq!(
+        data(&run(&["--json", "list"]))["issues"][0]["violations"],
+        short
+    );
+    let listed = String::from_utf8(run(&["list"]).stdout).unwrap();
+    assert!(
+        listed.contains("TM-1  todo  none  t  (breaks the Scheme once)"),
+        "{listed}"
+    );
+    let shown = String::from_utf8(run(&["show", "TM-1"]).stdout).unwrap();
+    assert!(
+        shown.contains("breaks the Scheme: todo requires area"),
+        "{shown}"
+    );
+
+    run(&["edit", "TM-1", "--set", "title=still editable"]);
+    run(&["edit", "TM-1", "--set", "area=1"]);
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-1"]))["violations"],
+        json!([])
+    );
+    let listed = data(&run(&["--json", "list"]));
+    assert!(listed["issues"][0].get("violations").is_none(), "{listed}");
+}
+
+#[test]
 fn a_workspace_field_applies_and_a_repo_removal_leaves_its_values_readable() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
