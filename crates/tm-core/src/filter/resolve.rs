@@ -15,15 +15,25 @@ pub struct Context<'a> {
     pub me: Option<&'a str>,
 }
 
-/// A Scheme whose Workflows place the Issues of `projects` in categories;
-/// `None` for every Project no other names.
+/// The Schemes whose Workflows place Issues in categories: each of `mapped`
+/// for its Projects, `rest` for every other.
 #[derive(Debug, Clone, Copy)]
 pub struct Placing<'a> {
-    pub projects: Option<&'a [ProjectId]>,
-    pub scheme: &'a Scheme,
+    pub mapped: &'a [(&'a [ProjectId], &'a Scheme)],
+    pub rest: &'a Scheme,
 }
 
-/// The (type, Status) pairs of one [`Placing`], by Project id.
+impl<'a> Placing<'a> {
+    fn each(self) -> impl Iterator<Item = (Option<&'a [ProjectId]>, &'a Scheme)> {
+        self.mapped
+            .iter()
+            .map(|&(projects, scheme)| (Some(projects), scheme))
+            .chain(std::iter::once((None, self.rest)))
+    }
+}
+
+/// The (type, Status) pairs of one Scheme of a [`Placing`], by Project id;
+/// `None` for the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryScope {
     pub projects: Option<Vec<String>>,
@@ -386,11 +396,11 @@ pub fn resolve(
     scheme: &Scheme,
     context: Context<'_>,
 ) -> Result<Resolved, FilterError> {
-    let placing = [Placing {
-        projects: None,
-        scheme,
-    }];
-    resolve_placed(query, scheme, &placing, context)
+    let placing = Placing {
+        mapped: &[],
+        rest: scheme,
+    };
+    resolve_placed(query, scheme, placing, context)
 }
 
 /// [`resolve`], with `category:`, `is:` and open work placing each Issue by
@@ -403,7 +413,7 @@ pub fn resolve(
 pub fn resolve_placed(
     query: &Query,
     scheme: &Scheme,
-    placing: &[Placing<'_>],
+    placing: Placing<'_>,
     context: Context<'_>,
 ) -> Result<Resolved, FilterError> {
     let fields = filterable(scheme);
@@ -501,7 +511,7 @@ fn match_condition(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    (scheme, placing): (&Scheme, &[Placing<'_>]),
+    (scheme, placing): (&Scheme, Placing<'_>),
     context: Context<'_>,
 ) -> Result<Condition, FilterError> {
     let target = match &def.kind {
@@ -668,7 +678,7 @@ fn category(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    placing: &[Placing<'_>],
+    placing: Placing<'_>,
 ) -> Result<Condition, FilterError> {
     let ids: Vec<String> = Category::ALL.iter().map(|c| c.id().to_owned()).collect();
     let mut chosen = Vec::new();
@@ -694,9 +704,8 @@ fn category(
         chosen.push(category);
     }
     let scopes = placing
-        .iter()
-        .map(|placing| {
-            let scheme = placing.scheme;
+        .each()
+        .map(|(projects, scheme)| {
             let mut pairs = Vec::new();
             let mut known = Vec::new();
             for issue_type in &scheme.types {
@@ -712,8 +721,7 @@ fn category(
                 }
             }
             CategoryScope {
-                projects: placing
-                    .projects
+                projects: projects
                     .map(|projects| projects.iter().map(ToString::to_string).collect()),
                 pairs,
                 known,
@@ -731,7 +739,7 @@ fn is(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
-    (scheme, placing): (&Scheme, &[Placing<'_>]),
+    (scheme, placing): (&Scheme, Placing<'_>),
 ) -> Result<Condition, FilterError> {
     let ids = ["blocked".to_owned(), "blocking".to_owned()];
     let mut asked = ids.clone().map(|_| false);

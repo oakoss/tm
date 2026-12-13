@@ -254,7 +254,6 @@ pub struct AllSchemes {
 }
 
 impl AllSchemes {
-    /// The Scheme of the Project keyed `project`.
     #[must_use]
     pub fn of(mut self, project: &str) -> Layered {
         match self

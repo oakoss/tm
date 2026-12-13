@@ -411,7 +411,7 @@ pub(crate) fn passed_over(
     blocks: &[(Uuid, Uuid)],
     now_ms: i64,
 ) -> Result<Vec<PassedOver>, StoreError> {
-    let scheme = schemes.of(view.project);
+    let scheme = schemes.of_in(conn, view.project)?;
     let mut passed_over = Vec::new();
     if blocks.iter().any(|(_, blocked)| *blocked == view.id) {
         passed_over.push(PassedOver::Blocked);

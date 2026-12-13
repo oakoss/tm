@@ -215,7 +215,7 @@ pub(crate) fn issue_records(
         .into_iter()
         .map(|view| {
             let place = places.remove(&view.id);
-            issue_record(conn, schemes.of(view.project), &keys, view, place)
+            issue_record(conn, schemes.of_in(conn, view.project)?, &keys, view, place)
         })
         .collect()
 }

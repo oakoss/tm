@@ -126,6 +126,149 @@ workflow = "checked"
 }
 
 #[test]
+fn export_undo_and_a_childs_parent_rule_follow_its_own_projects_scheme() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        "[projects.TUI.fields.urgent]\ntype = \"boolean\"\n\n[projects.TUI.fields.after]\ntype = \"issue_reference\"\n\n[projects.TUI.types.task]\nworkflow = \"default\"\nparents = [\"story\"]\n",
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        let out = tm(&scratch, dir, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&repo, &["create", "--type", "story", "--title", "parent"]);
+    run(
+        &tui,
+        &[
+            "create",
+            "--type",
+            "task",
+            "--title",
+            "t",
+            "--parent",
+            "TM-1",
+            "--set",
+            "urgent=true",
+            "--set",
+            "after=TM-1",
+        ],
+    );
+
+    let exported = String::from_utf8(run(&repo, &["export"]).stdout).unwrap();
+    let record: serde_json::Value = exported
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|line| line["key"] == "TUI-1")
+        .unwrap();
+    assert_eq!(record["fields"]["urgent"], json!(true), "{record}");
+    let after = record["fields"]["after"].as_str().unwrap_or_default();
+    assert!(after.starts_with("tm:"), "{record}");
+
+    run(&repo, &["edit", "TUI-1", "--set", "urgent=false"]);
+    run(&repo, &["undo"]);
+    let shown = data(&run(&repo, &["--json", "show", "TUI-1"]));
+    assert_eq!(shown["fields"]["urgent"], json!(true), "{shown}");
+
+    let refused = tm(
+        &scratch,
+        &repo,
+        &["--json", "edit", "TM-1", "--set", "type=bug"],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(doc(&refused)["error"], "parent_type", "{refused:?}");
+}
+
+#[test]
+fn an_import_creating_a_mapped_project_checks_its_records_by_that_projects_scheme() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "new".into(),
+        project: "NEW".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(&repo, "[projects.NEW.fields.area]\ntype = \"number\"\n");
+    let lines = |area: &str| {
+        format!(
+            "{{\"_type\":\"project\",\"key\":\"NEW\",\"name\":\"New\"}}\n{{\"_type\":\"issue\",\"source\":\"x:1\",\"project\":\"NEW\",\"type\":\"task\",\"title\":\"t\",\"status\":\"todo\",\"fields\":{{\"area\":{area}}}}}\n"
+        )
+    };
+    let records = scratch.0.join("records.jsonl");
+
+    let before = doc(&tm(&scratch, &repo, &["--json", "list"]))["warnings"].to_string();
+    assert!(before.contains("Project NEW"), "{before}");
+    fs::write(&records, lines("\"x\"")).unwrap();
+    let refused = tm(
+        &scratch,
+        &repo,
+        &["--json", "import", "--records", records.to_str().unwrap()],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    let warnings = doc(&refused)["warnings"].to_string();
+    assert!(
+        !warnings.contains("Project NEW"),
+        "the refused import made NEW: {warnings}"
+    );
+
+    fs::write(&records, lines("4")).unwrap();
+    let imported = tm(
+        &scratch,
+        &repo,
+        &["--json", "import", "--records", records.to_str().unwrap()],
+    );
+    assert!(imported.status.success(), "{imported:?}");
+    let warnings = doc(&imported)["warnings"].to_string();
+    assert!(!warnings.contains("Project NEW"), "{warnings}");
+    let shown = data(&tm(&scratch, &repo, &["--json", "show", "NEW-1"]));
+    assert_eq!(shown["fields"]["area"], json!(4), "{shown}");
+}
+
+/// The field `area` a number under `retired`'s tables and text under
+/// `current`'s, for a TM Project renamed to `current` with `retired` still
+/// mapped; whether text is refused for it.
+fn refuses_text_area(retired: &str, current: &str) -> bool {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .rename_project(&Actor::human("jace"), project, Some(current), None)
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.project = retired.into();
+    file.paths.push(PathProject {
+        prefix: "other".into(),
+        project: current.into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(
+        &repo,
+        &format!(
+            "[projects.{retired}.fields.area]\ntype = \"number\"\n\n[projects.{current}.fields.area]\ntype = \"text\"\n"
+        ),
+    );
+    let created = tm(
+        &scratch,
+        &repo,
+        &[
+            "create", "--type", "task", "--title", "t", "--set", "area=abc",
+        ],
+    );
+    !created.status.success()
+}
+
+#[test]
+fn a_renamed_project_takes_its_current_keys_tables_over_a_retired_keys() {
+    assert!(!refuses_text_area("TM", "NEW"), "current key sorting first");
+    assert!(!refuses_text_area("TM", "ZED"), "current key sorting last");
+}
+
+#[test]
 fn a_workspace_field_applies_and_a_repo_removal_leaves_its_values_readable() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);

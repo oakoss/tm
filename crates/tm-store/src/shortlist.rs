@@ -293,7 +293,7 @@ pub(crate) fn clearing(
         match op.change()? {
             change if change.subject() == Subject::Issue => {
                 if was_finished.contains(&op.subject)
-                    || !finished(tx, schemes.of(op.project), op.subject)?
+                    || !finished(tx, schemes.of_in(tx, op.project)?, op.subject)?
                 {
                     continue;
                 }

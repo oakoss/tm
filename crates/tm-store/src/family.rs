@@ -1,6 +1,7 @@
 //! Parents and children: the Issues above and below one by `parent`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
 use tm_core::scheme::{Category, MoveGap};
@@ -79,9 +80,8 @@ impl Store {
         issue: Uuid,
         options: &WriteOptions,
     ) -> Result<(Written<Vec<Op>>, Vec<ParentStart>), StoreError> {
-        let schemes = self.schemes.clone();
         self.append_with_lineage(drafts, issue, options, |lineage| {
-            lineage.start_parents(&schemes, actor)
+            lineage.start_parents(actor)
         })
     }
 }
@@ -115,7 +115,6 @@ pub enum ParentOutcome {
 /// entering an active Status does. An Agent leaves one another session's
 /// Claim holds in `lineage` to its holder.
 pub(crate) fn start(
-    schemes: &Schemes,
     parents: &[IssueView],
     lineage: &Lineage,
     actor: &Actor,
@@ -123,7 +122,9 @@ pub(crate) fn start(
     let mut drafts = Vec::new();
     let mut starts = Vec::new();
     for parent in parents {
-        let scheme = schemes.of(parent.project);
+        let Some(scheme) = lineage.scheme(parent.id) else {
+            continue;
+        };
         let status = parent
             .fields
             .get("status")
@@ -185,6 +186,8 @@ pub(crate) fn start(
 pub struct Lineage {
     issues: Vec<IssueView>,
     held: HashMap<Uuid, Claim>,
+    /// Each Issue's Project's Scheme, as the write found it.
+    schemes: HashMap<Uuid, Arc<Scheme>>,
 }
 
 impl Lineage {
@@ -200,20 +203,17 @@ impl Lineage {
         self.held.get(&issue)
     }
 
+    /// The Scheme of `issue`'s Project, for an Issue of the lineage.
+    #[must_use]
+    pub fn scheme(&self, issue: Uuid) -> Option<&Scheme> {
+        self.schemes.get(&issue).map(AsRef::as_ref)
+    }
+
     /// The moves starting the Issue's ancestors, as its entering an active
     /// Status does.
     #[must_use]
-    pub fn start_parents(
-        &self,
-        schemes: &Schemes,
-        actor: &Actor,
-    ) -> (Vec<Draft>, Vec<ParentStart>) {
-        start(
-            schemes,
-            self.issues.get(1..).unwrap_or_default(),
-            self,
-            actor,
-        )
+    pub fn start_parents(&self, actor: &Actor) -> (Vec<Draft>, Vec<ParentStart>) {
+        start(self.issues.get(1..).unwrap_or_default(), self, actor)
     }
 }
 
@@ -233,9 +233,15 @@ pub(crate) fn lineage(
             held.insert(*id, claim);
         }
     }
+    let issues = read::issues(conn, schemes, &ids)?;
+    let mut by_issue = HashMap::new();
+    for view in &issues {
+        by_issue.insert(view.id, Arc::clone(schemes.of_in(conn, view.project)?));
+    }
     Ok(Lineage {
-        issues: read::issues(conn, schemes, &ids)?,
+        issues,
         held,
+        schemes: by_issue,
     })
 }
 
@@ -312,7 +318,7 @@ fn children_allowed(
         .collect::<Result<_, _>>()?;
     for (child, project, child_type) in children {
         let child = uuid_from(&child)?;
-        let scheme = schemes.of(crate::apply::project_from(&project)?);
+        let scheme = schemes.of_in(conn, crate::apply::project_from(&project)?)?;
         let Some(allowed) = child_type
             .as_deref()
             .filter(|_| !created.contains(&child))

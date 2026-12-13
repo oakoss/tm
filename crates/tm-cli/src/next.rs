@@ -160,8 +160,7 @@ fn peek(here: &Here, actor: &Actor) -> Result<Output, CliError> {
 fn take(here: &mut Here, actor: &Actor, lasts: &Lasts) -> Result<Output, CliError> {
     let from = source(here, actor)?;
     let (taking, branch_warning) = lasts.taking(here);
-    let schemes = here.store.schemes().clone();
-    let begin = |lineage: &_| start::begin(&schemes, actor, lineage);
+    let begin = |lineage: &_| start::begin(actor, lineage);
     let written = here
         .store
         .take_next(actor, &from.candidates(), taking, begin)?;

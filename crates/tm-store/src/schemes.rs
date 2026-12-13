@@ -17,9 +17,12 @@ pub struct Schemes {
     /// The Scheme of the Project the directory maps to, which a filter's
     /// names are checked against.
     here: Arc<Scheme>,
-    /// The Scheme of every Project not in `projects`.
+    /// The Scheme of every Project not in `projects` or `unheld`.
     rest: Arc<Scheme>,
     projects: BTreeMap<ProjectId, Arc<Scheme>>,
+    /// By key, those of Projects the store did not hold when these were
+    /// read, found by the key a Project holds when it is looked up.
+    unheld: BTreeMap<String, Arc<Scheme>>,
 }
 
 impl Schemes {
@@ -31,19 +34,27 @@ impl Schemes {
             here: Arc::clone(&scheme),
             rest: scheme,
             projects: BTreeMap::new(),
+            unheld: BTreeMap::new(),
         }
     }
 
+    /// `unheld` is keyed by Project key, for Projects not created yet.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         here: Arc<Scheme>,
         rest: Arc<Scheme>,
         projects: BTreeMap<ProjectId, Arc<Scheme>>,
+        unheld: BTreeMap<String, Arc<Scheme>>,
     ) -> Self {
+        let unheld = unheld
+            .into_iter()
+            .map(|(key, scheme)| (key.to_ascii_uppercase(), scheme))
+            .collect();
         Self {
             here,
             rest,
             projects,
+            unheld,
         }
     }
 
@@ -52,9 +63,49 @@ impl Schemes {
         &self.here
     }
 
+    /// The Scheme of `project` as these were read; a Project created or
+    /// renamed since may have another, which [`Self::of_in`] finds.
     #[must_use]
     pub fn of(&self, project: ProjectId) -> &Arc<Scheme> {
         self.projects.get(&project).unwrap_or(&self.rest)
+    }
+
+    /// The keys whose Scheme waits for their Project to be created.
+    pub fn unheld(&self) -> impl Iterator<Item = &str> {
+        self.unheld.keys().map(String::as_str)
+    }
+
+    /// The Scheme of `project` by the keys it holds in `conn`, as the repo
+    /// file's tables give it when read: its current key's, else the one
+    /// read for it, else a retired key's.
+    pub(crate) fn of_in(
+        &self,
+        conn: &Connection,
+        project: ProjectId,
+    ) -> Result<&Arc<Scheme>, StoreError> {
+        if self.unheld.is_empty() {
+            return Ok(self.of(project));
+        }
+        let keys: Vec<String> = conn
+            .prepare_cached(
+                "SELECT k.key FROM project_keys k JOIN projects p ON p.id = k.project
+                 WHERE k.project = ?1 ORDER BY k.key = p.key DESC",
+            )?
+            .query_map([project.to_string()], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let (current, retired) = keys
+            .split_first()
+            .map_or((None, &[][..]), |(c, r)| (Some(c), r));
+        if let Some(scheme) = current.and_then(|key| self.unheld.get(key)) {
+            return Ok(scheme);
+        }
+        if let Some(scheme) = self.projects.get(&project) {
+            return Ok(scheme);
+        }
+        Ok(retired
+            .iter()
+            .find_map(|key| self.unheld.get(key))
+            .unwrap_or(&self.rest))
     }
 
     /// The Scheme of `issue`'s Project; the Workspace's, as for an unmapped
@@ -69,20 +120,19 @@ impl Schemes {
             .query_row([issue.as_bytes()], |row| row.get(0))
             .optional()?;
         match project {
-            Some(project) => Ok(self.of(crate::apply::project_from(&project)?)),
+            Some(project) => self.of_in(conn, crate::apply::project_from(&project)?),
             None => Ok(&self.rest),
         }
     }
 
-    /// The Scheme of the Project holding `key`, current or retired; the
-    /// Workspace's for a key no Project holds yet.
+    /// The Scheme of the Project holding `key`, current or retired, or
+    /// waiting for it; else the Workspace's.
     pub(crate) fn of_key(&self, conn: &Connection, key: &str) -> Result<&Arc<Scheme>, StoreError> {
-        Ok(
-            match crate::project::key_holder(conn, &key.to_ascii_uppercase())? {
-                Some(project) => self.of(project),
-                None => &self.rest,
-            },
-        )
+        let key = key.to_ascii_uppercase();
+        match crate::project::key_holder(conn, &key)? {
+            Some(project) => self.of_in(conn, project),
+            None => Ok(self.unheld.get(&key).unwrap_or(&self.rest)),
+        }
     }
 
     /// Checks `query`'s names against the directory's Scheme, and places
@@ -92,30 +142,24 @@ impl Schemes {
         query: &Query,
         context: Context<'_>,
     ) -> Result<Resolved, FilterError> {
-        let mut groups: Vec<(Vec<ProjectId>, &Arc<Scheme>)> = Vec::new();
+        let mut groups: Vec<(Vec<ProjectId>, &Scheme)> = Vec::new();
         for (project, scheme) in &self.projects {
-            if Arc::ptr_eq(scheme, &self.rest) || **scheme == *self.rest {
+            if **scheme == *self.rest {
                 continue;
             }
-            match groups
-                .iter_mut()
-                .find(|(_, held)| Arc::ptr_eq(held, scheme))
-            {
+            match groups.iter_mut().find(|(_, held)| **held == **scheme) {
                 Some((projects, _)) => projects.push(*project),
                 None => groups.push((vec![*project], scheme)),
             }
         }
-        let placing: Vec<Placing<'_>> = groups
+        let mapped: Vec<(&[ProjectId], &Scheme)> = groups
             .iter()
-            .map(|(projects, scheme)| Placing {
-                projects: Some(projects),
-                scheme,
-            })
-            .chain(std::iter::once(Placing {
-                projects: None,
-                scheme: &self.rest,
-            }))
+            .map(|(projects, scheme)| (projects.as_slice(), *scheme))
             .collect();
-        resolve_placed(query, &self.here, &placing, context)
+        let placing = Placing {
+            mapped: &mapped,
+            rest: &self.rest,
+        };
+        resolve_placed(query, &self.here, placing, context)
     }
 }

@@ -1857,7 +1857,7 @@ impl Store {
         issue_type: &str,
         parent: Uuid,
     ) -> Result<(), StoreError> {
-        let scheme = self.schemes.of(project);
+        let scheme = self.schemes.of_in(&self.conn, project)?;
         family::parent_type_allowed(&self.conn, scheme, (None, issue_type), parent)
             .map_err(|err| err.named(&self.conn))
     }
@@ -2122,7 +2122,7 @@ fn write_drafts(
             pending.extend(shortlist::clearing(tx, schemes, &ops, &was_finished)?);
             continue;
         };
-        let scheme = schemes.of(draft.project);
+        let scheme = schemes.of_in(tx, draft.project)?;
         if let Entry::Vacant(entry) = before.entry(draft.subject) {
             entry.insert(validate::violations(tx, scheme, draft.subject, None)?.1);
             if shortlist::half_held(tx, draft.subject)? {
