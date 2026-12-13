@@ -73,7 +73,7 @@ fn an_issue_is_checked_and_read_by_its_own_projects_scheme_from_another_projects
 }
 
 #[test]
-fn a_category_filter_places_each_issue_by_its_own_projects_workflow() {
+fn filters_and_the_ready_queue_place_each_issue_by_its_own_projects_workflow() {
     let scratch = Scratch::new();
     let (repo, tui) = two_projects(&scratch);
     repo_scheme(
@@ -84,7 +84,7 @@ start = "todo"
 statuses = [
   { id = "todo", category = "todo" },
   { id = "qa", category = "active" },
-  { id = "done", category = "done" },
+  { id = "shipped", category = "done" },
 ]
 
 [projects.TUI.types.task]
@@ -95,21 +95,34 @@ workflow = "checked"
         let out = tm(&scratch, dir, &["create", "--type", "task", "--title", "t"]);
         assert!(out.status.success(), "{out:?}");
     }
-    let moved = tm(&scratch, &tui, &["move", "TUI-1", "qa"]);
-    assert!(moved.status.success(), "{moved:?}");
-
-    let keys = |filter: &str| -> Vec<String> {
-        let found = data(&tm(&scratch, &repo, &["--json", "list", filter]));
-        found["issues"]
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    let issues = |out: &std::process::Output| -> Vec<String> {
+        data(out)["issues"]
             .as_array()
             .unwrap()
             .iter()
             .map(|issue| issue["key"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(keys("category:active"), ["TUI-1"]);
-    assert_eq!(keys("category:todo"), ["TM-1"]);
-    assert_eq!(keys("category:triage"), Vec::<String>::new());
+    let listed = |filter: &str| issues(&run(&["--json", "list", filter]));
+    let ready = || issues(&run(&["--json", "ready"]));
+
+    run(&["link", "TUI-1", "blocks", "TM-1"]);
+    run(&["move", "TUI-1", "qa"]);
+    assert_eq!(listed("category:active"), ["TUI-1"]);
+    assert_eq!(listed("category:todo"), ["TM-1"]);
+    assert_eq!(listed("category:triage"), Vec::<String>::new());
+    assert_eq!(listed("is:blocked"), ["TM-1"]);
+    assert_eq!(ready(), Vec::<String>::new());
+
+    run(&["move", "TUI-1", "shipped"]);
+    assert_eq!(listed("is:blocked"), Vec::<String>::new());
+    assert_eq!(ready(), ["TM-1"]);
+    run(&["prime"]);
 }
 
 #[test]
