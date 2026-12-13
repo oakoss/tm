@@ -433,7 +433,7 @@ pub(crate) fn moves_can_set(scheme: &Scheme, name: &str) -> bool {
     name != "parent" && !is_multi(scheme, name)
 }
 
-fn is_multi(scheme: &Scheme, name: &str) -> bool {
+pub(crate) fn is_multi(scheme: &Scheme, name: &str) -> bool {
     name == "labels"
         || scheme
             .field(name)

@@ -219,7 +219,7 @@ Off by default. An Issue can carry **Checks**: commands with an expected result.
 
 - Changing a live Scheme previews its impact before applying it ("makes 14 Issues non-conforming").
 - Non-conforming Issues carry `violations[]` in JSON and a marker in lists, and stay editable; only moving into a status that needs the missing field enforces it.
-- `tm doctor` groups violations by rule; `tm fix` walks through them or applies a bulk mapping. Field renames are explicit migrations.
+- `tm doctor` groups violations by rule; `tm fix` walks a person at a terminal through them, gives anyone else the command that mends each, or applies a bulk mapping (`--status FROM=TO` moves every Issue out of a Status its Workflow lost). Field renames are explicit migrations.
 
 ## Open items and risks
 

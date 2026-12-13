@@ -344,7 +344,7 @@ fn doctor_lists_the_issues_that_break_their_scheme_by_rule() {
     let text = String::from_utf8(run(&["doctor"]).stdout).unwrap();
     assert!(
         text.ends_with(
-            "Issues that break their Scheme, by rule:\n  TM  todo requires area: TM-1, TM-2\n"
+            "Issues that break their Scheme, by rule:\n  TM  todo requires area: TM-1, TM-2\ntm fix mends them\n"
         ),
         "{text}"
     );
@@ -413,6 +413,15 @@ fn doctor_checks_only_the_projects_this_repo_maps_and_splits_rules_by_project() 
         "{only_tm}"
     );
     assert_eq!(only_tm["unchecked"], 1, "{only_tm}");
+    let fixes = doc(&run(&["--json", "fix"]));
+    let issues: Vec<&str> = (fixes["data"]["violations"].as_array().unwrap().iter())
+        .map(|row| row["issue"].as_str().unwrap())
+        .collect();
+    assert_eq!(issues, ["TM-1"], "{fixes}");
+    let left_out = "1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it";
+    assert_eq!(fixes["warnings"], json!([left_out]), "{fixes}");
+    let mapped = doc(&run(&["--json", "fix", "--status", "nowhere=todo"]));
+    assert_eq!(mapped["warnings"][0], left_out, "{mapped}");
     let only_tm = String::from_utf8(run(&["doctor"]).stdout).unwrap();
     assert!(
         only_tm.ends_with("1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it\n"),
@@ -432,12 +441,60 @@ fn doctor_checks_only_the_projects_this_repo_maps_and_splits_rules_by_project() 
         unmapped.ends_with("Issues are not checked against their Scheme as this repo maps no Project the Workspace has\n"),
         "{unmapped}"
     );
+    for args in [
+        &["--json", "fix"][..],
+        &["--json", "fix", "--status", "todo=done"],
+    ] {
+        let refused = tm(&scratch, &repo, args);
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        assert_eq!(
+            doc(&refused)["error"],
+            "not_checked",
+            "{args:?}: {refused:?}"
+        );
+    }
 
     fs::write(&repo_file, &with_tui).unwrap();
     let both = String::from_utf8(run(&["doctor"]).stdout).unwrap();
     assert!(
-        both.ends_with("  TM  todo requires area: TM-1\n  TUI  todo requires area: TUI-1\n"),
+        both.ends_with(
+            "  TM  todo requires area: TM-1\n  TUI  todo requires area: TUI-1\ntm fix mends them\n"
+        ),
         "{both}"
+    );
+}
+
+#[test]
+fn a_store_that_cannot_read_its_issues_fails_fix_as_itself_and_doctor_says_so() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let made = tm(
+        &scratch,
+        &repo,
+        &["create", "--type", "task", "--title", "a"],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let db = workspace_dir(&scratch, &repo).join("store.db");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE issues SET priority = 99", [])
+        .unwrap();
+
+    let list = doc(&tm(&scratch, &repo, &["--json", "list"]));
+    let fix = tm(&scratch, &repo, &["--json", "fix"]);
+    assert!(!fix.status.success(), "{fix:?}");
+    let fix = doc(&fix);
+    assert_eq!(
+        (&fix["error"], &fix["cause"]),
+        (&list["error"], &list["cause"]),
+        "{fix} against {list}"
+    );
+    assert_eq!(fix["cause"], "corrupt", "{fix}");
+    let doctor = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
+    assert!(
+        doctor.ends_with("Issues are not checked against their Scheme as the store could not read them: the store is corrupt: priority rank 99 is not a level\n"),
+        "{doctor}"
     );
 }
 
@@ -456,6 +513,220 @@ fn doctor_names_a_renamed_project_by_its_current_key() {
     assert!(
         text.ends_with("every Issue in NEW fits its Scheme\n"),
         "{text}"
+    );
+}
+
+#[test]
+fn fix_moves_every_issue_out_of_a_status_its_workflow_lost() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    // todo requires area only once the Workflow has lost old and gone.
+    let gated = |statuses: &str| {
+        let requires = if statuses.is_empty() {
+            ", requires = [\"area\"]"
+        } else {
+            ""
+        };
+        format!(
+            "[fields.area]\ntype = \"number\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\"{requires} }},\n{statuses}  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"gated\"\n"
+        )
+    };
+    let lost =
+        "  { id = \"old\", category = \"todo\" },\n  { id = \"gone\", category = \"todo\" },\n";
+    fs::write(&scheme, gated(lost)).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    for (key, status) in [("TM-1", "old"), ("TM-2", "old"), ("TM-3", "gone")] {
+        run(&[
+            "create", "--type", "chore", "--title", key, "--set", "area=1",
+        ]);
+        run(&["move", key, status]);
+    }
+    run(&["create", "--type", "chore", "--title", "TM-4"]);
+    // An archived Issue still breaks its Scheme, as tm doctor lists it.
+    run(&["edit", "TM-2", "--set", "archived=true"]);
+    fs::write(&scheme, gated("")).unwrap();
+    run(&["edit", "TM-3", "--unset", "area"]);
+
+    let listed = data(&run(&["--json", "fix"]));
+    assert_eq!(
+        listed["violations"][2],
+        json!({"allowed": ["todo", "done"], "fix": "tm move TM-3 '<status>'", "issue": "TM-3", "rule": "status_outside_workflow"}),
+        "{listed}"
+    );
+    assert_eq!(
+        listed["violations"][3]["fix"], "tm edit TM-4 --set 'area=<value>'",
+        "{listed}"
+    );
+
+    let mapped = &[
+        "--json",
+        "fix",
+        "--status",
+        "old=done",
+        "--status",
+        "gone=todo",
+        "--status",
+        "nowhere=done",
+        "--status",
+        "todo=done",
+    ];
+    let out = tm(&scratch, &repo, mapped);
+    assert!(!out.status.success(), "one Issue was not moved: {out:?}");
+    let doc = doc(&out);
+    assert_eq!(doc["error"], "not_moved", "{doc}");
+    assert_eq!(doc["message"], "moved 2, 1 not moved; the warnings say why");
+    assert_eq!(doc["warnings"][0], "TM-1  status: old → done", "{doc}");
+    assert_eq!(
+        (&doc["moved"], &doc["failed"]),
+        (
+            &json!([{"from": "old", "issue": "TM-1", "to": "done"}, {"from": "old", "issue": "TM-2", "to": "done"}]),
+            &json!([{"error": "missing_fields", "from": "gone", "issue": "TM-3"}]),
+        ),
+        "{doc}"
+    );
+    let warnings = doc["warnings"].to_string();
+    assert!(
+        warnings.contains("TM-3 was not moved: TM-3 cannot enter todo without area"),
+        "{warnings}"
+    );
+    assert!(warnings.contains("no Issue is in nowhere"), "{warnings}");
+    assert!(warnings.contains("no Issue is in todo"), "{warnings}");
+    let left = data(&run(&["--json", "doctor"]));
+    let left: Vec<&serde_json::Value> = left["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| &rule["issues"])
+        .collect();
+    assert_eq!(left, [&json!(["TM-4"]), &json!(["TM-3"])]);
+
+    fs::write(&scheme, "[fields.area\n").unwrap();
+    let unread = tm(&scratch, &repo, &["fix", "--status", "gone=done"]);
+    assert!(!unread.status.success(), "{unread:?}");
+    fs::write(&scheme, gated("")).unwrap();
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-3"]))["fields"]["status"],
+        "gone"
+    );
+}
+
+#[test]
+fn each_fix_tm_fix_lists_mends_its_violation_as_printed() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let chores = |types: &str| {
+        format!(
+            "[fields.paths]\ntype = \"file_paths\"\n\n[workflows.chores]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\" }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n{types}"
+        )
+    };
+    let both = "[types.chore]\nworkflow = \"chores\"\n\n[types.gone]\nworkflow = \"chores\"\n";
+    fs::write(&scheme, chores(both)).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&[
+        "create",
+        "--type",
+        "chore",
+        "--title",
+        "a",
+        "--add",
+        "paths=src/a.rs",
+        "--add",
+        "paths=src/b.rs",
+    ]);
+    run(&["create", "--type", "gone", "--title", "b"]);
+    let narrowed = "[types.chore]\nworkflow = \"chores\"\nfields = []\n";
+    fs::write(&scheme, chores(narrowed)).unwrap();
+
+    let listed = data(&run(&["--json", "fix"]));
+    let fixes: Vec<&str> = (listed["violations"].as_array().unwrap().iter())
+        .map(|row| row["fix"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        fixes,
+        [
+            "tm edit TM-1 --remove paths=src/a.rs --remove paths=src/b.rs",
+            "tm edit TM-2 --set 'type=<type>'",
+        ],
+        "{listed}"
+    );
+    assert_eq!(listed["violations"][1]["allowed"][0], "epic", "{listed}");
+    for fix in fixes {
+        let words: Vec<String> = fix
+            .replace("<type>", "chore")
+            .split(' ')
+            .skip(1)
+            .map(|word| word.trim_matches('\'').to_owned())
+            .collect();
+        run(&words.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    let healthy = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        healthy.contains("every Issue in TM fits its Scheme"),
+        "{healthy}"
+    );
+    let mended = String::from_utf8(run(&["fix"]).stdout).unwrap();
+    assert_eq!(mended, "every Issue in TM fits its Scheme\n");
+}
+
+#[test]
+fn fix_leaves_a_parent_an_earlier_move_started() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let flow = |lost: &str| {
+        format!(
+            "[workflows.flow]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\" }},\n  {{ id = \"doing\", category = \"active\" }},\n{lost}  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"flow\"\n"
+        )
+    };
+    let lost =
+        "  { id = \"old\", category = \"todo\" },\n  { id = \"gone\", category = \"todo\" },\n";
+    fs::write(&scheme, flow(lost)).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&["create", "--type", "chore", "--title", "child"]);
+    run(&["create", "--type", "chore", "--title", "parent"]);
+    run(&["edit", "TM-1", "--parent", "TM-2"]);
+    run(&["move", "TM-1", "old"]);
+    run(&["move", "TM-2", "gone"]);
+    fs::write(&scheme, flow("")).unwrap();
+
+    let mapped = doc(&run(&[
+        "--json",
+        "fix",
+        "--status",
+        "old=doing",
+        "--status",
+        "gone=done",
+    ]));
+    assert_eq!(
+        mapped["data"]["moved"],
+        json!([{"from": "old", "issue": "TM-1", "to": "doing"}]),
+        "{mapped}"
+    );
+    assert_eq!(
+        mapped["warnings"],
+        json!(["TM-2 left gone before its turn; it is in doing"]),
+        "{mapped}"
+    );
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-2"]))["fields"]["status"],
+        "doing"
     );
 }
 

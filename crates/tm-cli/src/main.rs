@@ -13,6 +13,7 @@ mod error;
 mod export;
 mod field_flag;
 mod fields;
+mod fix;
 mod follow;
 mod git;
 mod guide;
@@ -114,7 +115,8 @@ const GROUPS: [(&str, &[&str]); 5] = [
     (
         "Setup and data",
         &[
-            "init", "setup", "scheme", "git", "export", "import", "rebuild", "doctor", "help",
+            "init", "setup", "scheme", "git", "export", "import", "rebuild", "doctor", "fix",
+            "help",
         ],
     ),
 ];
@@ -532,6 +534,14 @@ enum Command {
     /// A Claim is listed when another take, renewal or release won it, and
     /// each Violation with the Issues that break their Scheme by it.
     Doctor,
+    /// Mend the Issues that break their Scheme.
+    ///
+    /// At a terminal it asks about each Violation in turn: a missing value,
+    /// whether to clear a field the type does not carry, a Status of the
+    /// Workflow. Anyone else gets each Violation with the command that mends
+    /// it. `--status FROM=TO` moves every Issue in a Status its Workflow no
+    /// longer has, without asking.
+    Fix(fix::Fix),
     /// What the hooks tm setup writes run, each reading the hook's JSON on
     /// stdin: codex's session, and a Claude Code sub-agent's id.
     #[command(hide = true)]
@@ -742,6 +752,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
             comment::run(&issue, &body, edit.as_deref())
         }
         Some(Command::Doctor) => doctor::run(),
+        Some(Command::Fix(args)) => fix::run(&args),
         Some(Command::Create {
             issue_type,
             title,
