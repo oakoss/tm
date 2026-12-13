@@ -73,6 +73,41 @@ fn an_issue_is_checked_and_read_by_its_own_projects_scheme_from_another_projects
 }
 
 #[test]
+fn starting_a_child_starts_a_parent_in_another_project_by_the_parents_workflow() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        r#"
+[projects.TUI.workflows.checked]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "qa", category = "active" },
+  { id = "shipped", category = "done" },
+]
+
+[projects.TUI.types.story]
+workflow = "checked"
+"#,
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        let out = tm(&scratch, dir, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&repo, &["create", "--type", "story", "--title", "parent"]);
+    run(
+        &tui,
+        &[
+            "create", "--type", "task", "--title", "t", "--parent", "TM-1",
+        ],
+    );
+    run(&tui, &["start", "TUI-1"]);
+    let parent = data(&tm(&scratch, &repo, &["--json", "show", "TM-1"]));
+    assert_eq!(parent["fields"]["status"], json!("in_progress"), "{parent}");
+}
+
+#[test]
 fn filters_and_the_ready_queue_place_each_issue_by_its_own_projects_workflow() {
     let scratch = Scratch::new();
     let (repo, tui) = two_projects(&scratch);
