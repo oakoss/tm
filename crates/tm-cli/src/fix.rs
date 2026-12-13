@@ -313,6 +313,7 @@ fn walk_issue(
             continue;
         };
         let key = view.shown_key();
+        let before = std::mem::discriminant(&remedy(&scheme, &view, &violation));
         let written = match &mend {
             Mend::Edit(edit) => edit::write(here, &key, edit),
             Mend::Move(to) => moves::write(here, to),
@@ -322,13 +323,15 @@ fn walk_issue(
                 tally.fixed += 1;
                 (tally.warnings).extend(output.warnings.into_iter().chain(identity));
                 prompt::print_now(&output.text).map_err(|err| CliError::new("io", err))?;
-                // A write can land and mend nothing, as priority none does
-                // for a required priority.
+                // Fixed only once gone; a write that changed what it needs,
+                // as a known type does, is asked again rather than skipped.
                 let after = here.store.issue(id)?;
-                if after.is_some_and(|after| after.violations.contains(&violation)) {
+                if let Some(after) = after.filter(|after| after.violations.contains(&violation)) {
                     tally.fixed -= 1;
-                    eprintln!("tm: {key} still {}", list::broken(&violation));
-                    passed.push(violation);
+                    if std::mem::discriminant(&remedy(&scheme, &after, &violation)) == before {
+                        eprintln!("tm: {key} still {}", list::broken(&violation));
+                        passed.push(violation);
+                    }
                 }
             }
             // The refusal's fix is a command; here the answer is asked again,
@@ -555,9 +558,15 @@ mod tests {
     }
 
     fn scheme(at: &here::Place, statuses: &str, carried: &str) {
-        let text = format!(
-            "[fields.area]\ntype = \"number\"\n\n[fields.tag]\ntype = \"text\"\n\n[fields.paths]\ntype = \"file_paths\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n{statuses}]\n\n[types.chore]\nworkflow = \"gated\"\n{carried}"
+        scheme_file(
+            at,
+            &format!(
+                "[fields.area]\ntype = \"number\"\n\n[fields.tag]\ntype = \"text\"\n\n[fields.paths]\ntype = \"file_paths\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n{statuses}]\n\n[types.chore]\nworkflow = \"gated\"\n{carried}"
+            ),
         );
+    }
+
+    fn scheme_file(at: &here::Place, text: &str) {
         let file = fs::read_to_string(at.cwd.join(".config/tm.toml")).unwrap();
         let workspace = tm_store::workspace::RepoFile::parse(&file)
             .unwrap()
@@ -634,6 +643,34 @@ mod tests {
             "fixed 1, then stopped; tm doctor lists what is left\n"
         );
         assert_eq!(broken(&here).unwrap().issues.len(), 2);
+    }
+
+    #[test]
+    fn a_type_given_then_asks_for_a_status_its_workflow_has() {
+        let at = here::fixture();
+        let old =
+            "  { id = \"todo\", category = \"todo\" },\n  { id = \"old\", category = \"todo\" },\n";
+        scheme(&at, old, "");
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (tm_core::Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        moves::write(&mut here, &Move::to("TM-1", "old", None)).unwrap();
+        // The built-in Scheme has no chore, and task's Workflow no old.
+        scheme_file(&at, "");
+        let mut here = here::open_at(&at).unwrap();
+        let mut asked = Vec::new();
+        let typed = [Some("task"), Some("")];
+        let (output, _) = walk(&mut here, scripted(&typed, &mut asked)).unwrap();
+        assert!(
+            asked[1].starts_with("TM-1 is in old, which the task Workflow"),
+            "{asked:?}"
+        );
+        assert_eq!(output.text, "fixed 0, skipped 1; tm doctor lists them\n");
+        let mut asked = Vec::new();
+        let (output, _) = walk(&mut here, scripted(&[Some("todo")], &mut asked)).unwrap();
+        assert_eq!(output.text, "fixed 1\n");
     }
 
     #[test]
