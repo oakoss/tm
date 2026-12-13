@@ -471,6 +471,34 @@ mod tests {
     }
 
     #[test]
+    fn a_move_given_a_version_still_lands_after_the_edit_first() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        let (id, _) = here
+            .store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        let (_, version) = here.store.issue_with_version(id).unwrap().unwrap();
+        drop(here);
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", "\"tags\""]));
+
+        // The edit raises the Issue's version, but changes no field the move sets.
+        let version = Some(u64::try_from(version).unwrap());
+        let mut ask = here::answering(&[("tags", "x")]);
+        asking(
+            &at,
+            Move::to("TM-1", "review", version),
+            Asking::new(&mut ask),
+        )
+        .unwrap();
+        let moved = here::fixture_issue(&at, "TM-1");
+        assert_eq!(moved.fields["status"], "review");
+        assert!(moved.sets["tags"].contains_key("x"), "{:?}", moved.sets);
+    }
+
+    #[test]
     fn the_answers_edit_carries_the_type_the_move_gives() {
         let at = here::fixture();
         here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
