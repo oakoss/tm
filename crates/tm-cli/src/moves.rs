@@ -28,7 +28,7 @@ pub(crate) fn field_value(pair: &str) -> Result<(String, String), String> {
     }
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub(crate) struct Move {
     /// The Issue's Key or full id.
     issue: String,
@@ -69,9 +69,28 @@ pub(crate) fn based_on(given: Option<u64>, read: i64) -> i64 {
     given.map_or(read, |given| i64::try_from(given).unwrap_or(i64::MAX))
 }
 
+/// A person at a terminal short of the fields the Status requires is asked
+/// for them and the move tried again (design.md, Agents); piped text is
+/// spent once read, so a move given any is not.
 pub(crate) fn run(args: &Move) -> Result<Output, CliError> {
     crate::fields::given_once(args.set.iter().map(|(field, _)| field))?;
-    here::write(|here| write(here, args))
+    let mut args = args.clone();
+    let piped = !crate::fields::piped(&args.set).is_empty();
+    loop {
+        let err = match here::write(|here| write(here, &args)) {
+            Err(err) if !piped => err,
+            done => return done,
+        };
+        // short() offers a fix by tm move only when --set can give them all.
+        let by_move = err
+            .fix
+            .as_deref()
+            .is_some_and(|fix| fix.starts_with("tm move"));
+        match crate::prompt::missing_values(&err, |_| by_move)? {
+            Some(given) => args.set.extend(given),
+            None => return Err(err),
+        }
+    }
 }
 
 pub(crate) fn write(here: &mut Here, args: &Move) -> Result<(Output, Vec<String>), CliError> {

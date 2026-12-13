@@ -12,6 +12,7 @@ use crate::mention;
 use crate::output::Output;
 use crate::show;
 
+#[derive(Clone)]
 pub(crate) struct Create {
     pub(crate) issue_type: Option<String>,
     pub(crate) title: Option<String>,
@@ -34,8 +35,34 @@ pub(crate) fn field_value(pair: &str) -> Result<(String, String), String> {
     }
 }
 
-pub(crate) fn run(create: Create) -> Result<Output, CliError> {
-    here::write(|here| write(here, create))
+/// A person at a terminal short of a required field is asked for it and the
+/// Issue made again (design.md, Agents); piped text is spent once read, so a
+/// create given any is not.
+pub(crate) fn run(mut create: Create) -> Result<Output, CliError> {
+    let piped = !fields::piped(&create.set).is_empty();
+    loop {
+        let err = match here::write(|here| write(here, create.clone())) {
+            Err(err) if !piped => err,
+            done => return done,
+        };
+        let Some(given) = crate::prompt::missing_values(&err, |_| true)? else {
+            return Err(err);
+        };
+        for (field, value) in given {
+            // The refusal's fix names a field of several values by --add.
+            let add = format!("--add {}", fields::quoted(&format!("{field}=<value>")));
+            match field.as_str() {
+                "type" => create.issue_type = Some(value),
+                "title" => create.title = Some(value),
+                "parent" => create.parent = Some(value),
+                "labels" => create.labels.push(value),
+                _ if err.fix.as_deref().is_some_and(|fix| fix.contains(&add)) => {
+                    create.add.push((field, value));
+                }
+                _ => create.set.push((field, value)),
+            }
+        }
+    }
 }
 
 fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), CliError> {

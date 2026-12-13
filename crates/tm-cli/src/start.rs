@@ -38,8 +38,26 @@ pub(crate) struct Started {
     pub(crate) begun: Begun,
 }
 
+/// A person at a terminal short of the fields starting requires is asked for
+/// them (design.md, Agents); they are written as the edit the refusal names,
+/// its own batch, and the start tried again.
 pub(crate) fn run(reference: &str, lasts: &Lasts) -> Result<Output, CliError> {
-    here::write(|here| write(here, reference, lasts))
+    loop {
+        let err = match here::write(|here| write(here, reference, lasts)) {
+            Err(err) => err,
+            done => return done,
+        };
+        let Some(given) = crate::prompt::missing_values(&err, |_| true)? else {
+            return Err(err);
+        };
+        for (field, value) in given {
+            // The refusal's fix names a field of several values by --add.
+            let add = format!("--add {}", fields::quoted(&format!("{field}=<value>")));
+            let multi = err.fix.as_deref().is_some_and(|fix| fix.contains(&add));
+            let edited = edit::run(&edit::Edit::giving(reference, &field, &value, multi))?;
+            crate::prompt::print_now(&edited.text).map_err(|err| CliError::new("io", err))?;
+        }
+    }
 }
 
 fn write(

@@ -86,9 +86,67 @@ pub(crate) fn stopped() -> String {
     "stopped at the prompt; nothing written".into()
 }
 
+/// For a person at a terminal, a value for each field a `missing_fields`
+/// refusal names, as `FIELD=VALUE`; `None` when nobody is asked, the
+/// refusal is another, `can_give` refuses a field, or a field is left blank.
+pub(crate) fn missing_values(
+    err: &crate::error::CliError,
+    can_give: impl Fn(&str) -> bool,
+) -> Result<Option<Vec<(String, String)>>, crate::error::CliError> {
+    if !human() {
+        return Ok(None);
+    }
+    missing_values_from(err, can_give, prompt)
+}
+
+fn missing_values_from(
+    err: &crate::error::CliError,
+    can_give: impl Fn(&str) -> bool,
+    mut ask: impl Prompt,
+) -> Result<Option<Vec<(String, String)>>, crate::error::CliError> {
+    let Some(fields) = (err.code == "missing_fields")
+        .then(|| err.details.get("fields"))
+        .flatten()
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let named: Vec<(&str, Vec<&str>)> = fields
+        .iter()
+        .filter_map(|field| {
+            let name = field["name"].as_str()?;
+            let allowed = (field["allowed"].as_array().into_iter().flatten())
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            Some((name, allowed))
+        })
+        .collect();
+    if named.is_empty() || !named.iter().all(|(name, _)| can_give(name)) {
+        return Ok(None);
+    }
+    // The refusal's advice after "; " is what this asking does.
+    let short = err.message.split("; ").next().unwrap_or_default();
+    eprintln!("{}; a blank answer stops", crate::output::printable(short));
+    let mut given = Vec::new();
+    for (name, allowed) in named {
+        let choices = if allowed.is_empty() {
+            String::new()
+        } else {
+            format!(" (one of: {})", allowed.join(", "))
+        };
+        let answer = ask(&format!("{name}{choices}: "))
+            .map_err(|message| crate::error::CliError::new("io", message))?;
+        match answer {
+            Some(value) if !value.is_empty() => given.push((name.to_owned(), value)),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(given))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{answer, is_human, line};
+    use super::{answer, is_human, line, missing_values_from};
 
     #[test]
     fn only_a_person_at_a_terminal_is_asked() {
@@ -110,6 +168,51 @@ mod tests {
         ] {
             assert_eq!(answer(&mut typed.as_bytes()), Ok(yes), "{typed:?}");
         }
+    }
+
+    fn short_of(fields: serde_json::Value) -> crate::error::CliError {
+        crate::error::CliError::new("missing_fields", "TM-1 cannot enter todo without area")
+            .with("fields", fields)
+    }
+
+    #[test]
+    fn each_missing_field_is_asked_with_its_choices_until_one_is_left_blank() {
+        let err = short_of(serde_json::json!([
+            { "name": "area" },
+            { "name": "size", "allowed": ["s", "m"] },
+        ]));
+        let mut asked = Vec::new();
+        let mut typed = ["3", "m"].into_iter();
+        let given = missing_values_from(
+            &err,
+            |_| true,
+            |question: &str| {
+                asked.push(question.to_owned());
+                Ok(typed.next().map(str::to_owned))
+            },
+        );
+        assert_eq!(
+            given.unwrap(),
+            Some(vec![
+                ("area".into(), "3".into()),
+                ("size".into(), "m".into())
+            ])
+        );
+        assert_eq!(asked, ["area: ", "size (one of: s, m): "]);
+
+        for answer in [Some(String::new()), None] {
+            let blank = missing_values_from(&err, |_| true, |_: &str| Ok(answer.clone()));
+            assert_eq!(blank.unwrap(), None, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_asked_for_another_refusal_or_a_field_that_cannot_be_given() {
+        let never = |_: &str| -> Result<Option<String>, String> { panic!("asked") };
+        let other = crate::error::CliError::new("invalid_value", "no");
+        assert_eq!(missing_values_from(&other, |_| true, never).unwrap(), None);
+        let err = short_of(serde_json::json!([{ "name": "parent" }]));
+        assert_eq!(missing_values_from(&err, |_| false, never).unwrap(), None);
     }
 
     #[test]
