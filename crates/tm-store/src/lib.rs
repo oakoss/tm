@@ -928,7 +928,7 @@ impl Store {
         &self.schemes
     }
 
-    /// The Scheme of `issue`'s Project; the directory's for an Issue the
+    /// The Scheme of `issue`'s Project; the Workspace's for an Issue the
     /// store does not hold.
     ///
     /// # Errors

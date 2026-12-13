@@ -57,8 +57,8 @@ impl Schemes {
         self.projects.get(&project).unwrap_or(&self.rest)
     }
 
-    /// The Scheme of `issue`'s Project; [`Self::here`]'s for an Issue the
-    /// store does not hold.
+    /// The Scheme of `issue`'s Project; the Workspace's, as for an unmapped
+    /// Project, for an Issue the store does not hold.
     pub(crate) fn of_issue(
         &self,
         conn: &Connection,
@@ -70,17 +70,17 @@ impl Schemes {
             .optional()?;
         match project {
             Some(project) => Ok(self.of(crate::apply::project_from(&project)?)),
-            None => Ok(&self.here),
+            None => Ok(&self.rest),
         }
     }
 
-    /// The Scheme of the Project holding `key`, current or retired;
-    /// [`Self::here`]'s for a key no Project holds.
+    /// The Scheme of the Project holding `key`, current or retired; the
+    /// Workspace's for a key no Project holds yet.
     pub(crate) fn of_key(&self, conn: &Connection, key: &str) -> Result<&Arc<Scheme>, StoreError> {
         Ok(
             match crate::project::key_holder(conn, &key.to_ascii_uppercase())? {
                 Some(project) => self.of(project),
-                None => &self.here,
+                None => &self.rest,
             },
         )
     }
