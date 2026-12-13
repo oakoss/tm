@@ -42,21 +42,29 @@ pub(crate) struct Started {
 /// them (design.md, Agents); they are written as the edit the refusal names,
 /// its own batch, and the start tried again.
 pub(crate) fn run(reference: &str, lasts: &Lasts) -> Result<Output, CliError> {
+    asking(
+        &here::Place::process()?,
+        reference,
+        lasts,
+        crate::prompt::Asking::new(&mut crate::prompt::at_terminal),
+    )
+}
+
+fn asking(
+    place: &here::Place,
+    reference: &str,
+    lasts: &Lasts,
+    mut ask: crate::prompt::Asking<'_>,
+) -> Result<Output, CliError> {
     loop {
-        let err = match here::write(|here| write(here, reference, lasts)) {
+        let err = match here::write_at(place, |here| write(here, reference, lasts)) {
             Err(err) => err,
             done => return done,
         };
-        let Some(given) = crate::prompt::missing_values(&err, |_| true)? else {
+        let Some(given) = ask.anew(&err)? else {
             return Err(err);
         };
-        for (field, value) in given {
-            // The refusal's fix names a field of several values by --add.
-            let add = format!("--add {}", fields::quoted(&format!("{field}=<value>")));
-            let multi = err.fix.as_deref().is_some_and(|fix| fix.contains(&add));
-            let edited = edit::run(&edit::Edit::giving(reference, &field, &value, multi))?;
-            crate::prompt::print_now(&edited.text).map_err(|err| CliError::new("io", err))?;
-        }
+        edit::give_answers(place, reference, &err, &given)?;
     }
 }
 
@@ -355,4 +363,30 @@ fn prefixed(dir: &std::path::Path) -> bool {
         .collect();
     let slashed = names.iter().filter(|name| name.contains('/')).count();
     slashed * 2 > names.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::Asking;
+
+    #[test]
+    fn answers_are_written_as_the_edit_the_refusal_names_then_it_starts() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        drop(here);
+        here::fixture_scheme(&at, &here::gated_scheme(["", "\"area\", \"tags\"", ""]));
+
+        let mut ask = here::answering(&[("area", "3"), ("tags", "x")]);
+        asking(&at, "TM-1", &Lasts::default(), Asking::new(&mut ask)).unwrap();
+        let started = here::fixture_issue(&at, "TM-1");
+        assert_eq!(started.fields["status"], "doing");
+        assert_eq!(started.fields["area"], json!(3));
+        assert!(started.sets["tags"].contains_key("x"), "{:?}", started.sets);
+    }
 }

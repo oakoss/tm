@@ -74,21 +74,42 @@ pub(crate) fn based_on(given: Option<u64>, read: i64) -> i64 {
 /// spent once read, so a move given any is not.
 pub(crate) fn run(args: &Move) -> Result<Output, CliError> {
     crate::fields::given_once(args.set.iter().map(|(field, _)| field))?;
-    let mut args = args.clone();
+    asking(
+        &here::Place::process()?,
+        args.clone(),
+        crate::prompt::Asking::new(&mut crate::prompt::at_terminal),
+    )
+}
+
+fn asking(
+    place: &here::Place,
+    mut args: Move,
+    mut ask: crate::prompt::Asking<'_>,
+) -> Result<Output, CliError> {
     let piped = !crate::fields::piped(&args.set).is_empty();
     loop {
-        let err = match here::write(|here| write(here, &args)) {
+        let err = match here::write_at(place, |here| write(here, &args)) {
             Err(err) if !piped => err,
             done => return done,
         };
-        // short() offers a fix by tm move only when --set can give them all.
-        let by_move = err
+        let Some(given) = ask.anew(&err)? else {
+            return Err(err);
+        };
+        // An answer takes the place of a value given that did not hold.
+        args.set
+            .retain(|(set, _)| !given.iter().any(|(field, _)| field == set));
+        // short() picks the fix: tm move again, or an edit first.
+        if err
             .fix
             .as_deref()
-            .is_some_and(|fix| fix.starts_with("tm move"));
-        match crate::prompt::missing_values(&err, |_| by_move)? {
-            Some(given) => args.set.extend(given),
-            None => return Err(err),
+            .is_some_and(|fix| fix.starts_with("tm move"))
+        {
+            args.set.extend(given);
+        } else {
+            // The answers' fields may belong only to the type the move gives.
+            let retype = args.set.iter().filter(|(field, _)| field == "type");
+            let edit: Vec<_> = retype.cloned().chain(given).collect();
+            crate::edit::give_answers(place, &args.issue, &err, &edit)?;
         }
     }
 }
@@ -419,6 +440,113 @@ mod tests {
     use tm_core::Scheme;
 
     use super::*;
+    use crate::prompt::Asking;
+
+    #[test]
+    fn an_answer_is_given_by_set_or_by_the_edit_the_refusal_names() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        for title in ["a", "b"] {
+            here.store
+                .create_issue(&jace, project, "chore", title)
+                .unwrap();
+        }
+        drop(here);
+        here::fixture_scheme(&at, &here::gated_scheme(["", "\"area\"", "\"tags\""]));
+
+        let mut ask = here::answering(&[("area", "3")]);
+        asking(&at, Move::to("TM-1", "doing", None), Asking::new(&mut ask)).unwrap();
+        let moved = here::fixture_issue(&at, "TM-1");
+        assert_eq!(moved.fields["status"], "doing");
+        assert_eq!(moved.fields["area"], json!(3));
+
+        // tm move --set cannot give a field of several values.
+        let mut ask = here::answering(&[("tags", "x")]);
+        asking(&at, Move::to("TM-2", "review", None), Asking::new(&mut ask)).unwrap();
+        let moved = here::fixture_issue(&at, "TM-2");
+        assert_eq!(moved.fields["status"], "review");
+        assert!(moved.sets["tags"].contains_key("x"), "{:?}", moved.sets);
+    }
+
+    #[test]
+    fn the_answers_edit_carries_the_type_the_move_gives() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        drop(here);
+        let gated = here::gated_scheme(["", "", "\"tags\""]);
+        let types =
+            "fields = [\"area\"]\n\n[types.bug]\nworkflow = \"gated\"\nfields = [\"tags\"]\n";
+        here::fixture_scheme(&at, &format!("{gated}{types}"));
+
+        let mut args = Move::to("TM-1", "review", None);
+        args.set = vec![("type".into(), "bug".into())];
+        let mut ask = here::answering(&[("tags", "x")]);
+        asking(&at, args, Asking::new(&mut ask)).unwrap();
+        let moved = here::fixture_issue(&at, "TM-1");
+        assert_eq!(
+            (&moved.fields["type"], &moved.fields["status"]),
+            (&json!("bug"), &json!("review"))
+        );
+        assert!(moved.sets["tags"].contains_key("x"), "{:?}", moved.sets);
+    }
+
+    #[test]
+    fn an_answer_written_as_an_edit_takes_the_place_of_the_moves_own_value() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        drop(here);
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", "\"priority\", \"tags\""]));
+
+        let mut args = Move::to("TM-1", "review", None);
+        args.set = vec![("priority".into(), "none".into())];
+        let mut ask = here::answering(&[("priority", "high"), ("tags", "x")]);
+        asking(&at, args, Asking::new(&mut ask)).unwrap();
+        let moved = here::fixture_issue(&at, "TM-1");
+        assert_eq!(moved.fields["status"], "review");
+        assert_eq!(moved.fields["priority"], "high");
+    }
+
+    #[test]
+    fn a_refusal_naming_a_field_answered_before_is_not_asked_again() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        drop(here);
+        here::fixture_scheme(&at, &here::gated_scheme(["", "", "\"priority\", \"tags\""]));
+
+        let mut asked = 0;
+        let mut ask = |_: &CliError| {
+            asked += 1;
+            if asked > 3 {
+                return Ok(None);
+            }
+            // Lands as the edit, then holds nothing the Status counts.
+            Ok(Some(vec![
+                ("priority".into(), "none".into()),
+                ("tags".into(), "x".into()),
+            ]))
+        };
+        let Err(err) = asking(&at, Move::to("TM-1", "review", None), Asking::new(&mut ask)) else {
+            panic!("moved");
+        };
+        assert_eq!((err.code, asked), ("missing_fields", 1));
+    }
 
     #[test]
     fn a_finished_issue_still_waiting_on_a_question_is_let_go_by_moving_it_again() {

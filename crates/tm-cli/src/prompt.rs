@@ -86,6 +86,67 @@ pub(crate) fn stopped() -> String {
     "stopped at the prompt; nothing written".into()
 }
 
+/// Answers to a `missing_fields` refusal, as `FIELD=VALUE`.
+pub(crate) type Answers = Vec<(String, String)>;
+
+/// What asks for a `missing_fields` refusal's values; tests answer in place
+/// of a person.
+pub(crate) type Asker<'a> =
+    dyn FnMut(&crate::error::CliError) -> Result<Option<Answers>, crate::error::CliError> + 'a;
+
+/// An [`Asker`] that asks for each field at most once: an answer that landed
+/// and still left the refusal would otherwise be asked for forever.
+pub(crate) struct Asking<'a> {
+    ask: &'a mut Asker<'a>,
+    answered: Vec<String>,
+}
+
+impl<'a> Asking<'a> {
+    pub(crate) fn new(ask: &'a mut Asker<'a>) -> Self {
+        Self {
+            ask,
+            answered: Vec::new(),
+        }
+    }
+
+    /// `err`'s values, or `None` when nobody answers or `err` names a field
+    /// answered before.
+    pub(crate) fn anew(
+        &mut self,
+        err: &crate::error::CliError,
+    ) -> Result<Option<Answers>, crate::error::CliError> {
+        let again: Vec<&str> = (err
+            .details
+            .get("fields")
+            .and_then(serde_json::Value::as_array))
+        .into_iter()
+        .flatten()
+        .filter_map(|field| field["name"].as_str())
+        .filter(|name| self.answered.iter().any(|done| done == name))
+        .collect();
+        if !again.is_empty() {
+            eprintln!(
+                "tm: {} was answered and still lacks a value",
+                again.join(", ")
+            );
+            return Ok(None);
+        }
+        let given = (self.ask)(err)?;
+        if let Some(given) = &given {
+            self.answered
+                .extend(given.iter().map(|(field, _)| field.clone()));
+        }
+        Ok(given)
+    }
+}
+
+/// [`missing_values`] for any field.
+pub(crate) fn at_terminal(
+    err: &crate::error::CliError,
+) -> Result<Option<Vec<(String, String)>>, crate::error::CliError> {
+    missing_values(err, |_| true)
+}
+
 /// For a person at a terminal, a value for each field a `missing_fields`
 /// refusal names, as `FIELD=VALUE`; `None` when nobody is asked, the
 /// refusal is another, `can_give` refuses a field, or a field is left blank.
@@ -134,11 +195,21 @@ fn missing_values_from(
         } else {
             format!(" (one of: {})", allowed.join(", "))
         };
-        let answer = ask(&format!("{name}{choices}: "))
-            .map_err(|message| crate::error::CliError::new("io", message))?;
-        match answer {
-            Some(value) if !value.is_empty() => given.push((name.to_owned(), value)),
-            _ => return Ok(None),
+        loop {
+            let answer = ask(&format!("{name}{choices}: "))
+                .map_err(|message| crate::error::CliError::new("io", message))?;
+            let Some(value) = answer.filter(|value| !value.is_empty()) else {
+                return Ok(None);
+            };
+            // Refused as a flag's value would be, so a placeholder is never stored.
+            if let Err(why) = crate::fields::not_placeholder(&value) {
+                eprintln!("tm: {why}");
+            } else if !allowed.is_empty() && !allowed.contains(&value.as_str()) {
+                eprintln!("tm: {name} is one of: {}", allowed.join(", "));
+            } else {
+                given.push((name.to_owned(), value));
+                break;
+            }
         }
     }
     Ok(Some(given))
@@ -146,7 +217,7 @@ fn missing_values_from(
 
 #[cfg(test)]
 mod tests {
-    use super::{answer, is_human, line, missing_values_from};
+    use super::{Asking, answer, is_human, line, missing_values_from};
 
     #[test]
     fn only_a_person_at_a_terminal_is_asked() {
@@ -213,6 +284,51 @@ mod tests {
         assert_eq!(missing_values_from(&other, |_| true, never).unwrap(), None);
         let err = short_of(serde_json::json!([{ "name": "parent" }]));
         assert_eq!(missing_values_from(&err, |_| false, never).unwrap(), None);
+    }
+
+    #[test]
+    fn a_placeholder_answer_is_refused_and_asked_again() {
+        let err = short_of(serde_json::json!([{ "name": "title" }]));
+        let mut typed = ["<title>", "made"].into_iter();
+        let given = missing_values_from(
+            &err,
+            |_| true,
+            |_: &str| Ok(typed.next().map(str::to_owned)),
+        );
+        assert_eq!(given.unwrap(), Some(vec![("title".into(), "made".into())]));
+    }
+
+    #[test]
+    fn a_refusal_naming_any_field_answered_before_is_not_asked() {
+        let mut asked = 0;
+        let mut ask = |_: &crate::error::CliError| {
+            asked += 1;
+            Ok(Some(vec![("tags".into(), "x".into())]))
+        };
+        let mut asking = Asking::new(&mut ask);
+        let tags = short_of(serde_json::json!([{ "name": "tags" }]));
+        assert!(asking.anew(&tags).unwrap().is_some());
+        let area = short_of(serde_json::json!([{ "name": "area" }]));
+        assert!(asking.anew(&area).unwrap().is_some());
+        let both = short_of(serde_json::json!([{ "name": "area" }, { "name": "tags" }]));
+        assert_eq!(asking.anew(&both).unwrap(), None);
+        drop(asking);
+        assert_eq!(asked, 2);
+    }
+
+    #[test]
+    fn an_answer_not_among_the_allowed_values_is_asked_again() {
+        let err = short_of(serde_json::json!([{ "name": "priority", "allowed": ["high", "low"] }]));
+        let mut typed = ["none", "high"].into_iter();
+        let given = missing_values_from(
+            &err,
+            |_| true,
+            |_: &str| Ok(typed.next().map(str::to_owned)),
+        );
+        assert_eq!(
+            given.unwrap(),
+            Some(vec![("priority".into(), "high".into())])
+        );
     }
 
     #[test]

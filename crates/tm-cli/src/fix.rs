@@ -543,8 +543,6 @@ fn command(scheme: &Scheme, view: &IssueView, violation: &Violation) -> (String,
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     /// Answers each question with the next of `typed`, recording what was
@@ -567,12 +565,7 @@ mod tests {
     }
 
     fn scheme_file(at: &here::Place, text: &str) {
-        let file = fs::read_to_string(at.cwd.join(".config/tm.toml")).unwrap();
-        let workspace = tm_store::workspace::RepoFile::parse(&file)
-            .unwrap()
-            .workspace;
-        let dir = tm_store::workspace::Workspace::at(&at.home, workspace).dir;
-        fs::write(dir.join("scheme.toml"), text).unwrap();
+        here::fixture_scheme(at, text);
     }
 
     /// TM-1 in a Status the Workflow then loses, TM-2 and TM-3 short of a
