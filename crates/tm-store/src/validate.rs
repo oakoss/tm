@@ -3,7 +3,7 @@
 //! makes a stored operation unreadable.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -12,7 +12,7 @@ use tm_core::scheme::{
     Field, FieldType, Scheme, WAITING_ON, Workflow, is_date, is_repo_path, is_url, is_version,
     priority_rank,
 };
-use tm_core::violation::{self, Violation};
+use tm_core::violation::Violation;
 use tm_core::{Actor, Change, Subject, link};
 use uuid::Uuid;
 
@@ -573,17 +573,6 @@ pub(crate) fn has_value(tx: &Connection, issue_id: Uuid, field: &str) -> Result<
         .is_some())
 }
 
-fn has_member(tx: &Connection, issue_id: Uuid, field: &str) -> Result<bool, StoreError> {
-    Ok(tx
-        .query_row(
-            "SELECT 1 FROM set_members WHERE issue_id = ?1 AND field = ?2",
-            params![issue_id.as_bytes(), field],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
 /// The Issue's type and its Violations as stored, with `cleared` read as
 /// holding nothing; none for an Issue that does not exist yet.
 pub(crate) fn violations(
@@ -592,70 +581,11 @@ pub(crate) fn violations(
     issue_id: Uuid,
     cleared: Option<&str>,
 ) -> Result<(Option<String>, Vec<Violation>), StoreError> {
-    let columns = ["type", "title", "description", "status", "assignee"];
-    let row: Option<(Vec<Option<String>>, bool, bool)> = tx
-        .query_row(
-            "SELECT type, title, description, status, assignee, parent_id IS NOT NULL,
-                    priority > 0
-             FROM issues WHERE id = ?1",
-            [issue_id.as_bytes()],
-            |row| {
-                let values: Vec<Option<String>> = (0..columns.len())
-                    .map(|i| row.get(i))
-                    .collect::<Result<_, _>>()?;
-                Ok((values, row.get(columns.len())?, row.get(columns.len() + 1)?))
-            },
-        )
-        .optional()?;
-    let Some((values, has_parent, has_priority)) = row else {
+    let Some(view) = crate::read::unkeyed(tx, scheme, issue_id)? else {
         return Ok((None, Vec::new()));
     };
-    let (issue_type, status) = (values[0].as_deref(), values[3].as_deref());
-    let required_in: Vec<&str> = match (issue_type, status) {
-        (Some(issue_type), Some(status)) => scheme
-            .required_in(issue_type, status)
-            .into_iter()
-            .map(|field| field.name.as_str())
-            .collect(),
-        _ => Vec::new(),
-    };
-    let mut held = BTreeSet::new();
-    let judged = |field: &&Field| {
-        field.required
-            || required_in.contains(&field.name.as_str())
-            || issue_type.is_some_and(|issue_type| !scheme.carries(issue_type, field))
-    };
-    for field in scheme.fields.iter().filter(judged) {
-        let name = field.name.as_str();
-        let present = if cleared == Some(name) {
-            false
-        } else if let Some(i) = columns.iter().position(|column| *column == name) {
-            values[i]
-                .as_deref()
-                .is_some_and(|text| !text.trim().is_empty())
-        } else if name == "parent" {
-            has_parent
-        } else if name == "priority" {
-            // `none` counts as unset, as filters read it.
-            has_priority
-        } else if field.builtin && field.field_type.is_multi() {
-            has_member(tx, issue_id, name)?
-        } else if field.builtin {
-            // Archived always holds a value; computed fields are not set.
-            true
-        } else {
-            // A Scheme field redefined between one value and several still
-            // holds what it stored as the other.
-            has_value(tx, issue_id, name)? || has_member(tx, issue_id, name)?
-        };
-        if present {
-            held.insert(name);
-        }
-    }
-    let found = violation::violations(scheme, (issue_type, status), |field| {
-        held.contains(field.name.as_str())
-    });
-    Ok((issue_type.map(str::to_owned), found))
+    let found = view.judged(scheme, cleared);
+    Ok((view.issue_type().map(str::to_owned), found))
 }
 
 /// The field `name` names, if a write may set it.

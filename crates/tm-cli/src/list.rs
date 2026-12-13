@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::filter::{Context, FilterError, open_unless_named};
 use tm_core::scheme::Category;
+use tm_core::violation::Violation;
 use tm_store::{IssueView, Store, StoreError};
 use uuid::Uuid;
 
@@ -256,14 +257,18 @@ pub(crate) fn shortlists_of(
 pub(crate) fn issue_json(view: &IssueView, projects: &HashMap<ProjectId, Option<String>>) -> Value {
     let mut fields = view.fields.clone();
     fields.remove(RANK);
-    json!({
+    let mut issue = json!({
         "id": view.id,
         "key": view.key,
         "project": projects.get(&view.project),
         "category": view.category,
         "fields": fields,
         "sets": view.sets,
-    })
+    });
+    if !view.violations.is_empty() {
+        issue["violations"] = json!(view.violations);
+    }
+    issue
 }
 
 const RANK: &str = "shortlist_rank";
@@ -286,6 +291,8 @@ pub(crate) struct IssueJson<'a> {
     /// Only `tm ready` gives what each Issue would unblock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unblocks: Option<&'a [Named]>,
+    #[serde(skip_serializing_if = "<[Violation]>::is_empty")]
+    violations: &'a [Violation],
 }
 
 impl<'a> IssueJson<'a> {
@@ -302,6 +309,7 @@ impl<'a> IssueJson<'a> {
             project: projects.get(&view.project),
             sets: &view.sets,
             unblocks: None,
+            violations: &view.violations,
         }
     }
 }
@@ -360,12 +368,41 @@ pub(crate) fn cut(text: &str, bytes: usize) -> String {
 pub(crate) fn line_within(view: &IssueView, title_bytes: usize) -> String {
     let field = |name: &str| view.fields.get(name).and_then(Value::as_str).unwrap_or("-");
     let title = cut(&printable(field("title")), title_bytes);
-    format!(
+    let mut line = format!(
         "{}  {}  {}  {title}",
         view.shown_key(),
         field("status"),
         field("priority"),
-    )
+    );
+    match view.violations.len() {
+        0 => {}
+        1 => line.push_str("  (breaks the Scheme once)"),
+        n => {
+            let _ = write!(line, "  (breaks the Scheme {n} ways)");
+        }
+    }
+    line
+}
+
+/// A line for each of `violations`, as `tm show` gives them.
+pub(crate) fn write_violations(text: &mut String, violations: &[Violation]) {
+    for violation in violations {
+        let _ = writeln!(text, "breaks the Scheme: {}", broken(violation));
+    }
+}
+
+/// How `violation` breaks the Scheme, as a reader is told it.
+fn broken(violation: &Violation) -> String {
+    match violation {
+        Violation::MissingField { field } => format!("{field} is required"),
+        Violation::MissingForStatus { status, field } => {
+            format!("{} requires {field}", printable(status))
+        }
+        Violation::UncarriedField { field } => {
+            format!("holds {field}, which its type does not carry")
+        }
+        Violation::StatusOutsideWorkflow => "its Status is not in its type's Workflow".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +426,9 @@ mod tests {
                 "labels".into(),
                 BTreeMap::from([("cli".into(), "CLI".into())]),
             )]),
+            violations: vec![Violation::MissingField {
+                field: "title".into(),
+            }],
         };
         let projects = HashMap::from([(project, Some("TM".to_owned()))]);
         let written = serde_json::to_string(&IssueJson::of(&view, &projects)).unwrap();

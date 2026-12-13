@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::scheme::{Category, FieldType, PRIORITY_RANKS, Scheme, WAITING_ON, Workflow};
+use tm_core::violation::{self, Violation};
 use uuid::Uuid;
 
 use crate::apply::uuid_from;
@@ -27,6 +28,9 @@ pub struct IssueView {
     pub fields: BTreeMap<String, Value>,
     /// Each element mapped to its display form.
     pub sets: BTreeMap<String, BTreeMap<String, String>>,
+    /// How it breaks its Project's Scheme; it stays editable all the same.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub violations: Vec<Violation>,
 }
 
 /// An Issue as text names it: its Key, else its id.
@@ -41,26 +45,36 @@ impl IssueView {
         shown_key(self.key.as_deref(), self.id)
     }
 
-    /// The fields its Status `status` requires that it holds no value for,
-    /// as a write's check reads them: blank text and priority `none` as none.
+    /// Whether it holds a value for the field `name`: blank text and priority
+    /// `none` hold none.
+    fn holds(&self, name: &str) -> bool {
+        self.sets.get(name).is_some_and(|set| !set.is_empty())
+            || match self.fields.get(name) {
+                None | Some(Value::Null) => false,
+                Some(Value::String(text)) => {
+                    !text.trim().is_empty() && (name != "priority" || text != "none")
+                }
+                Some(_) => true,
+            }
+    }
+
+    /// The fields its Status `status` requires that it holds no value for.
     #[must_use]
     pub fn lacking(&self, scheme: &Scheme, status: &str) -> Vec<String> {
-        let holds = |name: &str| {
-            self.sets.get(name).is_some_and(|set| !set.is_empty())
-                || match self.fields.get(name) {
-                    None | Some(Value::Null) => false,
-                    Some(Value::String(text)) => {
-                        !text.trim().is_empty() && (name != "priority" || text != "none")
-                    }
-                    Some(_) => true,
-                }
-        };
         scheme
             .required_in(self.issue_type().unwrap_or_default(), status)
             .into_iter()
-            .filter(|field| !holds(&field.name))
+            .filter(|field| !self.holds(&field.name))
             .map(|field| field.name.clone())
             .collect()
+    }
+
+    /// How it breaks `scheme`, reading `cleared` as holding nothing.
+    pub(crate) fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
+        let status = self.fields.get("status").and_then(Value::as_str);
+        violation::violations(scheme, (self.issue_type(), status), |field| {
+            cleared != Some(field.name.as_str()) && self.holds(&field.name)
+        })
     }
 
     /// [`IssueView::lacking`] for starting it into `status`, which assigns
@@ -112,7 +126,7 @@ pub(crate) fn issues(
         found.borrow_mut().insert(project, scheme);
         Ok(scheme)
     };
-    issues_by(conn, scheme_of, ids)
+    issues_by(conn, scheme_of, ids, true)
 }
 
 /// [`issues`], each labelled from `scheme`, which the caller already holds
@@ -122,13 +136,24 @@ pub(crate) fn issues_under(
     scheme: &Scheme,
     ids: &[Uuid],
 ) -> Result<Vec<IssueView>, StoreError> {
-    issues_by(conn, |_| Ok(scheme), ids)
+    issues_by(conn, |_| Ok(scheme), ids, true)
+}
+
+/// [`issues_under`] for `issue` alone, without its Key, so a write's checks
+/// do not depend on reading Keys.
+pub(crate) fn unkeyed(
+    conn: &Connection,
+    scheme: &Scheme,
+    issue: Uuid,
+) -> Result<Option<IssueView>, StoreError> {
+    Ok(issues_by(conn, |_| Ok(scheme), &[issue], false)?.pop())
 }
 
 fn issues_by<'s>(
     conn: &Connection,
     scheme_of: impl Fn(ProjectId) -> Result<&'s Scheme, StoreError>,
     ids: &[Uuid],
+    keyed: bool,
 ) -> Result<Vec<IssueView>, StoreError> {
     let param = Value::from(
         ids.iter()
@@ -156,15 +181,17 @@ fn issues_by<'s>(
         views.insert(view.id, view);
     }
 
-    let mut stmt = conn.prepare_cached(&format!(
-        // Without fresh statistics the planner scans keys instead.
-        "SELECT issue_id, key FROM keys INDEXED BY keys_by_issue
-         WHERE provisional = 0 AND issue_id IN {IDS}"
-    ))?;
-    let mut rows = stmt.query([&param])?;
-    while let Some(row) = rows.next()? {
-        if let Some(view) = views.get_mut(&uuid_from(&row.get::<_, Vec<u8>>(0)?)?) {
-            view.key = Some(row.get(1)?);
+    if keyed {
+        let mut stmt = conn.prepare_cached(&format!(
+            // Without fresh statistics the planner scans keys instead.
+            "SELECT issue_id, key FROM keys INDEXED BY keys_by_issue
+             WHERE provisional = 0 AND issue_id IN {IDS}"
+        ))?;
+        let mut rows = stmt.query([&param])?;
+        while let Some(row) = rows.next()? {
+            if let Some(view) = views.get_mut(&uuid_from(&row.get::<_, Vec<u8>>(0)?)?) {
+                view.key = Some(row.get(1)?);
+            }
         }
     }
 
@@ -199,7 +226,8 @@ fn issues_by<'s>(
     let mut out: Vec<IssueView> = Vec::with_capacity(ids.len());
     let mut placed: HashMap<Uuid, usize> = HashMap::new();
     for id in ids {
-        if let Some(view) = views.remove(id) {
+        if let Some(mut view) = views.remove(id) {
+            view.violations = view.judged(scheme_of(view.project)?, None);
             placed.insert(*id, out.len());
             out.push(view);
         } else if let Some(&at) = placed.get(id) {
@@ -263,6 +291,7 @@ fn built_in<'s>(
         category,
         fields,
         sets: BTreeMap::new(),
+        violations: Vec::new(),
     })
 }
 
