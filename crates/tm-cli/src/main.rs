@@ -527,9 +527,10 @@ enum Command {
     },
     /// Rebuild every table from the log.
     Rebuild,
-    /// List logged operations that did not apply, and lost Claims.
+    /// List unapplied operations, lost Claims and Scheme Violations.
     ///
-    /// A Claim is listed when another take, renewal or release won it.
+    /// A Claim is listed when another take, renewal or release won it, and
+    /// each Violation with the Issues that break their Scheme by it.
     Doctor,
     /// What the hooks tm setup writes run, each reading the hook's JSON on
     /// stdin: codex's session, and a Claude Code sub-agent's id.

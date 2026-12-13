@@ -1,14 +1,61 @@
-//! `tm doctor`: a Scheme file that cannot be read, and logged operations that
-//! did not apply, lost Claims apart.
+//! `tm doctor`: a Scheme file that cannot be read, logged operations that
+//! did not apply, lost Claims apart, and the Issues that break their Scheme,
+//! by Project and rule.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use tm_store::Unapplied;
+use tm_core::ProjectId;
+use tm_core::violation::Violation;
+use tm_store::{IssueView, StoreError, Unapplied};
 
 use crate::error::CliError;
-use crate::here;
+use crate::here::{self, Here};
+use crate::list;
 use crate::output::{Output, printable};
+
+/// The Issues each rule of each Project's Scheme catches, by Key.
+type ByRule = BTreeMap<(String, Violation), Vec<String>>;
+
+/// The Projects this repo maps with their current keys, their Issues, and
+/// how many Issues of other Projects were left out: their Scheme can live
+/// in another repo's file, so here they would be judged by one nobody gave
+/// them.
+pub(crate) struct RepoIssues {
+    pub(crate) projects: Vec<(ProjectId, String)>,
+    pub(crate) issues: Vec<IssueView>,
+    pub(crate) unchecked: usize,
+}
+
+pub(crate) fn repo_issues(here: &Here) -> Result<RepoIssues, StoreError> {
+    let projects = here.repo_projects()?;
+    let (issues, other): (Vec<IssueView>, Vec<IssueView>) = (here.store.every_issue()?)
+        .into_iter()
+        .partition(|issue| projects.iter().any(|(id, _)| *id == issue.project));
+    Ok(RepoIssues {
+        projects,
+        issues,
+        unchecked: other.len(),
+    })
+}
+
+/// The Issues judged, or why none were: the reason finishes "Issues are
+/// not checked against their Scheme ...".
+fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), String> {
+    // A Scheme that cannot be read leaves the built-in one, which would
+    // judge every Issue by rules nobody configured.
+    if fault {
+        return Err("until the Scheme can be read".to_owned());
+    }
+    let read =
+        repo_issues(here).map_err(|err| format!("as the store could not read them: {err}"))?;
+    if read.projects.is_empty() {
+        return Err("as this repo maps no Project the Workspace has".to_owned());
+    }
+    let by_rule = by_rule(&read);
+    Ok((read, by_rule))
+}
 
 pub(crate) fn run() -> Result<Output, CliError> {
     let (here, fault) = here::read_past_scheme()?;
@@ -23,10 +70,29 @@ pub(crate) fn run() -> Result<Output, CliError> {
     let scheme = fault
         .as_ref()
         .map(|fault| json!({ "path": fault.path, "line": fault.line, "message": fault.message }));
+    let judged = judge(&here, fault.is_some());
+    let (violations, unchecked) = match &judged {
+        Ok((RepoIssues { unchecked, .. }, by_rule)) => {
+            let rules: Vec<Value> = by_rule
+                .iter()
+                .map(|((project, violation), issues)| {
+                    let mut rule = json!(violation);
+                    rule["project"] = json!(project);
+                    rule["issues"] = json!(issues);
+                    rule
+                })
+                .collect();
+            (json!(rules), json!(unchecked))
+        }
+        Err(_) => (Value::Null, Value::Null),
+    };
     let data = json!({
         "scheme": scheme,
         "lost_claims": lost.iter().map(entry).collect::<Vec<_>>(),
         "problems": problems.iter().map(entry).collect::<Vec<_>>(),
+        "violations": violations,
+        "unchecked": unchecked,
+        "not_checked": judged.as_ref().err(),
     });
 
     let mut text = String::new();
@@ -51,9 +117,57 @@ pub(crate) fn run() -> Result<Output, CliError> {
             let _ = writeln!(text, "  {} {}", row.op_id, printable(&row.reason));
         }
     }
+    match &judged {
+        Err(why) => {
+            let _ = writeln!(text, "Issues are not checked against their Scheme {why}");
+        }
+        Ok((
+            RepoIssues {
+                projects,
+                unchecked,
+                ..
+            },
+            by_rule,
+        )) => {
+            if by_rule.is_empty() {
+                let keys: Vec<&str> = projects.iter().map(|(_, key)| key.as_str()).collect();
+                let _ = writeln!(text, "every Issue in {} fits its Scheme", keys.join(", "));
+            } else {
+                text.push_str("Issues that break their Scheme, by rule:\n");
+                for ((project, violation), issues) in by_rule {
+                    let broken = list::broken(violation);
+                    let _ = writeln!(text, "  {project}  {broken}: {}", issues.join(", "));
+                }
+            }
+            match unchecked {
+                0 => {}
+                1 => text.push_str("1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it\n"),
+                n => {
+                    let _ = writeln!(text, "{n} Issues of Projects this repo does not map were not checked; tm doctor where they are mapped checks them");
+                }
+            }
+        }
+    }
     // The unapplied warning every other command gives is this report's own
     // subject; that it read the Snapshot is not.
     let mut output = Output::new(text, data);
     output.warnings.extend(here.snapshot);
     Ok(output)
+}
+
+fn by_rule(read: &RepoIssues) -> ByRule {
+    let mut by_rule = ByRule::new();
+    for issue in &read.issues {
+        // Every Issue read is of one of these Projects.
+        let Some((_, project)) = read.projects.iter().find(|(id, _)| *id == issue.project) else {
+            continue;
+        };
+        for violation in &issue.violations {
+            by_rule
+                .entry((project.clone(), violation.clone()))
+                .or_default()
+                .push(issue.shown_key());
+        }
+    }
+    by_rule
 }

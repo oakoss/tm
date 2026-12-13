@@ -304,6 +304,162 @@ fn a_renamed_project_takes_its_current_keys_tables_over_a_retired_keys() {
 }
 
 #[test]
+fn doctor_lists_the_issues_that_break_their_scheme_by_rule() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let gated = |todo: &str| {
+        format!(
+            "[fields.area]\ntype = \"number\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\"{todo} }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"gated\"\n"
+        )
+    };
+    fs::write(&scheme, gated("")).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    let healthy = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        healthy.contains("every Issue in TM fits its Scheme"),
+        "{healthy}"
+    );
+
+    for title in ["a", "b"] {
+        run(&["create", "--type", "chore", "--title", title]);
+    }
+    run(&["create", "--type", "task", "--title", "c"]);
+    run(&["edit", "TM-3", "--set", "area=1"]);
+    // An archived Issue still breaks its Scheme.
+    run(&["edit", "TM-2", "--set", "archived=true"]);
+    fs::write(&scheme, gated(", requires = [\"area\"]")).unwrap();
+
+    let found = data(&run(&["--json", "doctor"]));
+    assert_eq!(
+        found["violations"],
+        json!([{"field": "area", "issues": ["TM-1", "TM-2"], "project": "TM", "rule": "missing_for_status", "status": "todo"}]),
+        "{found}"
+    );
+    let text = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        text.ends_with(
+            "Issues that break their Scheme, by rule:\n  TM  todo requires area: TM-1, TM-2\n"
+        ),
+        "{text}"
+    );
+
+    fs::write(&scheme, "[fields.area\n").unwrap();
+    let unread = tm(&scratch, &repo, &["--json", "doctor"]);
+    assert_eq!(data(&unread)["violations"], json!(null), "{unread:?}");
+    assert_eq!(data(&unread)["unchecked"], json!(null), "{unread:?}");
+    assert_eq!(
+        data(&unread)["not_checked"],
+        "until the Scheme can be read",
+        "{unread:?}"
+    );
+    let unread = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
+    assert!(
+        unread.ends_with(
+            "Issues are not checked against their Scheme until the Scheme can be read\n"
+        ),
+        "{unread}"
+    );
+}
+
+#[test]
+fn doctor_checks_only_the_projects_this_repo_maps_and_splits_rules_by_project() {
+    let scratch = Scratch::new();
+    let (repo, mut store, _) = initialized(&scratch);
+    let actor = Actor::human("jace");
+    store.create_project(&actor, "TUI", "Terminal").unwrap();
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let gated = |todo: &str| {
+        format!(
+            "[fields.area]\ntype = \"number\"\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\"{todo} }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"gated\"\n"
+        )
+    };
+    fs::write(&scheme, gated("")).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    let repo_file = repo.join(".config/tm.toml");
+    let tm_only = fs::read_to_string(&repo_file).unwrap();
+    let with_tui = format!("{tm_only}\n[[paths]]\nprefix = \"tui\"\nproject = \"TUI\"\n");
+    fs::write(&repo_file, &with_tui).unwrap();
+    fs::create_dir_all(repo.join("tui")).unwrap();
+    run(&["create", "--type", "chore", "--title", "a"]);
+    let made = tm(
+        &scratch,
+        &repo.join("tui"),
+        &["create", "--type", "chore", "--title", "b"],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let healthy = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        healthy.ends_with("every Issue in TM, TUI fits its Scheme\n"),
+        "{healthy}"
+    );
+    fs::write(&scheme, gated(", requires = [\"area\"]")).unwrap();
+
+    fs::write(&repo_file, &tm_only).unwrap();
+    let only_tm = data(&run(&["--json", "doctor"]));
+    assert_eq!(
+        only_tm["violations"][0]["issues"],
+        json!(["TM-1"]),
+        "{only_tm}"
+    );
+    assert_eq!(only_tm["unchecked"], 1, "{only_tm}");
+    let only_tm = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        only_tm.ends_with("1 Issue of a Project this repo does not map was not checked; tm doctor where it is mapped checks it\n"),
+        "{only_tm}"
+    );
+    let nowhere = tm_only.replace("project = \"TM\"", "project = \"NOPE\"");
+    fs::write(&repo_file, &nowhere).unwrap();
+    let unmapped = tm(&scratch, &repo, &["--json", "doctor"]);
+    assert_eq!(data(&unmapped)["violations"], json!(null), "{unmapped:?}");
+    assert_eq!(
+        data(&unmapped)["not_checked"],
+        "as this repo maps no Project the Workspace has",
+        "{unmapped:?}"
+    );
+    let unmapped = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
+    assert!(
+        unmapped.ends_with("Issues are not checked against their Scheme as this repo maps no Project the Workspace has\n"),
+        "{unmapped}"
+    );
+
+    fs::write(&repo_file, &with_tui).unwrap();
+    let both = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    assert!(
+        both.ends_with("  TM  todo requires area: TM-1\n  TUI  todo requires area: TUI-1\n"),
+        "{both}"
+    );
+}
+
+#[test]
+fn doctor_names_a_renamed_project_by_its_current_key() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .rename_project(&Actor::human("jace"), project, Some("NEW"), None)
+        .unwrap();
+    drop(store);
+    // The repo file still names the retired key TM.
+    let doctor = tm(&scratch, &repo, &["doctor"]);
+    assert!(doctor.status.success(), "{doctor:?}");
+    let text = String::from_utf8(doctor.stdout).unwrap();
+    assert!(
+        text.ends_with("every Issue in NEW fits its Scheme\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_issue_a_scheme_change_leaves_short_shows_its_violations_and_stays_editable() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);

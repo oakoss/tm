@@ -596,6 +596,7 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
     {
       "data": {
         "lost_claims": [],
+        "not_checked": null,
         "problems": [
           {
             "op_id": "00000000-0000-0000-0000-000000000000",
@@ -603,7 +604,9 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
             "seq": "[seq]"
           }
         ],
-        "scheme": null
+        "scheme": null,
+        "unchecked": 0,
+        "violations": []
       },
       "schema_version": 1,
       "warnings": []
@@ -637,7 +640,10 @@ fn doctor_lists_lost_claims_apart_from_operations_that_did_not_apply() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
     let out = tm(&scratch, &repo, &["doctor"]);
-    assert_eq!(text(&out.stdout), "every logged operation applied\n");
+    assert_eq!(
+        text(&out.stdout),
+        "every logged operation applied\nevery Issue in TM fits its Scheme\n"
+    );
 
     for reason in [
         "lost: a take that saw it unclaimed, but claude holds it",

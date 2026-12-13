@@ -390,7 +390,7 @@ pub(crate) fn write_violations(text: &mut String, violations: &[Violation]) {
     }
 }
 
-fn broken(violation: &Violation) -> String {
+pub(crate) fn broken(violation: &Violation) -> String {
     match violation {
         Violation::MissingField { field } => format!("{field} is required"),
         Violation::MissingForStatus { status, field } => {

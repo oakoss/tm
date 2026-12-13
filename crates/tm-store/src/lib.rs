@@ -1898,6 +1898,23 @@ impl Store {
         self.read(|store| read::issues(&store.conn, &store.schemes, ids))
     }
 
+    /// Every Issue, archived and finished ones included, by id.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
+    pub fn every_issue(&self) -> Result<Vec<IssueView>, StoreError> {
+        self.read(|store| {
+            let ids = store
+                .conn
+                .prepare("SELECT id FROM issues ORDER BY id")?
+                .query_map([], |row| row.get::<_, Vec<u8>>(0))?
+                .map(|id| uuid_from(&id?))
+                .collect::<Result<Vec<_>, _>>()?;
+            read::issues(&store.conn, &store.schemes, &ids)
+        })
+    }
+
     /// The Links `issue` holds at either end, by type, outward before
     /// inward.
     ///
