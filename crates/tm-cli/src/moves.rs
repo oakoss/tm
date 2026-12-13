@@ -78,12 +78,12 @@ pub(crate) fn write(here: &mut Here, args: &Move) -> Result<(Output, Vec<String>
     let (reference, target) = (args.issue.as_str(), args.status.as_str());
     let (fields, force) = (args.set.as_slice(), args.force);
     let id = here.issue(reference)?;
-    let scheme = here.store.scheme().clone();
     let (view, read) = here.store.issue_with_version(id)?.ok_or_else(|| {
         CliError::new("not_found", format!("no Issue is {reference}"))
             .with("kind", "issue")
             .with("reference", reference)
     })?;
+    let scheme = here.store.schemes().of(view.project).clone();
     let based_on = based_on(args.if_version, read);
     let options = WriteOptions {
         force,
@@ -113,7 +113,7 @@ pub(crate) fn write(here: &mut Here, args: &Move) -> Result<(Output, Vec<String>
         refuse_early(here, &identity.actor, &view, to, args, based_on)?;
     }
     // Read once all else is checked, so a mistake keeps the piped text.
-    let fields = crate::fields::read_resolved(here, fields, "leave the field out")?;
+    let fields = crate::fields::read_resolved(here, &scheme, fields, "leave the field out")?;
 
     let mut changes = vec![set("status", json!(status))];
     for (field, value) in &fields {
@@ -287,8 +287,9 @@ fn refuse_early(
     args: &Move,
     based_on: i64,
 ) -> Result<(), CliError> {
-    let set = crate::fields::resolved(here, &args.set)?;
-    let mut written = crate::fields::written(here.store.scheme(), view, &set, &[]);
+    let scheme = here.store.schemes().of(view.project);
+    let set = crate::fields::resolved(here, scheme, &args.set)?;
+    let mut written = crate::fields::written(scheme, view, &set, &[]);
     let moves = !view
         .fields
         .get("status")
@@ -297,7 +298,7 @@ fn refuse_early(
         written.push("status");
         let from = view.fields.get("status").and_then(Value::as_str);
         if let Some(refused) = view
-            .workflow(here.store.scheme())
+            .workflow(scheme)
             .and_then(|workflow| tm_store::refused_move(workflow, from, status))
         {
             return Err(refused.into());
@@ -321,6 +322,7 @@ fn refuse_early(
 /// a released Claim; `--json` keeps the whole Issue.
 fn lines(store: &Store, view: &IssueView, ops: &[Op]) -> Result<String, CliError> {
     let name = view.shown_key();
+    let scheme = store.schemes().of(view.project);
     let mut text = String::new();
     let written = ops
         .iter()
@@ -333,8 +335,8 @@ fn lines(store: &Store, view: &IssueView, ops: &[Op]) -> Result<String, CliError
                 continue;
             }
             let line = edit::summary(&Changed {
-                before: shown_value(store, &field, before)?,
-                after: shown_value(store, &field, value)?,
+                before: shown_value(store, scheme, &field, before)?,
+                after: shown_value(store, scheme, &field, value)?,
                 field,
             });
             let _ = writeln!(text, "{name}  {line}");

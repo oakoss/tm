@@ -42,7 +42,7 @@ fn field_seq(conn: &Connection, issue: Uuid, field: &str) -> Result<Option<i64>,
 /// ahead of the Issue's was not read from it, and would check nothing.
 pub(crate) fn check<'a>(
     conn: &Connection,
-    scheme: &tm_core::Scheme,
+    schemes: &crate::Schemes,
     (issue, based_on): (Uuid, i64),
     fields: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), StoreError> {
@@ -67,7 +67,7 @@ pub(crate) fn check<'a>(
     if changed.is_empty() {
         return Ok(());
     }
-    let view = read::issues(conn, scheme, &[issue])?.pop();
+    let view = read::issues(conn, schemes, &[issue])?.pop();
     let current: BTreeMap<String, Value> = changed
         .iter()
         .map(|field| {
@@ -140,7 +140,7 @@ impl Store {
         self.read(|store| {
             check(
                 &store.conn,
-                &store.scheme,
+                &store.schemes,
                 (issue, version),
                 fields.iter().copied(),
             )

@@ -283,7 +283,7 @@ fn close(
         _ => {}
     }
     let issue_type = view.issue_type().unwrap_or_default();
-    let scheme = here.store.scheme();
+    let scheme = here.store.schemes().of(view.project);
     let from = view.fields.get("status").and_then(Value::as_str);
     let done = match follow::first(scheme, issue_type, from, Category::Done) {
         Ok(done) => done,

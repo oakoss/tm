@@ -8,11 +8,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::kind::{UNDO_REFUSED_KINDS, Undo};
 use tm_core::op::{COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction};
-use tm_core::{Actor, Change, Hlc, Op, ProjectId, Scheme, Subject, link, memory, shortlist};
+use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
-use crate::{Draft, Provenance, Store, StoreError, WallTime, WriteOptions, Written};
+use crate::{Draft, Provenance, Schemes, Store, StoreError, WallTime, WriteOptions, Written};
 
 mod record;
 
@@ -141,7 +141,7 @@ impl Store {
         {
             return Ok(last.undoable);
         }
-        match self.read(|store| plan(&store.conn, &store.scheme, batch)) {
+        match self.read(|store| plan(&store.conn, &store.schemes, batch)) {
             Ok(_) => Ok(true),
             Err(
                 StoreError::UnknownBatch(_)
@@ -181,10 +181,10 @@ impl Store {
         options: &WriteOptions,
         commit: bool,
     ) -> Result<(UndoPlan, Written<Vec<Op>>), StoreError> {
-        let planned = self.read(|store| plan(&store.conn, &store.scheme, batch))?;
+        let planned = self.read(|store| plan(&store.conn, &store.schemes, batch))?;
         let drafts = planned.drafts(actor);
-        let scheme = self.scheme.clone();
-        let guard = |tx: &rusqlite::Transaction<'_>| match plan(tx, &scheme, batch)? {
+        let schemes = self.schemes.clone();
+        let guard = |tx: &rusqlite::Transaction<'_>| match plan(tx, &schemes, batch)? {
             again if again == planned => Ok(Vec::new()),
             again => Err(StoreError::UndoConflict {
                 batch,
@@ -309,21 +309,21 @@ impl UndoPlan {
 /// a failure of the store itself fails the write being probed.
 pub(crate) fn probe(
     tx: &Transaction<'_>,
-    scheme: &Scheme,
+    schemes: &Schemes,
     actor: &Actor,
     batch: Uuid,
     now: (WallTime, u64),
     hlc: Hlc,
 ) -> Result<bool, StoreError> {
     tx.execute_batch("SAVEPOINT undo_probe")?;
-    let tried = plan(tx, scheme, batch).and_then(|plan| {
+    let tried = plan(tx, schemes, batch).and_then(|plan| {
         let drafts = plan.drafts(actor);
         for (draft, _) in &drafts {
             draft.change.validate()?;
         }
         // Unforced, as the undo it offers would run.
         crate::claim::protected(tx, &drafts, now.0.utc_ms, false)?;
-        crate::write_drafts(tx, scheme, drafts, (now, true), hlc)
+        crate::write_drafts(tx, schemes, drafts, (now, true), hlc)
     });
     tx.execute_batch("ROLLBACK TO undo_probe; RELEASE undo_probe")?;
     match tried {
@@ -380,7 +380,7 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
     }
 }
 
-fn plan(conn: &Connection, scheme: &Scheme, batch: Uuid) -> Result<UndoPlan, StoreError> {
+fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, StoreError> {
     let ops = batch_ops(conn, batch)?;
     let first_seq = ops.first().ok_or(StoreError::UnknownBatch(batch))?.seq;
     let in_batch: BTreeSet<Uuid> = ops.iter().map(|op| op.op_id).collect();
@@ -459,7 +459,7 @@ fn plan(conn: &Connection, scheme: &Scheme, batch: Uuid) -> Result<UndoPlan, Sto
         first_seq,
         in_batch: &in_batch,
         ignored: &ignored,
-        scheme,
+        schemes,
     };
     for (subject, id, field, elem) in targets {
         restore(
@@ -619,7 +619,7 @@ struct BatchContext<'a> {
     first_seq: i64,
     in_batch: &'a BTreeSet<Uuid>,
     ignored: &'a BTreeSet<Uuid>,
-    scheme: &'a Scheme,
+    schemes: &'a Schemes,
 }
 
 /// One target's operations, unapplied ones aside, with their versions.
@@ -649,7 +649,7 @@ fn restore(
             reason,
         });
     }
-    let current = record.state(conn, batch.scheme, (issue, field, elem))?;
+    let current = record.state(conn, batch.schemes, (issue, field, elem))?;
     let mut prior: Option<TargetOp> = None;
     let mut written_since = false;
     for target_op in target_ops(conn, issue, field, elem)? {
@@ -770,7 +770,7 @@ fn target_ops(
 /// whether it is retracted).
 fn current_state(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     issue: Uuid,
     field: &str,
     elem: &str,
@@ -805,7 +805,7 @@ fn current_state(
     if let Some(stored) = crate::shortlist::stored(conn, issue, field)? {
         return Ok(stored);
     }
-    let view = crate::read::issues(conn, scheme, &[issue])?;
+    let view = crate::read::issues(conn, schemes, &[issue])?;
     Ok(view
         .first()
         .and_then(|view| view.fields.get(field).cloned())

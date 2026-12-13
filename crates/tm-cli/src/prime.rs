@@ -92,7 +92,7 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
     } = read.map_err(|err| err.warned(warnings.clone()))?;
     let resumes = resumes(&here.store, &waiting, &mut warnings);
     let names = asked_names(&here.store, &waiting, &notes)?;
-    let scheme = here.store.scheme();
+    let scheme = here.store.schemes().here();
     let touching = path_claims(&here, actor.as_ref(), &mut warnings);
     let unread = notifications(&here.store, actor.as_ref(), &mut warnings);
 

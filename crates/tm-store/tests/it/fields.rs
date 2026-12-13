@@ -1,5 +1,7 @@
 //! Each kind of field: what the Scheme check accepts, and how it reads back.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use tm_core::scheme::{Field, FieldType, Parents};
 use tm_core::{Change, Hlc};
@@ -971,7 +973,7 @@ fn a_parent_its_type_does_not_allow_is_refused_either_way_round() {
         ..new
     };
     let mut drafts: Vec<_> = under_epic
-        .changes(store.scheme())
+        .changes(store.schemes().here())
         .into_iter()
         .map(|change| draft(fresh, change))
         .collect();
@@ -1118,4 +1120,29 @@ fn a_version_url_and_file_paths_hold_only_their_shape_and_match_as_written() {
         store.find("paths:src/Main.rs", context).unwrap(),
         Vec::<Uuid>::new()
     );
+}
+
+#[test]
+fn a_project_renamed_to_a_key_awaiting_its_scheme_takes_it_in_the_same_store() {
+    let dir = TempDir::new();
+    let mut kern = scheme();
+    let mut team = Field::custom("team", "Team", FieldType::Text, Vec::new());
+    team.required = true;
+    kern.add_field(team).unwrap();
+    let base = std::sync::Arc::new(scheme());
+    let unheld = BTreeMap::from([("kern".to_owned(), kern.into())]);
+    let schemes = tm_store::Schemes::new(base.clone(), base, BTreeMap::default(), unheld);
+    let mut store = open(&dir.db(), &ManualClock::at(1_000)).with_schemes(schemes);
+    store.create_issue(&jace(), PROJECT, "task", "t").unwrap();
+
+    store
+        .rename_project(&jace(), PROJECT, Some("KERN"), None)
+        .unwrap();
+    let err = store
+        .create_issue(&jace(), PROJECT, "task", "t")
+        .unwrap_err();
+    let StoreError::MissingFields { fields, .. } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(fields, ["team"]);
 }

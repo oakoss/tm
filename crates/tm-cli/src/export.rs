@@ -251,11 +251,16 @@ pub(crate) fn import_records(
         let target = workspace::locate(&home, &found)?;
         let staged = Staged::new(&std::env::temp_dir())?;
         tm_store::copy_store(&target.store_path(), &staged.store())?;
-        let scheme = here::scheme_at(&found, &target, &cwd)?;
-        let mut copy = Store::open_existing(&staged.store(), target.id)?.with_scheme(scheme);
+        let all = here::schemes_at(&found, &target, &cwd)?;
+        let copy = Store::open_existing(&staged.store(), target.id)?;
+        let schemes = here::by_project(&copy, all)?;
+        warnings.extend(schemes.unheld().map(here::unheld_warning));
+        let mut copy = copy.with_schemes(schemes);
         // The copy's batches, on success or refusal, are gone with it.
         let key = project(&copy)?;
-        let (mut imported, dropped) = write(&mut copy, &key).map_err(|err| match err {
+        let written = write(&mut copy, &key);
+        here::drop_held(&copy, &mut warnings);
+        let (mut imported, dropped) = written.map_err(|err| match err {
             StoreError::RecordRefused {
                 line,
                 record,
@@ -284,6 +289,7 @@ pub(crate) fn import_records(
         warnings.append(&mut here.warnings);
         let key = project(&here.store).map_err(|err| err.warned(warnings.clone()))?;
         let written = write(&mut here.store, &key);
+        here::drop_held(&here.store, &mut warnings);
         warnings.extend(here.after_write());
         let (imported, dropped) =
             written.map_err(|err| CliError::from(err).warned(warnings.clone()))?;

@@ -60,12 +60,11 @@ fn write(
         .with("waiting_on", waiting));
     }
     if let Some(view) = &view {
-        no_way_in(here.store.scheme(), view, reference)?;
+        no_way_in(here.store.schemes().of(view.project), view, reference)?;
     }
     let identity = here.writer()?;
     let actor = identity.actor.clone();
-    let scheme = here.store.scheme().clone();
-    let drafts = |lineage: &Lineage| begin(&scheme, &actor, lineage);
+    let drafts = |lineage: &Lineage| begin(&actor, lineage);
     let mut branch_warning = None;
     // A human starts the work without a Claim, which only an Agent holds.
     let (claim, held, ops, begun) = if actor.is_agent() {
@@ -218,8 +217,12 @@ pub(crate) fn no_way_in(
 /// The drafts that begin `lineage`'s first Issue: moving it out of triage or
 /// todo into its first active Status, and its parents with it, and making the
 /// human `actor` works for its Assignee when it has none.
-pub(crate) fn begin(scheme: &Scheme, actor: &Actor, lineage: &Lineage) -> (Vec<Draft>, Begun) {
-    let Some(issue) = lineage.issues().first() else {
+pub(crate) fn begin(actor: &Actor, lineage: &Lineage) -> (Vec<Draft>, Begun) {
+    let Some((issue, scheme)) = lineage
+        .issues()
+        .first()
+        .and_then(|issue| Some((issue, lineage.scheme(issue.id)?)))
+    else {
         return (Vec::new(), Begun::default());
     };
     let mut begun = Begun::default();
@@ -256,7 +259,7 @@ pub(crate) fn begin(scheme: &Scheme, actor: &Actor, lineage: &Lineage) -> (Vec<D
         })
         .collect();
     if moved {
-        let (more, starts) = lineage.start_parents(scheme, actor);
+        let (more, starts) = lineage.start_parents(actor);
         drafts.extend(more);
         begun.starts = starts;
     }

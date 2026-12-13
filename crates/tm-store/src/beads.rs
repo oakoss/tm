@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 
+use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tm_core::{Actor, Scheme, link};
@@ -12,7 +13,7 @@ use tm_core::{Actor, Scheme, link};
 use crate::export::unreadable;
 use crate::import::{Parsed, repeated_comment};
 use crate::record::{CommentRecord, IssueRecord, LinkRecord};
-use crate::{RecordsImported, Store, StoreError};
+use crate::{RecordsImported, Schemes, Store, StoreError};
 
 const SOURCE: &str = "beads:";
 
@@ -112,7 +113,7 @@ impl Store {
         mut export: BeadsExport,
         runner: &Actor,
     ) -> Result<BeadsImported, StoreError> {
-        place_statuses(&self.scheme, &mut export.issues);
+        place_statuses(&self.conn, &self.schemes, &mut export.issues)?;
         let imported = self.write_records(&Parsed::issues(export.issues), runner)?;
         Ok(BeadsImported {
             imported,
@@ -319,14 +320,20 @@ fn tm_type(kind: &str) -> &str {
 }
 
 /// Moves each record's Status, an id of the default Workflow, to the first
-/// Status of its category in the record type's Workflow. One whose Workflow
-/// has none keeps the id, which the write refuses naming it.
-pub(crate) fn place_statuses(scheme: &Scheme, issues: &mut [(usize, IssueRecord)]) {
+/// Status of its category in the Workflow its type has in its Project's
+/// Scheme. One whose Workflow has none keeps the id, which the write refuses
+/// naming it.
+pub(crate) fn place_statuses(
+    conn: &Connection,
+    schemes: &Schemes,
+    issues: &mut [(usize, IssueRecord)],
+) -> Result<(), StoreError> {
     let built_in = Scheme::built_in();
     let Some(default) = built_in.workflow("task") else {
-        return;
+        return Ok(());
     };
     for (_, issue) in issues {
+        let scheme = schemes.of_key(conn, &issue.project)?;
         let (Some(issue_type), Some(status)) = (&issue.issue_type, &mut issue.status) else {
             continue;
         };
@@ -340,6 +347,7 @@ pub(crate) fn place_statuses(scheme: &Scheme, issues: &mut [(usize, IssueRecord)
             status.clone_from(&placed.id);
         }
     }
+    Ok(())
 }
 
 /// beads' Statuses as the default Workflow's; blocking is derived from

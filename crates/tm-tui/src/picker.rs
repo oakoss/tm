@@ -260,7 +260,7 @@ pub(crate) fn statuses<'a>(
     types
         .into_iter()
         .filter_map(|issue_type| {
-            let workflow = store.scheme().workflow(issue_type)?;
+            let workflow = store.schemes().here().workflow(issue_type)?;
             let choices = workflow
                 .statuses
                 .iter()

@@ -30,6 +30,7 @@ mod ready;
 mod record;
 mod schema;
 pub mod scheme_file;
+mod schemes;
 mod session;
 mod shortlist;
 mod snapshot;
@@ -52,8 +53,8 @@ use rusqlite::{
     params,
 };
 use tm_core::filter::{
-    Context, FilterError, IssueField, Query, Term, Value as FilterValue, parse, resolve,
-    same_field, takes_issue,
+    Context, FilterError, IssueField, Query, Term, Value as FilterValue, parse, same_field,
+    takes_issue,
 };
 use tm_core::hlc::MAX_MS;
 use tm_core::link::BLOCKS;
@@ -85,6 +86,7 @@ pub use record::{
     CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord, list_source,
     tm_source,
 };
+pub use schemes::Schemes;
 pub use session::{RecentSession, SessionPlace, SessionWork};
 pub use shortlist::{Shortlist, ShortlistEdit};
 pub use trekker::{TrekkerExport, TrekkerImported, read_trekker};
@@ -602,8 +604,7 @@ pub struct Provenance {
 pub struct Store {
     conn: Connection,
     clock: Box<dyn Clock + Send>,
-    /// Shared, so a write's closure holds the Scheme while borrowing the Store.
-    scheme: Arc<Scheme>,
+    schemes: Schemes,
     opened: bool,
     last_write: Option<LastWrite>,
     /// Operations this connection has committed since it opened.
@@ -884,7 +885,7 @@ impl Store {
         let mut store = Self {
             conn,
             clock,
-            scheme: Arc::new(Scheme::built_in()),
+            schemes: Schemes::one(Scheme::built_in()),
             opened: false,
             last_write: None,
             appended: 0,
@@ -906,18 +907,35 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces the Scheme writes are checked against and reads are labelled
-    /// with. The projection does not depend on it, so no rebuild follows.
+    /// Replaces the Scheme every Project's writes are checked against and
+    /// reads are labelled with. The projection does not depend on it, so no
+    /// rebuild follows.
     #[must_use]
-    pub fn with_scheme(mut self, scheme: impl Into<Arc<Scheme>>) -> Self {
-        self.scheme = scheme.into();
+    pub fn with_scheme(self, scheme: impl Into<Arc<Scheme>>) -> Self {
+        self.with_schemes(Schemes::one(scheme))
+    }
+
+    /// [`Self::with_scheme`], with a Scheme per Project.
+    #[must_use]
+    pub fn with_schemes(mut self, schemes: Schemes) -> Self {
+        self.schemes = schemes;
         self.last_write = None;
         self
     }
 
     #[must_use]
-    pub const fn scheme(&self) -> &Arc<Scheme> {
-        &self.scheme
+    pub const fn schemes(&self) -> &Schemes {
+        &self.schemes
+    }
+
+    /// The Scheme of `issue`'s Project; the Workspace's for an Issue the
+    /// store does not hold.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
+    pub fn scheme_of(&self, issue: Uuid) -> Result<Arc<Scheme>, StoreError> {
+        self.schemes.of_issue(&self.conn, issue).map(Arc::clone)
     }
 
     /// Where later writes are made from: a write in a session records `dir`
@@ -1497,7 +1515,7 @@ impl Store {
         }
         if let (Some(issue), Some(based_on)) = (judged, options.based_on) {
             let fields = version::written(&drafts, issue);
-            version::check(&tx, &self.scheme, (issue, based_on), fields)?;
+            version::check(&tx, &self.schemes, (issue, based_on), fields)?;
         }
         if let Some(writer) = claim::renewing(&drafts) {
             let claimed = claim::claimed_in(&drafts);
@@ -1518,7 +1536,7 @@ impl Store {
                     .all(|(draft, provenance)| draft.actor == *writer && provenance.is_none())
             });
         let undoing = undid.is_some();
-        let (ops, hlc) = write_drafts(&tx, &self.scheme, drafts, (now, undoing), last_hlc(&tx)?)?;
+        let (ops, hlc) = write_drafts(&tx, &self.schemes, drafts, (now, undoing), last_hlc(&tx)?)?;
         session::record_places(&tx, &self.place, &ops, now.0.utc_ms)?;
         if let (Some(undid), Some(first)) = (undid, ops.first()) {
             tx.execute(
@@ -1529,7 +1547,7 @@ impl Store {
         let probed = match (commit, writer, ops.first()) {
             (true, Some(writer), Some(first)) => Some((
                 first.op_id,
-                undo::probe(&tx, &self.scheme, &writer, first.op_id, now, hlc)?,
+                undo::probe(&tx, &self.schemes, &writer, first.op_id, now, hlc)?,
             )),
             _ => None,
         };
@@ -1646,7 +1664,7 @@ impl Store {
                 | FilterError::ShortlistNameShared { span, .. } => span.0,
                 _ => usize::MAX,
             });
-        let resolved = resolve(&query, &self.scheme, context)?;
+        let resolved = self.schemes.resolve(&query, context)?;
         // After resolving, so a filter that does not fit the Scheme is named first.
         if let Some(missing) = missing {
             return Err(missing.into());
@@ -1808,8 +1826,9 @@ impl Store {
     /// [`StoreError::MissingFields`], or any SQLite failure.
     pub fn check_unset(&self, issue: Uuid, field: &str) -> Result<(), StoreError> {
         self.read(|store| {
-            let (_, had) = validate::violations(&store.conn, &store.scheme, issue, None)?;
-            let (_, after) = validate::violations(&store.conn, &store.scheme, issue, Some(field))?;
+            let scheme = store.schemes.of_issue(&store.conn, issue)?;
+            let (_, had) = validate::violations(&store.conn, scheme, issue, None)?;
+            let (_, after) = validate::violations(&store.conn, scheme, issue, Some(field))?;
             // A clear never adds an uncarried value.
             let added = violation::added(&had, after);
             refuse_missing(issue, &added)?;
@@ -1827,13 +1846,19 @@ impl Store {
         validate::parent_allowed(&self.conn, issue, parent).map_err(|err| err.named(&self.conn))
     }
 
-    /// Ahead of a create, which checks again.
+    /// Ahead of a create in `project`, which checks again.
     ///
     /// # Errors
     ///
     /// [`StoreError::ParentType`], or any SQLite failure.
-    pub fn check_new_parent_type(&self, issue_type: &str, parent: Uuid) -> Result<(), StoreError> {
-        family::parent_type_allowed(&self.conn, &self.scheme, (None, issue_type), parent)
+    pub fn check_new_parent_type(
+        &self,
+        project: ProjectId,
+        issue_type: &str,
+        parent: Uuid,
+    ) -> Result<(), StoreError> {
+        let scheme = self.schemes.of_in(&self.conn, project)?;
+        family::parent_type_allowed(&self.conn, scheme, (None, issue_type), parent)
             .map_err(|err| err.named(&self.conn))
     }
 
@@ -1849,7 +1874,7 @@ impl Store {
         new_type: Option<&str>,
         parent: Option<Uuid>,
     ) -> Result<(), StoreError> {
-        family::types_allowed(&self.conn, &self.scheme, issue, new_type, parent)
+        family::types_allowed(&self.conn, &self.schemes, issue, new_type, parent)
             .map_err(|err| err.named(&self.conn))
     }
 
@@ -1870,7 +1895,7 @@ impl Store {
     ///
     /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
     pub fn issues(&self, ids: &[Uuid]) -> Result<Vec<IssueView>, StoreError> {
-        self.read(|store| read::issues(&store.conn, &store.scheme, ids))
+        self.read(|store| read::issues(&store.conn, &store.schemes, ids))
     }
 
     /// The Links `issue` holds at either end, by type, outward before
@@ -2062,7 +2087,7 @@ fn check_wall(wall: WallTime) -> Result<u64, String> {
 /// keeps its source and its time there; its clock is still now.
 fn write_drafts(
     tx: &Transaction<'_>,
-    scheme: &Scheme,
+    schemes: &Schemes,
     drafts: Vec<(Draft, Option<Provenance>)>,
     ((now, now_ms), undoing): ((WallTime, u64), bool),
     mut hlc: Hlc,
@@ -2094,9 +2119,10 @@ fn write_drafts(
                 break;
             }
             cleared = true;
-            pending.extend(shortlist::clearing(tx, scheme, &ops, &was_finished)?);
+            pending.extend(shortlist::clearing(tx, schemes, &ops, &was_finished)?);
             continue;
         };
+        let scheme = schemes.of_in(tx, draft.project)?;
         if let Entry::Vacant(entry) = before.entry(draft.subject) {
             entry.insert(validate::violations(tx, scheme, draft.subject, None)?.1);
             if shortlist::half_held(tx, draft.subject)? {
@@ -2168,8 +2194,8 @@ fn write_drafts(
         }
         ops.push(op);
     }
-    no_worse(tx, scheme, before, (&written, undoing, recorded))?;
-    family.allowed(tx, scheme)?;
+    no_worse(tx, schemes, before, (&written, undoing, recorded))?;
+    family.allowed(tx, schemes)?;
     shortlist::check_batch(tx, &ops, &half_held)?;
     memory::check_batch(tx, &ops)?;
     Ok((ops, hlc))
@@ -2188,12 +2214,13 @@ fn valued(change: &Change) -> Option<String> {
 /// value for a field its type does not carry.
 fn no_worse(
     tx: &Transaction<'_>,
-    scheme: &Scheme,
+    schemes: &Schemes,
     before: BTreeMap<Uuid, Vec<Violation>>,
     (written, undoing, recorded): (&BTreeMap<Uuid, BTreeSet<String>>, bool, bool),
 ) -> Result<(), StoreError> {
     let none = BTreeSet::new();
     for (issue, had) in before {
+        let scheme = schemes.of_issue(tx, issue)?;
         let wrote = written.get(&issue).unwrap_or(&none);
         let (issue_type, after) = validate::violations(tx, scheme, issue, None)?;
         let refused: Vec<Violation> = after

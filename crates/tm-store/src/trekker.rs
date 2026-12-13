@@ -88,7 +88,7 @@ impl Store {
         runner: &Actor,
     ) -> Result<TrekkerImported, StoreError> {
         let mut export = read_trekker(path, project)?;
-        place_statuses(&self.scheme, &mut export.issues);
+        place_statuses(&self.conn, &self.schemes, &mut export.issues)?;
         let imported = self.write_records(&Parsed::issues(export.issues), runner)?;
         Ok(TrekkerImported {
             imported,

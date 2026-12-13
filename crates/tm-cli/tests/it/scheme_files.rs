@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use tm_store::workspace::{RepoFile, Workspace};
+use tm_core::Actor;
+use tm_store::workspace::{PathProject, RepoFile, Workspace};
 
 use crate::support::{Scratch, data, doc, initialized, tm, tm_piped};
 
@@ -18,6 +19,288 @@ fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
 fn repo_scheme(repo: &Path, text: &str) {
     fs::create_dir_all(repo.join(".config/tm")).unwrap();
     fs::write(repo.join(".config/tm/scheme.toml"), text).unwrap();
+}
+
+/// A repo mapping its root to TM and `tui/` to TUI, whose Scheme alone has
+/// the fields `area` and `urgent`; returns the repo and `tui/`.
+fn two_projects(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let (repo, mut store, _) = initialized(scratch);
+    store
+        .create_project(&Actor::human("jace"), "TUI", "Terminal UI")
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "tui".into(),
+        project: "TUI".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(
+        &repo,
+        "[projects.TUI.fields.area]\ntype = \"number\"\n[projects.TUI.fields.urgent]\ntype = \"boolean\"\n",
+    );
+    let tui = repo.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    (repo, tui)
+}
+
+#[test]
+fn an_issue_is_checked_and_read_by_its_own_projects_scheme_from_another_projects_directory() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    let new = |dir: &Path, args: &[&str]| {
+        let args = [&["create", "--type", "task", "--title", "t"][..], args].concat();
+        let out = tm(&scratch, dir, &args);
+        assert!(out.status.success(), "{out:?}");
+    };
+    new(&repo, &[]);
+    new(&tui, &["--set", "urgent=true"]);
+
+    let edited = tm(&scratch, &repo, &["edit", "TUI-1", "--set", "area=4"]);
+    assert!(edited.status.success(), "{edited:?}");
+    let shown = data(&tm(&scratch, &repo, &["--json", "show", "TUI-1"]));
+    assert_eq!(shown["fields"]["urgent"], json!(true), "{shown}");
+    assert_eq!(shown["fields"]["area"], json!(4), "{shown}");
+
+    let refused = tm(
+        &scratch,
+        &tui,
+        &["--json", "edit", "TM-1", "--set", "area=4"],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(doc(&refused)["error"], "unknown_field", "{refused:?}");
+}
+
+#[test]
+fn starting_a_child_starts_a_parent_in_another_project_by_the_parents_workflow() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        r#"
+[projects.TUI.workflows.checked]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "qa", category = "active" },
+  { id = "shipped", category = "done" },
+]
+
+[projects.TUI.types.story]
+workflow = "checked"
+"#,
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        let out = tm(&scratch, dir, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&repo, &["create", "--type", "story", "--title", "parent"]);
+    run(
+        &tui,
+        &[
+            "create", "--type", "task", "--title", "t", "--parent", "TM-1",
+        ],
+    );
+    run(&tui, &["start", "TUI-1"]);
+    let parent = data(&tm(&scratch, &repo, &["--json", "show", "TM-1"]));
+    assert_eq!(parent["fields"]["status"], json!("in_progress"), "{parent}");
+}
+
+#[test]
+fn filters_and_the_ready_queue_place_each_issue_by_its_own_projects_workflow() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        r#"
+[projects.TUI.workflows.checked]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "qa", category = "active" },
+  { id = "shipped", category = "done" },
+]
+
+[projects.TUI.types.task]
+workflow = "checked"
+"#,
+    );
+    for dir in [&repo, &tui] {
+        let out = tm(&scratch, dir, &["create", "--type", "task", "--title", "t"]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    let issues = |out: &std::process::Output| -> Vec<String> {
+        data(out)["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let listed = |filter: &str| issues(&run(&["--json", "list", filter]));
+    let ready = || issues(&run(&["--json", "ready"]));
+
+    run(&["link", "TUI-1", "blocks", "TM-1"]);
+    run(&["move", "TUI-1", "qa"]);
+    assert_eq!(listed("category:active"), ["TUI-1"]);
+    assert_eq!(listed("category:todo"), ["TM-1"]);
+    assert_eq!(listed("category:triage"), Vec::<String>::new());
+    assert_eq!(listed("is:blocked"), ["TM-1"]);
+    assert_eq!(ready(), Vec::<String>::new());
+
+    run(&["move", "TUI-1", "shipped"]);
+    assert_eq!(listed("is:blocked"), Vec::<String>::new());
+    assert_eq!(ready(), ["TM-1"]);
+    run(&["prime"]);
+}
+
+#[test]
+fn export_undo_and_a_childs_parent_rule_follow_its_own_projects_scheme() {
+    let scratch = Scratch::new();
+    let (repo, tui) = two_projects(&scratch);
+    repo_scheme(
+        &repo,
+        "[projects.TUI.fields.urgent]\ntype = \"boolean\"\n\n[projects.TUI.fields.after]\ntype = \"issue_reference\"\n\n[projects.TUI.types.task]\nworkflow = \"default\"\nparents = [\"story\"]\n",
+    );
+    let run = |dir: &Path, args: &[&str]| {
+        let out = tm(&scratch, dir, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&repo, &["create", "--type", "story", "--title", "parent"]);
+    run(
+        &tui,
+        &[
+            "create",
+            "--type",
+            "task",
+            "--title",
+            "t",
+            "--parent",
+            "TM-1",
+            "--set",
+            "urgent=true",
+            "--set",
+            "after=TM-1",
+        ],
+    );
+
+    let exported = String::from_utf8(run(&repo, &["export"]).stdout).unwrap();
+    let record: serde_json::Value = exported
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|line| line["key"] == "TUI-1")
+        .unwrap();
+    assert_eq!(record["fields"]["urgent"], json!(true), "{record}");
+    let after = record["fields"]["after"].as_str().unwrap_or_default();
+    assert!(after.starts_with("tm:"), "{record}");
+
+    run(&repo, &["edit", "TUI-1", "--set", "urgent=false"]);
+    run(&repo, &["undo"]);
+    let shown = data(&run(&repo, &["--json", "show", "TUI-1"]));
+    assert_eq!(shown["fields"]["urgent"], json!(true), "{shown}");
+
+    let refused = tm(
+        &scratch,
+        &repo,
+        &["--json", "edit", "TM-1", "--set", "type=bug"],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(doc(&refused)["error"], "parent_type", "{refused:?}");
+}
+
+#[test]
+fn an_import_creating_a_mapped_project_checks_its_records_by_that_projects_scheme() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "new".into(),
+        project: "NEW".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(&repo, "[projects.NEW.fields.area]\ntype = \"number\"\n");
+    let lines = |area: &str| {
+        format!(
+            "{{\"_type\":\"project\",\"key\":\"NEW\",\"name\":\"New\"}}\n{{\"_type\":\"issue\",\"source\":\"x:1\",\"project\":\"NEW\",\"type\":\"task\",\"title\":\"t\",\"status\":\"todo\",\"fields\":{{\"area\":{area}}}}}\n"
+        )
+    };
+    let records = scratch.0.join("records.jsonl");
+
+    let before = doc(&tm(&scratch, &repo, &["--json", "list"]))["warnings"].to_string();
+    assert!(before.contains("Project NEW"), "{before}");
+    fs::write(&records, lines("\"x\"")).unwrap();
+    let refused = tm(
+        &scratch,
+        &repo,
+        &["--json", "import", "--records", records.to_str().unwrap()],
+    );
+    assert!(!refused.status.success(), "{refused:?}");
+    let warnings = doc(&refused)["warnings"].to_string();
+    assert!(
+        !warnings.contains("Project NEW"),
+        "the refused import made NEW: {warnings}"
+    );
+
+    fs::write(&records, lines("4")).unwrap();
+    let imported = tm(
+        &scratch,
+        &repo,
+        &["--json", "import", "--records", records.to_str().unwrap()],
+    );
+    assert!(imported.status.success(), "{imported:?}");
+    let warnings = doc(&imported)["warnings"].to_string();
+    assert!(!warnings.contains("Project NEW"), "{warnings}");
+    let shown = data(&tm(&scratch, &repo, &["--json", "show", "NEW-1"]));
+    assert_eq!(shown["fields"]["area"], json!(4), "{shown}");
+}
+
+/// The field `area` a number under `retired`'s tables and text under
+/// `current`'s, for a TM Project renamed to `current` with `retired` still
+/// mapped; whether text is refused for it.
+fn refuses_text_area(retired: &str, current: &str) -> bool {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .rename_project(&Actor::human("jace"), project, Some(current), None)
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.project = retired.into();
+    file.paths.push(PathProject {
+        prefix: "other".into(),
+        project: current.into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    repo_scheme(
+        &repo,
+        &format!(
+            "[projects.{retired}.fields.area]\ntype = \"number\"\n\n[projects.{current}.fields.area]\ntype = \"text\"\n"
+        ),
+    );
+    let created = tm(
+        &scratch,
+        &repo,
+        &[
+            "create", "--type", "task", "--title", "t", "--set", "area=abc",
+        ],
+    );
+    !created.status.success()
+}
+
+#[test]
+fn a_renamed_project_takes_its_current_keys_tables_over_a_retired_keys() {
+    assert!(!refuses_text_area("TM", "NEW"), "current key sorting first");
+    assert!(!refuses_text_area("TM", "ZED"), "current key sorting last");
 }
 
 #[test]

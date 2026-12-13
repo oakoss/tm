@@ -13,7 +13,7 @@ use tm_core::{Actor, Change, Op, ProjectId, Scheme, Subject};
 use uuid::Uuid;
 
 use crate::apply::{Version, Versions, project_from, record_in, uuid_from, wins_in};
-use crate::{Draft, Provenance, Store, StoreError, WallTime, Written, drafts};
+use crate::{Draft, Provenance, Schemes, Store, StoreError, WallTime, Written, drafts};
 
 /// A Short-list as read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -284,7 +284,7 @@ pub(crate) fn check_batch(
 /// that called for it was, source included, so history and undo see it.
 pub(crate) fn clearing(
     tx: &Transaction<'_>,
-    scheme: &Scheme,
+    schemes: &Schemes,
     ops: &[Op],
     was_finished: &BTreeSet<Uuid>,
 ) -> Result<Vec<(Draft, Option<Provenance>)>, StoreError> {
@@ -292,7 +292,9 @@ pub(crate) fn clearing(
     for op in ops {
         match op.change()? {
             change if change.subject() == Subject::Issue => {
-                if was_finished.contains(&op.subject) || !finished(tx, scheme, op.subject)? {
+                if was_finished.contains(&op.subject)
+                    || !finished(tx, schemes.of_in(tx, op.project)?, op.subject)?
+                {
                     continue;
                 }
                 // The Status or type write finished it; another write stands in
@@ -346,6 +348,8 @@ pub(crate) fn clearing(
     Ok(drafts)
 }
 
+/// Whether `issue` is in a done or cancelled Status of `scheme`, its
+/// Project's.
 pub(crate) fn finished(tx: &Connection, scheme: &Scheme, issue: Uuid) -> Result<bool, StoreError> {
     let row: Option<(Option<String>, Option<String>)> = tx
         .query_row(

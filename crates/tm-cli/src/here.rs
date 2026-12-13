@@ -1,14 +1,15 @@
 //! The Workspace the working directory maps to, opened for a command.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tm_core::{Actor, ProjectId};
-use tm_store::scheme_file::{self, SchemeFileError};
+use tm_store::scheme_file::{self, AllSchemes, SchemeFileError};
 use tm_store::workspace::{self, Found, Workspace, WorkspaceError};
-use tm_store::{Claim, Store, StoreError, Workplace, Written};
+use tm_store::{Claim, Schemes, Store, StoreError, Workplace, Written};
 use uuid::Uuid;
 
 use crate::backup;
@@ -259,13 +260,17 @@ fn opened(
 ) -> Result<PastScheme, CliError> {
     let cwd = canonical(&place.cwd)?;
     let log_end = store.log_end()?;
-    let warnings = warnings(&store)?;
+    let mut warnings = warnings(&store)?;
     let store = store.working_in(Workplace {
         dir: Some(found.dir.display().to_string()),
         harnesses: identity::harness_sessions(place.env),
     });
-    let (store, fault) = match scheme_at(&found, &workspace, &cwd) {
-        Ok(scheme) => (store.with_scheme(scheme), None),
+    let (store, fault) = match schemes_at(&found, &workspace, &cwd) {
+        Ok(all) => {
+            let schemes = by_project(&store, all)?;
+            warnings.extend(unheld_warnings(&schemes));
+            (store.with_schemes(schemes), None)
+        }
         Err(fault) => (store, Some(fault)),
     };
     let here = Here {
@@ -283,36 +288,90 @@ fn opened(
     Ok((here, fault))
 }
 
-/// The Scheme for the Project `found` maps `cwd` to, read from `workspace`
-/// and the repo (ADR 0022). `cwd` is canonical, as [`canonical`] returns.
+/// Every Scheme `workspace` and `found`'s repo resolve to, with the key of
+/// the Project `found` maps `cwd` to (ADR 0022). `cwd` is canonical, as
+/// [`canonical`] returns.
 ///
 /// # Errors
 ///
 /// [`SchemeFileError`] when a Scheme file cannot be used.
-pub(crate) fn scheme_at(
+pub(crate) fn schemes_at(
     found: &Found,
     workspace: &Workspace,
     cwd: &Path,
-) -> Result<tm_core::Scheme, SchemeFileError> {
-    layered_at(found, workspace, cwd).map(|layered| layered.scheme)
-}
-
-/// [`scheme_at`], with the layer each field comes from.
-///
-/// # Errors
-///
-/// As [`scheme_at`].
-pub(crate) fn layered_at(
-    found: &Found,
-    workspace: &Workspace,
-    cwd: &Path,
-) -> Result<scheme_file::Layered, SchemeFileError> {
+) -> Result<(AllSchemes, String), SchemeFileError> {
     let relative = cwd.strip_prefix(&found.dir).unwrap_or(cwd);
     let project = found.file.project_for(relative);
     let mapped: Vec<&str> = std::iter::once(found.file.project.as_str())
         .chain(found.file.paths.iter().map(|path| path.project.as_str()))
         .collect();
-    scheme_file::read_layered(&workspace.dir, Some(&found.dir), &mapped, project)
+    let all = scheme_file::read_all(&workspace.dir, Some(&found.dir), &mapped)?;
+    Ok((all, project.to_owned()))
+}
+
+/// The directory's Scheme alone, with the layer each field comes from.
+///
+/// # Errors
+///
+/// As [`schemes_at`].
+pub(crate) fn layered_at(
+    found: &Found,
+    workspace: &Workspace,
+    cwd: &Path,
+) -> Result<scheme_file::Layered, SchemeFileError> {
+    schemes_at(found, workspace, cwd).map(|(all, project)| all.of(&project))
+}
+
+/// `all` by Project id, `here`'s as the directory's; a key no Project holds
+/// yet waits for its Project by key. A Project whose current and retired
+/// keys both have tables takes its current key's.
+pub(crate) fn by_project(
+    store: &Store,
+    (all, here): (AllSchemes, String),
+) -> Result<Schemes, StoreError> {
+    let rest = Arc::new(all.workspace.scheme);
+    let mut mine = Arc::clone(&rest);
+    let (mut projects, mut unheld) = (BTreeMap::new(), BTreeMap::new());
+    for (key, layered) in all.projects {
+        let scheme = Arc::new(layered.scheme);
+        if key.eq_ignore_ascii_case(&here) {
+            mine = Arc::clone(&scheme);
+        }
+        let Some(project) = store.project_by_key(&key)? else {
+            unheld.insert(key, scheme);
+            continue;
+        };
+        let current = store
+            .project_key(project)?
+            .is_some_and(|held| held.eq_ignore_ascii_case(&key));
+        if current || !projects.contains_key(&project) {
+            projects.insert(project, scheme);
+        }
+    }
+    Ok(Schemes::new(mine, rest, projects, unheld))
+}
+
+pub(crate) fn unheld_warning(key: &str) -> String {
+    format!(
+        "{} has Scheme tables for Project {key}, which this Workspace does not have; they apply once it does",
+        scheme_file::REPO_FILE
+    )
+}
+
+fn unheld_warnings(schemes: &Schemes) -> impl Iterator<Item = String> + '_ {
+    schemes.unheld().map(unheld_warning)
+}
+
+/// Takes out of `warnings` [`unheld_warning`]s for the Projects a write
+/// gave `store` since it opened.
+pub(crate) fn drop_held(store: &Store, warnings: &mut Vec<String>) {
+    let held: Vec<String> = store
+        .schemes()
+        .unheld()
+        .filter(|key| matches!(store.project_by_key(key), Ok(Some(_))))
+        .map(unheld_warning)
+        .collect();
+    warnings.retain(|warning| !held.contains(warning));
 }
 
 /// The Here, unless its Scheme file could not be read (ADR 0022).

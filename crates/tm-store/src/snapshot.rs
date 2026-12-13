@@ -53,7 +53,7 @@ impl Store {
         let store = Self {
             conn,
             clock: Box::new(SystemClock),
-            scheme: Scheme::built_in().into(),
+            schemes: crate::Schemes::one(Scheme::built_in()),
             opened: false,
             last_write: None,
             appended: 0,

@@ -9,8 +9,8 @@ use tm_core::ProjectId;
 use tm_core::scheme::{Category, FieldType, PRIORITY_RANKS, Scheme, WAITING_ON, Workflow};
 use uuid::Uuid;
 
-use crate::StoreError;
 use crate::apply::uuid_from;
+use crate::{Schemes, StoreError};
 
 /// An Issue's current values and the Status category the Scheme gives it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -99,7 +99,35 @@ const IDS: &str = "(SELECT unhex(value) FROM json_each(?1))";
 /// number; an id with no Issue is left out.
 pub(crate) fn issues(
     conn: &Connection,
+    schemes: &Schemes,
+    ids: &[Uuid],
+) -> Result<Vec<IssueView>, StoreError> {
+    // Once per Project, not per Issue: a lookup can run a query.
+    let found: std::cell::RefCell<HashMap<ProjectId, &Scheme>> = std::cell::RefCell::default();
+    let scheme_of = |project| {
+        if let Some(&scheme) = found.borrow().get(&project) {
+            return Ok(scheme);
+        }
+        let scheme: &Scheme = schemes.of_in(conn, project)?;
+        found.borrow_mut().insert(project, scheme);
+        Ok(scheme)
+    };
+    issues_by(conn, scheme_of, ids)
+}
+
+/// [`issues`], each labelled from `scheme`, which the caller already holds
+/// for their Project.
+pub(crate) fn issues_under(
+    conn: &Connection,
     scheme: &Scheme,
+    ids: &[Uuid],
+) -> Result<Vec<IssueView>, StoreError> {
+    issues_by(conn, |_| Ok(scheme), ids)
+}
+
+fn issues_by<'s>(
+    conn: &Connection,
+    scheme_of: impl Fn(ProjectId) -> Result<&'s Scheme, StoreError>,
     ids: &[Uuid],
 ) -> Result<Vec<IssueView>, StoreError> {
     let param = Value::from(
@@ -124,7 +152,7 @@ pub(crate) fn issues(
     ))?;
     let mut rows = stmt.query([&param])?;
     while let Some(row) = rows.next()? {
-        let view = built_in(scheme, row)?;
+        let view = built_in(&scheme_of, row)?;
         views.insert(view.id, view);
     }
 
@@ -146,7 +174,7 @@ pub(crate) fn issues(
     let mut rows = stmt.query([&param])?;
     while let Some(row) = rows.next()? {
         if let Some(view) = views.get_mut(&uuid_from(&row.get::<_, Vec<u8>>(0)?)?) {
-            let (name, value) = scheme_value(scheme, row)?;
+            let (name, value) = scheme_value(scheme_of(view.project)?, row)?;
             view.fields.insert(name, value);
         }
     }
@@ -182,9 +210,13 @@ pub(crate) fn issues(
 }
 
 /// An Issue's own columns, from a row of the `issues` query.
-fn built_in(scheme: &Scheme, row: &Row<'_>) -> Result<IssueView, StoreError> {
+fn built_in<'s>(
+    scheme_of: impl Fn(ProjectId) -> Result<&'s Scheme, StoreError>,
+    row: &Row<'_>,
+) -> Result<IssueView, StoreError> {
     let id = uuid_from(&row.get::<_, Vec<u8>>(0)?)?;
-    let project: String = row.get(1)?;
+    let project = crate::apply::project_from(&row.get::<_, String>(1)?)?;
+    let scheme = scheme_of(project)?;
     let issue_type: Option<String> = row.get(2)?;
     let status: Option<String> = row.get(5)?;
     let priority: i64 = row.get(6)?;
@@ -227,7 +259,7 @@ fn built_in(scheme: &Scheme, row: &Row<'_>) -> Result<IssueView, StoreError> {
     Ok(IssueView {
         id,
         key: None,
-        project: crate::apply::project_from(&project)?,
+        project,
         category,
         fields,
         sets: BTreeMap::new(),

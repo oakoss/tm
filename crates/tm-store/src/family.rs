@@ -1,6 +1,7 @@
 //! Parents and children: the Issues above and below one by `parent`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
 use tm_core::scheme::{Category, MoveGap};
@@ -9,7 +10,9 @@ use uuid::Uuid;
 
 use crate::apply::uuid_from;
 use crate::validate::Writing;
-use crate::{Claim, Draft, IssueView, Op, Store, StoreError, WriteOptions, Written, claim, read};
+use crate::{
+    Claim, Draft, IssueView, Op, Schemes, Store, StoreError, WriteOptions, Written, claim, read,
+};
 
 impl Store {
     /// The Issues whose parent is `issue`, archived ones included.
@@ -26,7 +29,7 @@ impl Store {
                 .query_map([issue.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
                 .map(|id| uuid_from(&id?))
                 .collect::<Result<Vec<_>, _>>()?;
-            read::issues(&store.conn, &store.scheme, &ids)
+            read::issues(&store.conn, &store.schemes, &ids)
         })
     }
 
@@ -46,14 +49,14 @@ impl Store {
         options: &WriteOptions,
         extend: impl FnOnce(&Lineage) -> (Vec<Draft>, T),
     ) -> Result<(Written<Vec<Op>>, T), StoreError> {
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let mut made = T::default();
         let drafts = drafts.into_iter().map(|draft| (draft, None)).collect();
         let ops = self.write_with(
             drafts,
             options,
             |tx, at_ms| {
-                let (more, out) = extend(&lineage(tx, &scheme, issue, at_ms)?);
+                let (more, out) = extend(&lineage(tx, &schemes, issue, at_ms)?);
                 made = out;
                 Ok(more)
             },
@@ -77,9 +80,8 @@ impl Store {
         issue: Uuid,
         options: &WriteOptions,
     ) -> Result<(Written<Vec<Op>>, Vec<ParentStart>), StoreError> {
-        let scheme = self.scheme.clone();
         self.append_with_lineage(drafts, issue, options, |lineage| {
-            lineage.start_parents(&scheme, actor)
+            lineage.start_parents(actor)
         })
     }
 }
@@ -113,7 +115,6 @@ pub enum ParentOutcome {
 /// entering an active Status does. An Agent leaves one another session's
 /// Claim holds in `lineage` to its holder.
 pub(crate) fn start(
-    scheme: &Scheme,
     parents: &[IssueView],
     lineage: &Lineage,
     actor: &Actor,
@@ -121,6 +122,9 @@ pub(crate) fn start(
     let mut drafts = Vec::new();
     let mut starts = Vec::new();
     for parent in parents {
+        let Some(scheme) = lineage.scheme(parent.id) else {
+            continue;
+        };
         let status = parent
             .fields
             .get("status")
@@ -182,6 +186,8 @@ pub(crate) fn start(
 pub struct Lineage {
     issues: Vec<IssueView>,
     held: HashMap<Uuid, Claim>,
+    /// Each Issue's Project's Scheme, as the write found it.
+    schemes: HashMap<Uuid, Arc<Scheme>>,
 }
 
 impl Lineage {
@@ -197,16 +203,17 @@ impl Lineage {
         self.held.get(&issue)
     }
 
+    /// The Scheme of `issue`'s Project, for an Issue of the lineage.
+    #[must_use]
+    pub fn scheme(&self, issue: Uuid) -> Option<&Scheme> {
+        self.schemes.get(&issue).map(AsRef::as_ref)
+    }
+
     /// The moves starting the Issue's ancestors, as its entering an active
     /// Status does.
     #[must_use]
-    pub fn start_parents(&self, scheme: &Scheme, actor: &Actor) -> (Vec<Draft>, Vec<ParentStart>) {
-        start(
-            scheme,
-            self.issues.get(1..).unwrap_or_default(),
-            self,
-            actor,
-        )
+    pub fn start_parents(&self, actor: &Actor) -> (Vec<Draft>, Vec<ParentStart>) {
+        start(self.issues.get(1..).unwrap_or_default(), self, actor)
     }
 }
 
@@ -214,7 +221,7 @@ impl Lineage {
 /// `at_ms`, as [`Store::append_with_lineage`] reads them.
 pub(crate) fn lineage(
     conn: &Connection,
-    scheme: &tm_core::Scheme,
+    schemes: &Schemes,
     issue: Uuid,
     at_ms: i64,
 ) -> Result<Lineage, StoreError> {
@@ -226,9 +233,15 @@ pub(crate) fn lineage(
             held.insert(*id, claim);
         }
     }
+    let issues = read::issues(conn, schemes, &ids)?;
+    let mut by_issue = HashMap::new();
+    for view in &issues {
+        by_issue.insert(view.id, Arc::clone(schemes.of_in(conn, view.project)?));
+    }
     Ok(Lineage {
-        issues: read::issues(conn, scheme, &ids)?,
+        issues,
         held,
+        schemes: by_issue,
     })
 }
 
@@ -288,20 +301,24 @@ pub(crate) fn parent_type_allowed(
     })))
 }
 
-/// Refuses `issue`'s children whose types do not list `issue_type`, skipping
-/// those in `created`, which are checked as themselves.
+/// Refuses `issue`'s children whose types do not list `issue_type` in their
+/// own Project's Scheme, skipping those in `created`, which are checked as
+/// themselves.
 fn children_allowed(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     (issue, issue_type): (Uuid, &str),
     created: &BTreeSet<Uuid>,
 ) -> Result<(), StoreError> {
-    let children: Vec<(Vec<u8>, Option<String>)> = conn
-        .prepare_cached("SELECT id, type FROM issues WHERE parent_id = ?1")?
-        .query_map([issue.as_bytes()], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let children: Vec<(Vec<u8>, String, Option<String>)> = conn
+        .prepare_cached("SELECT id, project, type FROM issues WHERE parent_id = ?1")?
+        .query_map([issue.as_bytes()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
-    for (child, child_type) in children {
+    for (child, project, child_type) in children {
         let child = uuid_from(&child)?;
+        let scheme = schemes.of_in(conn, crate::apply::project_from(&project)?)?;
         let Some(allowed) = child_type
             .as_deref()
             .filter(|_| !created.contains(&child))
@@ -326,7 +343,7 @@ fn children_allowed(
 /// children's when `new_type` retypes it.
 pub(crate) fn types_allowed(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     issue: Uuid,
     new_type: Option<&str>,
     parent: Option<Uuid>,
@@ -335,10 +352,11 @@ pub(crate) fn types_allowed(
         return Ok(());
     };
     if let Some(parent) = parent {
+        let scheme = schemes.of_issue(conn, issue)?;
         parent_type_allowed(conn, scheme, (Some(issue), &issue_type), parent)?;
     }
     if new_type.is_some() {
-        children_allowed(conn, scheme, (issue, &issue_type), &BTreeSet::new())?;
+        children_allowed(conn, schemes, (issue, &issue_type), &BTreeSet::new())?;
     }
     Ok(())
 }
@@ -370,17 +388,18 @@ impl Family {
     /// An Issue the batch created is refused as new, since the refusal rolls
     /// it back; its children got their parent in the same batch, so are
     /// checked as themselves.
-    pub(crate) fn allowed(&self, conn: &Connection, scheme: &Scheme) -> Result<(), StoreError> {
+    pub(crate) fn allowed(&self, conn: &Connection, schemes: &Schemes) -> Result<(), StoreError> {
         for (&issue, &retyped) in &self.written {
             let Some(issue_type) = type_of(conn, issue)? else {
                 continue;
             };
             let named = (!self.created.contains(&issue)).then_some(issue);
             if let Some(parent) = parent(conn, issue)? {
+                let scheme = schemes.of_issue(conn, issue)?;
                 parent_type_allowed(conn, scheme, (named, &issue_type), parent)?;
             }
             if retyped && named.is_some() {
-                children_allowed(conn, scheme, (issue, &issue_type), &self.created)?;
+                children_allowed(conn, schemes, (issue, &issue_type), &self.created)?;
             }
         }
         Ok(())

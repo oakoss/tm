@@ -241,17 +241,56 @@ pub fn layered(
     mapped: &[&str],
     project: &str,
 ) -> Result<Layered, SchemeFileError> {
+    resolve_all(workspace, repo, mapped).map(|all| all.of(project))
+}
+
+/// Every Scheme the files resolve to: the Workspace layer's, which a Project
+/// with no tables in the repo file has, and each Project's that has some.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllSchemes {
+    pub workspace: Layered,
+    /// By the key the repo file names each Project with.
+    pub projects: Vec<(String, Layered)>,
+}
+
+impl AllSchemes {
+    #[must_use]
+    pub fn of(mut self, project: &str) -> Layered {
+        match self
+            .projects
+            .iter()
+            .position(|(key, _)| key.eq_ignore_ascii_case(project))
+        {
+            Some(at) => self.projects.swap_remove(at).1,
+            None => self.workspace,
+        }
+    }
+}
+
+/// [`layered`] for every Project the repo file has tables for.
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub fn resolve_all(
+    workspace: Option<Source<'_>>,
+    repo: Option<Source<'_>>,
+    mapped: &[&str],
+) -> Result<AllSchemes, SchemeFileError> {
     let mut scheme = Layered::built_in();
     if let Some(source) = workspace {
         let layer: Layer = source.parse()?;
         merge(&mut scheme, &layer, source, Origin::Workspace)?;
     }
+    let mut all = AllSchemes {
+        workspace: scheme,
+        projects: Vec::new(),
+    };
     let Some(source) = repo else {
-        return Ok(scheme);
+        return Ok(all);
     };
     let layers: RepoLayers = source.parse()?;
     let mut seen: Vec<&str> = Vec::new();
-    let mut ours = None;
     for (key, layer) in &layers.projects {
         let name = key.get_ref();
         if seen.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
@@ -270,13 +309,11 @@ pub fn layered(
                 ),
             ));
         }
-        let mut merged = scheme.clone();
+        let mut merged = all.workspace.clone();
         merge(&mut merged, layer, source, Origin::Repo)?;
-        if name.eq_ignore_ascii_case(project) {
-            ours = Some(merged);
-        }
+        all.projects.push((name.to_owned(), merged));
     }
-    Ok(ours.unwrap_or(scheme))
+    Ok(all)
 }
 
 /// [`resolve`] reading the Workspace layer from `workspace_dir` and the repo
@@ -305,6 +342,19 @@ pub fn read_layered(
     mapped: &[&str],
     project: &str,
 ) -> Result<Layered, SchemeFileError> {
+    read_all(workspace_dir, repo_dir, mapped).map(|all| all.of(project))
+}
+
+/// [`read`] for every Project, as [`resolve_all`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_all(
+    workspace_dir: &Path,
+    repo_dir: Option<&Path>,
+    mapped: &[&str],
+) -> Result<AllSchemes, SchemeFileError> {
     let workspace_path = workspace_dir.join(WORKSPACE_FILE);
     let repo_path = repo_dir.map(|dir| dir.join(REPO_FILE));
     let workspace_text = text(workspace_dir, &workspace_path)?;
@@ -312,7 +362,7 @@ pub fn read_layered(
         (Some(dir), Some(path)) => text(dir, path)?,
         _ => None,
     };
-    layered(
+    resolve_all(
         workspace_text.as_deref().map(|text| Source {
             path: &workspace_path,
             text,
@@ -322,7 +372,6 @@ pub fn read_layered(
             .zip(repo_path.as_deref())
             .map(|(text, path)| Source { path, text }),
         mapped,
-        project,
     )
 }
 

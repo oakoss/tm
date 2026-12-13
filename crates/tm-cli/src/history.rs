@@ -273,7 +273,9 @@ fn describe(
             value_label,
         } => {
             let after = match value {
-                Value::String(id) if fields::is_reference(names.store.scheme(), field) => {
+                Value::String(id)
+                    if fields::is_reference(names.store.scheme_of(issue)?.as_ref(), field) =>
+                {
                     names.referred(id)?
                 }
                 _ => match value_label {

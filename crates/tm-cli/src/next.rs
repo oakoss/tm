@@ -160,8 +160,7 @@ fn peek(here: &Here, actor: &Actor) -> Result<Output, CliError> {
 fn take(here: &mut Here, actor: &Actor, lasts: &Lasts) -> Result<Output, CliError> {
     let from = source(here, actor)?;
     let (taking, branch_warning) = lasts.taking(here);
-    let scheme = here.store.scheme().clone();
-    let begin = |lineage: &_| start::begin(&scheme, actor, lineage);
+    let begin = |lineage: &_| start::begin(actor, lineage);
     let written = here
         .store
         .take_next(actor, &from.candidates(), taking, begin)?;
@@ -576,7 +575,7 @@ fn nothing(here: &Here, actor: &Actor, from: &Source) -> Result<Output, CliError
     }
     for issue in stuck {
         let key = issue.shown_key();
-        let short = crate::start::no_way_in(here.store.scheme(), issue, &key).err();
+        let short = start::no_way_in(here.store.schemes().of(issue.project), issue, &key).err();
         if let Some(fix) = short.and_then(|err| err.fix) {
             let _ = writeln!(text, "{key} cannot start until its fields are given: {fix}");
             continue;

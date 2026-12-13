@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::shortlist::{self as core, Field};
-use tm_core::{Actor, Change, ProjectId, Scheme, rank};
+use tm_core::{Actor, Change, ProjectId, rank};
 use uuid::Uuid;
 
 use crate::apply::{issue_project, uuid_from};
@@ -20,7 +20,7 @@ use crate::import::{Conflict, Decision, Parsed, RecordOutcome, adopted, base, de
 use crate::import_record::{BySource, Planned, by_source, drafter, sourced, three_way};
 use crate::membership::PassedOver;
 use crate::record::{ListRecord, TM_SOURCE};
-use crate::{Draft, Provenance, Store, StoreError, WallTime};
+use crate::{Draft, Provenance, Schemes, Store, StoreError, WallTime};
 
 /// What an import did with one Short-list the file names.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -205,11 +205,11 @@ impl Store {
             .map(|outcome| (outcome.source.clone(), outcome.list))
             .collect();
         let issues: Vec<Uuid> = records.iter().map(|outcome| outcome.issue).collect();
-        let scheme = self.scheme.clone();
+        let schemes = self.schemes.clone();
         let decided = |conn: &Connection| {
-            wants(conn, &scheme, parsed, &issues, &by_source).map_err(|failed| failed.1)
+            wants(conn, &schemes, parsed, &issues, &by_source).map_err(|failed| failed.1)
         };
-        let first = wants(&self.conn, &scheme, parsed, &issues, &by_source).map_err(|failed| {
+        let first = wants(&self.conn, &schemes, parsed, &issues, &by_source).map_err(|failed| {
             let (index, cause) = *failed;
             let (line, held) = &parsed.issues[index];
             refused(*line, &held.source, cause, (written, records))
@@ -384,7 +384,7 @@ fn check_project(
 /// asking for it is a conflict.
 fn wants<'a>(
     conn: &Connection,
-    scheme: &Scheme,
+    schemes: &Schemes,
     parsed: &'a Parsed,
     issues: &[Uuid],
     by_source: &BTreeMap<String, Uuid>,
@@ -410,6 +410,7 @@ fn wants<'a>(
             (None, None) => Decision::Keep,
             _ => decide(&list, base.as_ref(), &tm),
         };
+        let scheme = schemes.of_issue(conn, issue).map_err(fail)?;
         let finished = crate::shortlist::finished(conn, scheme, issue).map_err(fail)?;
         let deleted = match list {
             Some(id) => crate::shortlist::read(conn, id)
