@@ -22,20 +22,20 @@ use uuid::Uuid;
 const RUNS: usize = 15;
 
 /// A read command and its budget, in milliseconds, at 200 and 10,000 Issues.
-/// `prime` reads the whole ready queue until TM-25, so it grows with the
-/// Workspace, as `list` and `ready` do by printing every row.
+/// `prime` counts every ready Issue and `list` and `ready` print every row,
+/// so each grows with the Workspace.
 const READS: [(&[&str], u64, u64); 14] = [
     (&["--version"], 40, 60),
     (&["show", "TM-1"], 40, 60),
     (&["history", "TM-1"], 40, 60),
     (&["--json", "history", "TM-1"], 40, 60),
-    (&["prime"], 40, 150),
+    (&["prime"], 40, 100),
     (&["scheme", "show"], 40, 60),
     (&["list"], 40, 150),
     (&["ready"], 40, 150),
     (&["--json", "--version"], 40, 60),
     (&["--json", "show", "TM-1"], 40, 60),
-    (&["--json", "prime"], 40, 150),
+    (&["--json", "prime"], 40, 100),
     (&["--json", "scheme", "show"], 40, 60),
     (&["--json", "list"], 40, 150),
     (&["--json", "ready"], 40, 150),
@@ -44,9 +44,9 @@ const READS: [(&[&str], u64, u64); 14] = [
 /// The reads a sandboxed Agent makes first, from the Snapshot, held to the
 /// same budgets.
 const SANDBOXED: [(&[&str], u64, u64); 4] = [
-    (&["prime"], 40, 150),
+    (&["prime"], 40, 100),
     (&["list"], 40, 150),
-    (&["--json", "prime"], 40, 150),
+    (&["--json", "prime"], 40, 100),
     (&["--json", "list"], 40, 150),
 ];
 

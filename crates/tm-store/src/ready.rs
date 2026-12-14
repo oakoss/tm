@@ -2,9 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use tm_core::ProjectId;
 use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
 use tm_core::link::BLOCKS;
+use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
 use crate::apply::uuid_from;
@@ -39,42 +39,9 @@ impl Store {
     ///
     /// As [`Store::ready`].
     pub fn ready_in(&self, project: Option<ProjectId>) -> Result<Vec<Ready>, StoreError> {
-        let now_ms = self.utc_ms()?;
+        // One read, so what each unblocks is judged on the queue's own state.
         self.read(|store| {
-            let category = |filter: &str| {
-                store
-                    .schemes
-                    .resolve(&parse(filter)?, Context { me: None })
-                    .map_err(StoreError::from)
-            };
-            let mut todo = category("category:todo")?;
-            if let Some(project) = project {
-                todo.conditions.push(Condition::Match {
-                    target: Target::Column("project"),
-                    values: vec![Literal::Text(project.to_string())],
-                    negated: false,
-                });
-            }
-            let open = category(OPEN)?;
-
-            let (sql, params) = query::ready(&todo, &open, BLOCKS, now_ms);
-            let mut stmt = store.conn.prepare(&sql)?;
-            let ready = stmt
-                .query_map(rusqlite::params_from_iter(params), |row| {
-                    row.get::<_, Vec<u8>>(0)
-                })?
-                .map(|id| uuid_from(&id?))
-                .collect::<Result<Vec<_>, _>>()?;
-            // Workflow transitions are no column, so these are judged as read.
-            let stuck: HashSet<Uuid> = crate::read::issues(&store.conn, &store.schemes, &ready)?
-                .iter()
-                .filter(|view| {
-                    crate::membership::cannot_start(store.schemes.of(view.project), view)
-                })
-                .map(|view| view.id)
-                .collect();
-            let ready: Vec<Uuid> = ready.into_iter().filter(|id| !stuck.contains(id)).collect();
-
+            let ready = store.ready_ids_in(project)?;
             let blocks = store.blocks_between_open()?;
             let mut blockers: HashMap<Uuid, usize> = HashMap::new();
             for (_, dst) in &blocks {
@@ -94,6 +61,60 @@ impl Store {
                     Ready { issue, unblocks }
                 })
                 .collect())
+        })
+    }
+
+    /// [`Store::ready_in`]'s Issues in its order, without what each unblocks,
+    /// which takes reading every `blocks` Link between open Issues.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ready`].
+    pub fn ready_ids_in(&self, project: Option<ProjectId>) -> Result<Vec<Uuid>, StoreError> {
+        let now_ms = self.utc_ms()?;
+        self.read(|store| {
+            let category = |filter: &str| {
+                store
+                    .schemes
+                    .resolve(&parse(filter)?, Context { me: None })
+                    .map_err(StoreError::from)
+            };
+            let mut todo = category("category:todo")?;
+            if let Some(project) = project {
+                todo.conditions.push(Condition::Match {
+                    target: Target::Column("project"),
+                    values: vec![Literal::Text(project.to_string())],
+                    negated: false,
+                });
+            }
+            let open = category(OPEN)?;
+            let (sql, params) = query::ready(&todo, &open, BLOCKS, now_ms);
+            let mut stmt = store.conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+            let mut ready = Vec::new();
+            // Each Project's Scheme as Issues are labelled with it, looked up once.
+            let mut schemes: HashMap<ProjectId, &Scheme> = HashMap::new();
+            while let Some(row) = rows.next()? {
+                let project = crate::apply::project_from(&row.get::<_, String>("project")?)?;
+                let issue_type: Option<String> = row.get("type")?;
+                let status: Option<String> = row.get("status")?;
+                let scheme = if let Some(&scheme) = schemes.get(&project) {
+                    scheme
+                } else {
+                    let scheme: &Scheme = store.schemes.of_in(&store.conn, project)?;
+                    schemes.insert(project, scheme);
+                    scheme
+                };
+                // Workflow transitions are no column, so these are judged as read.
+                if !crate::membership::cannot_start_as(
+                    scheme,
+                    issue_type.as_deref(),
+                    status.as_deref(),
+                ) {
+                    ready.push(uuid_from(&row.get::<_, Vec<u8>>("id")?)?);
+                }
+            }
+            Ok(ready)
         })
     }
 
@@ -192,5 +213,36 @@ mod tests {
                 .any(|step| step == "SEARCH links USING PRIMARY KEY (type=?)"),
             "{plan:?}"
         );
+    }
+
+    /// Listing every open Issue to find each candidate's blockers took most
+    /// of the ready query at 10,000 Issues; looking them up by the candidate
+    /// did not.
+    #[test]
+    fn the_ready_query_looks_up_each_candidates_blockers() {
+        let dir = std::env::temp_dir().join(format!("tm-store-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("store.db")).unwrap();
+        let resolve = |filter: &str| {
+            store
+                .schemes
+                .resolve(&parse(filter).unwrap(), Context { me: None })
+                .unwrap()
+        };
+        let (sql, params) = query::ready(&resolve("category:todo"), &resolve(OPEN), BLOCKS, 0);
+        let plan: Vec<String> = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(rusqlite::params_from_iter(params), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let by_candidate = "SEARCH links USING COVERING INDEX links_by_dst (dst=? AND type=?)";
+        assert!(plan.iter().any(|step| step == by_candidate), "{plan:#?}");
+        let scans = plan.iter().filter(|step| step.starts_with("SCAN issues"));
+        assert_eq!(scans.count(), 1, "{plan:#?}");
     }
 }
