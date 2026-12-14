@@ -463,10 +463,23 @@ pub(crate) fn cannot_start(scheme: &Scheme, view: &IssueView) -> bool {
         .fields
         .get("status")
         .and_then(serde_json::Value::as_str);
-    view.category == Some(Category::Todo)
-        && view.workflow(scheme).is_some_and(|workflow| {
+    cannot_start_as(scheme, view.issue_type(), from)
+}
+
+/// [`cannot_start`] for an Issue of `issue_type` in `status`, which is all it
+/// reads, so the ready queue judges rows without building Issues.
+pub(crate) fn cannot_start_as(
+    scheme: &Scheme,
+    issue_type: Option<&str>,
+    status: Option<&str>,
+) -> bool {
+    let Some(issue_type) = issue_type else {
+        return false;
+    };
+    status.is_some_and(|status| scheme.category(issue_type, status) == Some(Category::Todo))
+        && scheme.workflow(issue_type).is_some_and(|workflow| {
             matches!(
-                workflow.first_move(from, Category::Active),
+                workflow.first_move(status, Category::Active),
                 Err(MoveGap::Unreachable(_))
             )
         })

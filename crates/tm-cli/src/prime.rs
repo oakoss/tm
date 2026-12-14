@@ -398,7 +398,7 @@ fn ready_queue(
     project: Option<ProjectId>,
     shown: usize,
 ) -> Result<(Vec<Uuid>, usize, usize), CliError> {
-    let ready = store.ready_in(project)?;
+    let ready = store.ready_ids_in(project)?;
     let total = ready.len();
     let listed: HashSet<Uuid> = store
         .find("has:shortlist", Context { me: None })?
@@ -406,7 +406,6 @@ fn ready_queue(
         .collect();
     let open: Vec<Uuid> = ready
         .into_iter()
-        .map(|ready| ready.issue)
         .filter(|issue| !listed.contains(issue))
         .collect();
     let passed = total - open.len();

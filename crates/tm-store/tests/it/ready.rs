@@ -1,12 +1,15 @@
 //! The ready queue: which Issues it holds, in what order, and what each would
 //! unblock.
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use tm_store::{Ready, Store};
 use uuid::Uuid;
 
 use crate::support::{
-    ManualClock, PROJECT, TempDir, claude, draft, jace, new_issue, open, set_field, unpassed,
+    ManualClock, PROJECT, TempDir, claude, draft, jace, new_issue, open, scheme, set_field,
+    unpassed,
 };
 
 fn set(store: &mut Store, issue: Uuid, field: &str, value: serde_json::Value) {
@@ -182,4 +185,42 @@ fn a_projects_queue_holds_its_issues_and_what_they_unblock_anywhere() {
         .collect();
     assert_eq!(every, queue(&store));
     assert_eq!(every.len(), 2, "{every:?}");
+}
+
+#[test]
+fn an_issue_its_workflow_cannot_start_leaves_the_queue_and_its_ids() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    assert_eq!(store.ready_ids_in(None).unwrap(), [issue]);
+
+    // todo leads only to cancelled, so no active Status can be reached.
+    let mut stuck = scheme();
+    stuck.workflows[0].transitions = tm_core::scheme::Transitions::Listed(
+        [("todo".to_owned(), vec!["cancelled".to_owned()])].into(),
+    );
+    let store = store.with_scheme(stuck);
+    assert_eq!(store.ready_ids_in(None).unwrap(), Vec::<Uuid>::new());
+    assert_eq!(queue(&store), Vec::<Uuid>::new());
+}
+
+#[test]
+fn a_project_renamed_to_a_key_awaiting_its_scheme_is_judged_by_it() {
+    let dir = TempDir::new();
+    let mut stuck = scheme();
+    stuck.workflows[0].transitions = tm_core::scheme::Transitions::Listed(
+        [("todo".to_owned(), vec!["cancelled".to_owned()])].into(),
+    );
+    let base = std::sync::Arc::new(scheme());
+    let unheld = BTreeMap::from([("kern".to_owned(), stuck.into())]);
+    let schemes = tm_store::Schemes::new(base.clone(), base, BTreeMap::default(), unheld);
+    let mut store = open(&dir.db(), &ManualClock::at(1_000)).with_schemes(schemes);
+    let issue = new_issue(&mut store);
+    assert_eq!(store.ready_ids_in(None).unwrap(), [issue]);
+
+    store
+        .rename_project(&jace(), PROJECT, Some("KERN"), None)
+        .unwrap();
+    assert_eq!(store.ready_ids_in(None).unwrap(), Vec::<Uuid>::new());
+    assert_eq!(queue(&store), Vec::<Uuid>::new());
 }

@@ -103,7 +103,7 @@ pub(crate) fn ready(
     now_ms: i64,
 ) -> (String, Vec<Sql>) {
     let mut b = Builder::default();
-    b.push("SELECT id FROM issues WHERE archived = 0");
+    b.push("SELECT id, project, type, status FROM issues WHERE archived = 0");
     for condition in &todo.conditions {
         b.push(" AND ");
         condition_sql(&mut b, condition);
@@ -114,11 +114,18 @@ pub(crate) fn ready(
     b.push(" AND id NOT IN (SELECT issue_id FROM field_values WHERE field = ");
     b.param(Sql::Text(WAITING_ON.to_owned()));
     b.push(")");
-    b.push(" AND id NOT IN (SELECT dst FROM links WHERE type = ");
+    // Each candidate's own blockers by `links_by_dst`, each looked up by id:
+    // listing every open Issue first cost most of the query at 10,000 Issues.
+    // The innermost `issues` is its own scope, so the conditions' bare column
+    // names read the blocker.
+    b.push(" AND NOT EXISTS (SELECT 1 FROM links WHERE links.dst = issues.id AND links.type = ");
     b.param(Sql::Text(blocks.to_owned()));
-    b.push(" AND src IN ");
-    open_ids(&mut b, &open.conditions);
-    b.push(") ORDER BY priority DESC, created_ms, id");
+    b.push(" AND EXISTS (SELECT 1 FROM issues WHERE id = links.src AND archived = 0");
+    for condition in &open.conditions {
+        b.push(" AND ");
+        condition_sql(&mut b, condition);
+    }
+    b.push(")) ORDER BY priority DESC, created_ms, id");
     (b.sql, b.params)
 }
 
