@@ -109,6 +109,25 @@ impl Edit {
         edit
     }
 
+    /// `tm edit ISSUE` giving each of `answers` by the flag its field takes,
+    /// in one write; `multi` says which fields hold several values.
+    pub(crate) fn answering(
+        issue: &str,
+        answers: &[(String, String)],
+        multi: impl Fn(&str) -> bool,
+    ) -> Self {
+        let mut edit = Self::field(issue, "", None, None);
+        edit.unset.clear();
+        for (field, value) in answers {
+            let one = Self::giving(issue, field, value, multi(field));
+            edit.set.extend(one.set);
+            edit.add.extend(one.add);
+            edit.labels.extend(one.labels);
+            edit.parent = one.parent.or(edit.parent);
+        }
+        edit
+    }
+
     /// `tm edit ISSUE --remove FIELD=ELEM` for each of `elements`.
     pub(crate) fn removing(issue: &str, field: &str, elements: &[String]) -> Self {
         let mut edit = Self::field(issue, field, None, None);
@@ -150,6 +169,30 @@ pub(crate) struct Changed {
 
 pub(crate) fn run(edit: &Edit) -> Result<Output, CliError> {
     here::write(|here| write(here, &edit.issue, edit))
+}
+
+/// Whether `refusal`, a `missing_fields`, gives `field` by `--add`: its fix
+/// names each field by the flag `fields::placeholder` picks.
+pub(crate) fn fix_adds(refusal: &CliError, field: &str) -> bool {
+    let add = format!("--add {}", quoted(&format!("{field}=<value>")));
+    refusal.fix.as_deref().is_some_and(|fix| fix.contains(&add))
+}
+
+/// Writes a person's answers to `refusal` as the one edit of `issue` its fix
+/// names, at `place`, and shows it as it lands, warnings included.
+pub(crate) fn give_answers(
+    place: &here::Place,
+    issue: &str,
+    refusal: &CliError,
+    answers: &[(String, String)],
+) -> Result<(), CliError> {
+    let edit = Edit::answering(issue, answers, |field| fix_adds(refusal, field));
+    let output = here::write_at(place, |here| write(here, issue, &edit))?;
+    crate::prompt::print_now(&output.text).map_err(|err| CliError::new("io", err))?;
+    for warning in &output.warnings {
+        eprintln!("tm: warning: {warning}");
+    }
+    Ok(())
 }
 
 /// Refuses, before piped text is read, the parent types the edit would leave

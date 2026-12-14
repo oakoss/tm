@@ -12,6 +12,7 @@ use crate::mention;
 use crate::output::Output;
 use crate::show;
 
+#[derive(Clone)]
 pub(crate) struct Create {
     pub(crate) issue_type: Option<String>,
     pub(crate) title: Option<String>,
@@ -34,8 +35,46 @@ pub(crate) fn field_value(pair: &str) -> Result<(String, String), String> {
     }
 }
 
+/// A person at a terminal short of a required field is asked for it and the
+/// Issue made again (design.md, Agents); piped text is spent once read, so a
+/// create given any is not.
 pub(crate) fn run(create: Create) -> Result<Output, CliError> {
-    here::write(|here| write(here, create))
+    asking(
+        &here::Place::process()?,
+        create,
+        crate::prompt::Asking::new(&mut crate::prompt::at_terminal),
+    )
+}
+
+fn asking(
+    place: &here::Place,
+    mut create: Create,
+    mut ask: crate::prompt::Asking<'_>,
+) -> Result<Output, CliError> {
+    let piped = !fields::piped(&create.set).is_empty();
+    loop {
+        let err = match here::write_at(place, |here| write(here, create.clone())) {
+            Err(err) if !piped => err,
+            done => return done,
+        };
+        let Some(given) = ask.anew(&err)? else {
+            return Err(err);
+        };
+        for (field, value) in given {
+            match field.as_str() {
+                "type" => create.issue_type = Some(value),
+                "title" => create.title = Some(value),
+                "parent" => create.parent = Some(value),
+                "labels" => create.labels.push(value),
+                _ if crate::edit::fix_adds(&err, &field) => create.add.push((field, value)),
+                // An answer takes the place of a value given that did not hold.
+                _ => {
+                    create.set.retain(|(given, _)| *given != field);
+                    create.set.push((field, value));
+                }
+            }
+        }
+    }
 }
 
 fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), CliError> {
@@ -151,5 +190,32 @@ fn missing(
     match target {
         Some(target) => err.with("target", target),
         None => err,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prompt::Asking;
+
+    #[test]
+    fn each_answer_takes_its_own_flag_and_replaces_a_value_that_did_not_hold() {
+        let at = here::fixture();
+        here::fixture_scheme(&at, &here::gated_scheme(["\"priority\", \"tags\"", "", ""]));
+        let create = Create {
+            issue_type: Some("chore".into()),
+            title: None,
+            set: vec![("priority".into(), "none".into())],
+            labels: Vec::new(),
+            add: Vec::new(),
+            parent: None,
+        };
+        let answers = [("title", "made"), ("priority", "high"), ("tags", "x")];
+        let mut ask = here::answering(&answers);
+        asking(&at, create, Asking::new(&mut ask)).unwrap();
+        let made = here::fixture_issue(&at, "TM-1");
+        assert_eq!(made.fields["title"], "made");
+        assert_eq!(made.fields["priority"], "high");
+        assert!(made.sets["tags"].contains_key("x"), "{:?}", made.sets);
     }
 }

@@ -393,7 +393,7 @@ pub(crate) fn write(
 }
 
 /// [`write`] at `place`.
-fn write_at(
+pub(crate) fn write_at(
     place: &Place,
     write: impl FnOnce(&mut Here) -> Result<(Output, Vec<String>), CliError>,
 ) -> Result<Output, CliError> {
@@ -792,6 +792,60 @@ pub(crate) fn fixture_as(env: Env) -> Place {
         home,
         cwd: repo,
         env,
+    }
+}
+
+/// Writes `text` as the Scheme file of the Workspace `place` maps to.
+#[cfg(test)]
+pub(crate) fn fixture_scheme(place: &Place, text: &str) {
+    let file = fs::read_to_string(place.cwd.join(".config/tm.toml")).unwrap();
+    let id = workspace::RepoFile::parse(&file).unwrap().workspace;
+    fs::write(Workspace::at(&place.home, id).dir.join("scheme.toml"), text).unwrap();
+}
+
+/// A Scheme whose chore Workflow runs todo, doing (active), review (active)
+/// and done, each of the first three requiring what `requires` gives it;
+/// `area` is a number and `tags` a `multi_select`.
+#[cfg(test)]
+pub(crate) fn gated_scheme(requires: [&str; 3]) -> String {
+    let [todo, doing, review] = requires.map(|fields| format!("[{fields}]"));
+    format!(
+        "[fields.area]\ntype = \"number\"\n\n[fields.tags]\ntype = \"multi_select\"\noptions = [{{ id = \"x\" }}, {{ id = \"y\" }}]\n\n[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\", requires = {todo} }},\n  {{ id = \"doing\", category = \"active\", requires = {doing} }},\n  {{ id = \"review\", category = \"active\", requires = {review} }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.chore]\nworkflow = \"gated\"\n"
+    )
+}
+
+/// The Issue `key` at `place`, read afresh.
+#[cfg(test)]
+pub(crate) fn fixture_issue(place: &Place, key: &str) -> tm_store::IssueView {
+    let here = open_at(place).unwrap();
+    let id = here.store.issue_by_key(key).unwrap().unwrap();
+    here.store.issue(id).unwrap().unwrap()
+}
+
+/// An asker answering each field a `missing_fields` refusal names from
+/// `answers`; past five refusals it stops, so a loop that never takes its
+/// answers ends.
+#[cfg(test)]
+pub(crate) fn answering<'a>(
+    answers: &'a [(&'a str, &'a str)],
+) -> impl FnMut(&CliError) -> Result<Option<crate::prompt::Answers>, CliError> + 'a {
+    let mut asked = 0;
+    move |err: &CliError| {
+        asked += 1;
+        if asked > 5 || err.code != "missing_fields" {
+            return Ok(None);
+        }
+        let named = err.details["fields"].as_array().unwrap();
+        Ok(Some(
+            named
+                .iter()
+                .map(|field| {
+                    let name = field["name"].as_str().unwrap();
+                    let (_, value) = answers.iter().find(|(asked, _)| *asked == name).unwrap();
+                    (name.to_owned(), (*value).to_owned())
+                })
+                .collect(),
+        ))
     }
 }
 

@@ -83,7 +83,7 @@ pub(crate) fn taken_lines(shown: &str, claim: &Claim) -> (String, String) {
 
 /// How long a Claim a command takes lasts, and the files it covers, for
 /// `tm claim`, `tm start` and `tm next`.
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub(crate) struct Lasts {
     /// A file, directory or glob from the repository root the Claim covers,
     /// such as 'crates/tm-store/**'; another Agent session is warned before
