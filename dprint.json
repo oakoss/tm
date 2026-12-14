@@ -1,7 +1,6 @@
 {
   "excludes": [
     "Cargo.lock",
-    ".beads/**",
     "**/*.md"
   ],
   "indentWidth": 2,

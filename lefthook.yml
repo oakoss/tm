@@ -5,9 +5,8 @@ output:
   # that passed.
   - skips
 
-# `core.hooksPath` must stay unset: beads sets it on init, which makes git
-# bypass lefthook entirely and silently. Beads' own hook shims are not
-# installed here.
+# `core.hooksPath` must stay unset, or git bypasses lefthook entirely and
+# silently.
 #
 # Lefthook compiles globs with no path separator, so a bare `*.md` matches at
 # any depth.

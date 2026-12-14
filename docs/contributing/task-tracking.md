@@ -1,6 +1,6 @@
 # Task tracking
 
-Work is tracked in `tm` itself, in Project `TM`, which `.config/tm.toml` maps this repo to. Beads tracked it until the switch milestone in [build-plan.md](build-plan.md) and is frozen as a backup.
+Work is tracked in `tm` itself, in Project `TM`, which `.config/tm.toml` maps this repo to. Beads tracked it until the switch milestone in [build-plan.md](build-plan.md).
 
 ## Setup
 
@@ -29,13 +29,6 @@ Agents start from `tm prime`, which a `SessionStart` hook runs. The repo commits
 - The first write of each day backs the Workspace up to `exports/<Workspace id>/<date>.jsonl` in tm's home, and old backups are removed by the `[backups]` policy in tm's `config.toml` ([ADR 0015](../decisions/0015-the-first-write-of-each-day-backs-up-its-workspace.md)). `tm export --dated` takes one now; to take one on every commit, add `tm export --dated >/dev/null` to your own `.git/hooks/post-commit`, since tm never installs a hook.
 - Until v1 the log format changes in place without a version bump, so a build with a changed format can misread this store rather than refuse it ([ADR 0010](../decisions/0010-operations-record-who-an-agent-acts-for-and-undo-names-a-batch.md)). A pull request that changes the format moves this store across: the installed `tm` runs `tm export`; with `.config/tm.toml` moved aside, since `tm init` otherwise reuses the Workspace it names, the new build runs `tm init --key TM` and `tm import --records`; the pull request commits the new `.config/tm.toml`; and only then is the installed `tm` updated.
 
-## Beads, frozen
+## Beads
 
-Beads' data stays in `.beads/` and its Dolt remote; don't write to it here. The final `bd export`, `bd list --json --all --limit 0` and a table of each bead's id and its Key in tm are under `beads-backup/` in tm's home; commits and docs from before the switch name beads ids such as `tm-u8g.11`.
-
-If `tm` loses or corrupts data, go back to beads, fix the cause, and import again. Beads' own quirks, for then:
-
-- **It commits on its own.** `bd init` and `bd dolt remote add` each make a commit. Undo it with `git reset HEAD~1`, then review and commit the result yourself.
-- **It writes the private host into `config.yaml`.** `bd dolt remote add` adds a `sync:` block with the remote URL. Delete it before committing; the URL belongs only in `.beads/.env`.
-- **`git push` does not sync tasks.** Run `bd dolt push`, and check `bd dolt remote list`, since a push with no remote exits 0.
-- **Don't run `bd setup codex` or `bd init` without `--skip-agents --skip-hooks`.** They edit AGENTS.md and set `core.hooksPath`, which silently disables lefthook.
+Beads' data is in its Dolt remote, and the final `bd export`, `bd list --json --all --limit 0` and a table of each bead's id and its Key in tm are under `beads-backup/` in tm's home. Commits and docs from before the switch name beads ids such as `tm-u8g.11`.
