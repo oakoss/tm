@@ -181,6 +181,7 @@ pub(crate) fn beat(reference: Option<&str>) -> Result<Beat, CliError> {
         // After every tool use: a session holding no Claim skips git's email.
         // A check that fails goes the whole way, which reports why.
         if issue.is_none()
+            && identity::agent_detected(here.env())
             && let Ok(reader) = here.reader()
             && reader.actor.is_agent()
             && here
