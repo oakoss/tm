@@ -42,9 +42,13 @@ description = "Bootstrap a fresh clone"
 # Work is tracked in tm, installed apart from the build being developed
 # (docs/contributing/task-tracking.md).
 run = [
-  "command -v tm >/dev/null || echo 'setup: tm is not installed; brew install oakoss/tap/tm, or cargo install --locked --path crates/tm-cli'",
+  "command -v tm >/dev/null || echo 'setup: tm is not installed; brew install oakoss/tap/tm, or mise run install on main'",
   "lefthook install",
 ]
+
+[tasks.install]
+description = "Install main's tm as the tm work is tracked with"
+run = "scripts/install-tm.sh"
 
 [tasks.fmt]
 description = "Format everything"
