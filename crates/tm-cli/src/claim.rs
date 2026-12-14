@@ -131,6 +131,7 @@ fn covered(path: &str) -> Result<String, String> {
 }
 
 /// What a heartbeat did.
+#[derive(Default)]
 pub(crate) struct Beat {
     /// Each Issue whose Claim it renewed, with its Key.
     pub(crate) renewed: Vec<(Uuid, Option<String>)>,
@@ -177,6 +178,18 @@ pub(crate) fn beat(reference: Option<&str>) -> Result<Beat, CliError> {
         let issue = reference
             .map(|reference| here.issue(reference))
             .transpose()?;
+        // After every tool use: a session holding no Claim skips git's email.
+        // A check that fails goes the whole way, which reports why.
+        if issue.is_none()
+            && let Ok(reader) = here.reader()
+            && reader.actor.is_agent()
+            && here
+                .store
+                .may_concern(reader.actor.name(), reader.actor.session())
+                .is_ok_and(|concerned| !concerned)
+        {
+            return Ok((Beat::default(), reader.warnings));
+        }
         let identity = here.writer()?;
         if !identity.actor.is_agent() {
             return Err(CliError::new(

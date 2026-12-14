@@ -60,8 +60,8 @@ pub(crate) const TITLE_BYTES: usize = 64;
 /// A read: prime prints what it can, so a hook never fails a session start
 /// over a missing identity or Project.
 pub(crate) fn run(json: bool) -> Result<Output, CliError> {
-    let here = here::read()?;
-    let (actor, mapped, mut warnings) = context(&here);
+    let (here, identity) = opened()?;
+    let (actor, mapped, mut warnings) = context(&here, identity);
     let lists = lists(&here, actor.as_ref(), mapped.as_ref(), &mut warnings);
     let memories = match &mapped {
         Some((project, _)) => here.store.memories(*project).unwrap_or_else(|err| {
@@ -412,11 +412,30 @@ fn ready_queue(
     Ok((open.into_iter().take(shown).collect(), total, passed))
 }
 
+/// The store, read, and who writes from here. git's email is a process of
+/// its own, so it runs while the store opens.
+fn opened() -> Result<(here::Here, Result<identity::Identity, String>), CliError> {
+    let place = here::Place::process()?;
+    let dir = place.found()?.dir;
+    let (here, identity) = std::thread::scope(|scope| {
+        let identity = scope.spawn(|| identity::writer_in(place.env, &dir));
+        let here = here::read_at(&place);
+        let identity = identity
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (here, identity)
+    });
+    Ok((here?, identity))
+}
+
 /// Who the session writes as and its Project, each `None` with a warning
 /// rather than an error.
-fn context(here: &here::Here) -> (Option<Actor>, Option<(ProjectId, String)>, Vec<String>) {
+fn context(
+    here: &here::Here,
+    identity: Result<identity::Identity, String>,
+) -> (Option<Actor>, Option<(ProjectId, String)>, Vec<String>) {
     let mut warnings = here.warnings.clone();
-    let actor = match identity::writer_in(here.env(), &here.found.dir) {
+    let actor = match identity {
         Ok(identity) => {
             warnings.extend(identity.warnings);
             Some(identity.actor)
