@@ -1006,3 +1006,30 @@ fn take_as_child(db: &Path, issue: Uuid, agent: &str, report: &Path) {
     };
     std::fs::write(report, outcome).unwrap();
 }
+
+#[test]
+fn a_claim_concerns_its_agent_and_session_and_the_one_it_was_taken_from() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let (taken, unsessioned) = (new_issue(&mut store), new_issue(&mut store));
+    let s1 = claude().in_session(session("s1"));
+    store.take(&s1, taken, Some(HOUR_MS)).unwrap();
+    store
+        .take(&Actor::agent("bot", "jace"), unsessioned, None)
+        .unwrap();
+    let concerns = |agent, session| store.may_concern(agent, session).unwrap();
+    assert!(concerns("claude", Some("s1")));
+    assert!(!concerns("claude", Some("s2")), "another session");
+    assert!(!concerns("codex", Some("s1")), "another Agent");
+    assert!(concerns("bot", None));
+    assert!(!concerns("bot", Some("s1")));
+
+    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    let codex = Actor::agent("codex", "jace").in_session(session("s9"));
+    store.take(&codex, taken, None).unwrap();
+    let concerns = |agent, session| store.may_concern(agent, session).unwrap();
+    assert!(concerns("claude", Some("s1")), "taken over from it");
+    assert!(!concerns("claude", Some("s2")));
+    assert!(concerns("codex", Some("s9")));
+}

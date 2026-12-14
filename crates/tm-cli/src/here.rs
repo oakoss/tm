@@ -43,7 +43,7 @@ impl Place {
         })
     }
 
-    fn found(&self) -> Result<Found, CliError> {
+    pub(crate) fn found(&self) -> Result<Found, CliError> {
         workspace::discover(&self.cwd)?.ok_or_else(|| {
             CliError::new(
                 "no_workspace",

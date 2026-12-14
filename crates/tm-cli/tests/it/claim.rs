@@ -928,13 +928,57 @@ fn a_session_releases_all_it_holds_and_nothing_else() {
     }
 }
 
+/// The heartbeat runs after every tool use; a session holding no Claim asks
+/// git nothing, and one holding a Claim asks it whom it acts for.
 #[test]
-fn the_hook_heartbeat_tells_the_agent_each_warning_once() {
+fn a_heartbeat_asks_git_only_for_a_session_holding_a_claim() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);
     store
         .create_issue(&Actor::human("jace"), project, "task", "t")
         .unwrap();
+    drop(store);
+    let (bin, log) = scratch.logged_git();
+    let beat = || {
+        let out = tm_command()
+            .args(["hook", "heartbeat", "claude"])
+            .current_dir(&repo)
+            .env("TM_HOME", scratch.home())
+            .env("TM_AGENT", "claude")
+            .env("TM_SESSION", "s1")
+            .env_remove("TM_ACTOR")
+            .env("GIT_CONFIG_GLOBAL", scratch.git_config())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read_to_string(&log).unwrap_or_default()
+    };
+    assert_eq!(beat(), "", "no Claim, no git");
+
+    let took = tm_command()
+        .args(["claim", "TM-1"])
+        .current_dir(&repo)
+        .env("TM_HOME", scratch.home())
+        .env("TM_AGENT", "claude")
+        .env("TM_SESSION", "s1")
+        .env("TM_ACTOR", "jace")
+        .output()
+        .unwrap();
+    assert!(took.status.success(), "{took:?}");
+    assert!(beat().contains("user.email"), "a Claim to renew asks git");
+}
+
+#[test]
+fn the_hook_heartbeat_tells_the_agent_each_warning_once() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    for title in ["t", "u"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
     drop(store);
     let run = |dir: &Path, args: &[&str], env: &[(&str, &str)]| {
         let mut command = tm_command();
@@ -1003,6 +1047,17 @@ fn the_hook_heartbeat_tells_the_agent_each_warning_once() {
     assert_eq!(hook(&repo, &broken), told(cannot), "again after it worked");
 
     let harness = [("CLAUDE_CODE_SESSION_ID", "s3")];
+    assert_eq!(
+        hook(&repo, &harness),
+        "",
+        "a session holding no Claim skips git"
+    );
+    let took = run(
+        &repo,
+        &["claim", "TM-2"],
+        &[("TM_ACTOR", "jace"), ("CLAUDE_CODE_SESSION_ID", "s3")],
+    );
+    assert!(took.status.success(), "{took:?}");
     assert_eq!(hook(&repo, &harness), told(cannot));
     assert_eq!(hook(&repo, &harness), "", "the harness's session keys it");
     assert!(scratch.home().join("hooks/s3.reported").is_file());

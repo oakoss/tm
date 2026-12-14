@@ -289,8 +289,21 @@ fn a_codex_heartbeat_tells_a_takeover_in_codexs_hook_json() {
 #[test]
 fn a_codex_hooks_notes_are_kept_under_the_session_it_writes_in() {
     let scratch = Scratch::new();
-    let (repo, _, _) = initialized(&scratch);
-    // No TM_ACTOR, so the heartbeat has an error to note.
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "t")
+        .unwrap();
+    drop(store);
+    // The session holds a Claim, then no TM_ACTOR leaves it none to renew it with.
+    let mut take = tm_command();
+    take.args(["claim", "TM-1"])
+        .current_dir(&repo)
+        .env("TM_HOME", scratch.home())
+        .env("TM_ACTOR", "jace")
+        .env("TM_AGENT", "rev")
+        .env("TM_SESSION", "outer");
+    let took = take.output().unwrap();
+    assert!(took.status.success(), "{took:?}");
     let mut beat = tm_command();
     beat.args(["hook", "heartbeat", "codex"])
         .current_dir(&repo)

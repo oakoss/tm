@@ -774,6 +774,39 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Whether any Claim row, lapsed and handed ones included, could be
+    /// `agent`'s in `session`, to renew or as taken over from it, judged
+    /// without whom the Agent acts for; rows are read as a heartbeat reads
+    /// them, so a corrupt one fails here too.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row or
+    /// payload.
+    pub fn may_concern(&self, agent: &str, session: Option<&str>) -> Result<bool, StoreError> {
+        let mine = |take: &Take| take.agent == agent && take.session.as_deref() == session;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT issue_id, op_id, agent, on_behalf_of, expires_ms, ttl_ms, session, handed,
+                    branch, paths
+             FROM claims",
+        )?;
+        let rows = stmt.query_map([], ClaimRow::read)?;
+        for row in rows {
+            let claim = row?.claim()?;
+            if claim.agent == agent && claim.session.as_deref() == session {
+                return Ok(true);
+            }
+            if let Some(prev) = take_of(&self.conn, claim.id)?.and_then(|take| take.prev)
+                && take_of(&self.conn, prev)?.is_some_and(|take| mine(&take))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// A take as the log records it.
 struct Take {
     agent: String,
