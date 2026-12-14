@@ -4,7 +4,7 @@ Work is tracked in `tm` itself, in Project `TM`, which `.config/tm.toml` maps th
 
 ## Setup
 
-Install the `tm` you track work with apart from the build you develop: a release (`brew install oakoss/tap/tm`; if Homebrew reports that tm is not trusted, `brew trust --formula oakoss/tap/tm`), or `main` with `cargo install --locked --path crates/tm-cli`. A Workspace lives in tm's home on one machine; there is no sync yet, so this repo's Workspace is on the machine that created it.
+Install the `tm` you track work with apart from the build you develop: a release (`brew install oakoss/tap/tm`; if Homebrew reports that tm is not trusted, `brew trust --formula oakoss/tap/tm`), or `main` with `mise run install`, again after each merge. It refuses any checkout but a clean `main` level with `origin/main`, and installs into `~/.local/bin`, since mise shims everything in `~/.cargo/bin` and a shim adds tens of milliseconds to every hook. A `tm` installed before with plain `cargo install` comes first on PATH; remove it with `cargo uninstall tm-cli`. A Workspace lives in tm's home on one machine; there is no sync yet, so this repo's Workspace is on the machine that created it.
 
 Agents start from `tm prime`, which a `SessionStart` hook runs. The repo commits no tm hooks: each contributor with tm runs `tm setup claude`, which adds that hook to their own `.claude/settings.local.json` with the hooks that renew the session's Claims after each tool use and release them when the session ends; `tm setup codex` writes the same three into `.codex/hooks.json`.
 
