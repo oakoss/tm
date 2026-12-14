@@ -28,7 +28,7 @@ Done when:
 
 ### Switch milestone: move this project from beads to tm
 
-Done on 2026-10-20: beads' Issues were imported with `tm import --from beads`, checked against `bd list --json --all --limit 0`, and frozen as a backup. Work has been tracked in `tm` since, and the first write of each day backs the Workspace up ([ADR 0015](../decisions/0015-the-first-write-of-each-day-backs-up-its-workspace.md)). Until the store has gone a month without data problems, around 2026-11-20, beads stays the fallback: if `tm` loses or corrupts data, go back to beads, fix the cause, and import again ([task-tracking.md](task-tracking.md)). After that the backup leaves the repo (`TM-74`).
+Done on 2026-10-20: beads' Issues were imported with `tm import --from beads`, checked against `bd list --json --all --limit 0`, and frozen as a backup. Work has been tracked in `tm` since, and the first write of each day backs the Workspace up ([ADR 0015](../decisions/0015-the-first-write-of-each-day-backs-up-its-workspace.md)). Beads stayed the fallback until the store had gone a month without data problems; its files then left the repo (`TM-74`), and its data stays where [task-tracking.md](task-tracking.md) says.
 
 ## Phase 2: agent workflow
 

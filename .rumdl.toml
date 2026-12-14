@@ -19,9 +19,6 @@ disable = [
   "MD060", # table column alignment
 ]
 
-# Tool-owned paths that are tracked; `respect-gitignore` covers the rest.
-exclude = [".beads"]
-
 [MD007]
 indent = 2
 

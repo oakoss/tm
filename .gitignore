@@ -2,9 +2,6 @@
 /target/
 .claude/settings.local.json
 
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
-*.gate.lock*
+# Beads' local data from before this project moved to tm.
+/.beads/
+/.beads.gate.lock
