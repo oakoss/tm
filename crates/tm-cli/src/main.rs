@@ -38,6 +38,7 @@ mod prompt;
 mod ready;
 mod recover;
 mod scan;
+mod scheme_check;
 mod session;
 mod setup;
 mod shortlist;
@@ -621,6 +622,15 @@ enum SchemeAction {
         #[arg(value_name = "TYPE")]
         issue_type: Option<String>,
     },
+    /// Show what a Scheme change would break or mend; writes nothing.
+    Check {
+        /// A Scheme file in place of the Workspace's, or the repo's when it has a projects table.
+        #[arg(value_name = "FILE", required_unless_present = "against")]
+        file: Option<std::path::PathBuf>,
+        /// The repo's Scheme file at this commit, compared with the working tree's.
+        #[arg(long, value_name = "REF", conflicts_with = "file", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        against: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -874,8 +884,16 @@ fn usage_message(rendered: &str) -> (String, Option<String>) {
     (message, (!tips.is_empty()).then(|| tips.join("; ")))
 }
 
-/// `tm scheme` and `tm scheme show [TYPE]`.
+/// `tm scheme`, `tm scheme show [TYPE]` and `tm scheme check`.
 fn scheme_show(action: Option<SchemeAction>) -> Result<Output, CliError> {
+    if let Some(SchemeAction::Check { file, against }) = action {
+        let candidate = match (file, against) {
+            (_, Some(rev)) => scheme_check::Candidate::Against(rev),
+            (Some(file), None) => scheme_check::Candidate::File(file),
+            (None, None) => unreachable!("clap requires FILE or --against"),
+        };
+        return scheme_check::run(&candidate);
+    }
     let (layered, warnings) = loaded_scheme()?;
     let mut output = match action {
         None | Some(SchemeAction::Show { issue_type: None }) => {
@@ -884,6 +902,7 @@ fn scheme_show(action: Option<SchemeAction>) -> Result<Output, CliError> {
         Some(SchemeAction::Show {
             issue_type: Some(issue_type),
         }) => scheme_type(&layered, &issue_type)?,
+        Some(SchemeAction::Check { .. }) => unreachable!("handled above"),
     };
     output.warnings = warnings;
     Ok(output)

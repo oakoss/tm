@@ -47,7 +47,8 @@ impl IssueView {
 
     /// Whether it holds a value for the field `name`: blank text and priority
     /// `none` hold none.
-    fn holds(&self, name: &str) -> bool {
+    #[must_use]
+    pub fn holds(&self, name: &str) -> bool {
         self.sets.get(name).is_some_and(|set| !set.is_empty())
             || match self.fields.get(name) {
                 None | Some(Value::Null) => false,
@@ -70,7 +71,8 @@ impl IssueView {
     }
 
     /// How it breaks `scheme`, reading `cleared` as holding nothing.
-    pub(crate) fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
+    #[must_use]
+    pub fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
         let status = self.fields.get("status").and_then(Value::as_str);
         violation::violations(scheme, (self.issue_type(), status), |field| {
             cleared != Some(field.name.as_str()) && self.holds(&field.name)

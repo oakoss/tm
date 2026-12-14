@@ -355,24 +355,62 @@ pub fn read_all(
     repo_dir: Option<&Path>,
     mapped: &[&str],
 ) -> Result<AllSchemes, SchemeFileError> {
+    read_texts(workspace_dir, repo_dir)?.resolve_all(mapped)
+}
+
+/// Both layers' files, each with its text when it exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Texts {
+    pub workspace: (PathBuf, Option<String>),
+    /// `None` with no repo directory.
+    pub repo: Option<(PathBuf, Option<String>)>,
+}
+
+impl Texts {
+    /// [`resolve_all`] over these texts.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`].
+    pub fn resolve_all(&self, mapped: &[&str]) -> Result<AllSchemes, SchemeFileError> {
+        fn source((path, text): &(PathBuf, Option<String>)) -> Option<Source<'_>> {
+            text.as_deref().map(|text| Source { path, text })
+        }
+        resolve_all(
+            source(&self.workspace),
+            self.repo.as_ref().and_then(source),
+            mapped,
+        )
+    }
+}
+
+/// The texts [`read_all`] resolves.
+///
+/// # Errors
+///
+/// A file that exists but cannot be read.
+pub fn read_texts(workspace_dir: &Path, repo_dir: Option<&Path>) -> Result<Texts, SchemeFileError> {
     let workspace_path = workspace_dir.join(WORKSPACE_FILE);
-    let repo_path = repo_dir.map(|dir| dir.join(REPO_FILE));
     let workspace_text = text(workspace_dir, &workspace_path)?;
-    let repo_text = match (repo_dir, &repo_path) {
-        (Some(dir), Some(path)) => text(dir, path)?,
-        _ => None,
+    let repo = match repo_dir {
+        Some(dir) => {
+            let path = dir.join(REPO_FILE);
+            let text = text(dir, &path)?;
+            Some((path, text))
+        }
+        None => None,
     };
-    resolve_all(
-        workspace_text.as_deref().map(|text| Source {
-            path: &workspace_path,
-            text,
-        }),
-        repo_text
-            .as_deref()
-            .zip(repo_path.as_deref())
-            .map(|(text, path)| Source { path, text }),
-        mapped,
-    )
+    Ok(Texts {
+        workspace: (workspace_path, workspace_text),
+        repo,
+    })
+}
+
+/// Whether `text` has the repo file's shape, its tables under `projects`,
+/// rather than the Workspace file's.
+#[must_use]
+pub fn is_repo_layer(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("projects"))
 }
 
 /// The text of the Scheme file at `path` under `base`. It is absent when a

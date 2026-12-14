@@ -1,0 +1,369 @@
+//! `tm scheme check`: what a Scheme change would do to the Issues of the
+//! Projects this repo maps, before it takes effect (design.md, Health).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use tm_core::Scheme;
+use tm_core::violation::Violation;
+use tm_store::IssueView;
+use tm_store::scheme_file::{self, Texts};
+
+use crate::doctor::{self, RepoIssues};
+use crate::error::CliError;
+use crate::here::{self, Here};
+use crate::list;
+use crate::output::{Output, printable};
+
+/// The Scheme to compare with the one in effect.
+pub(crate) enum Candidate {
+    /// A file taking the place of the layer whose shape it has.
+    File(PathBuf),
+    /// The repo file as `REF` holds it, as the Scheme before the working tree's.
+    Against(String),
+}
+
+/// The Issues of each rule, by Key.
+type ByRule = BTreeMap<Violation, Vec<String>>;
+
+/// What changing one Project's Scheme from `before` to `after` does.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Change {
+    pub(crate) adds: ByRule,
+    pub(crate) mends: ByRule,
+    /// Fields `after` no longer defines, with the Issues holding a value.
+    pub(crate) dropped: Vec<(String, Vec<String>)>,
+    /// Types `after` no longer defines, with the Issues of each.
+    pub(crate) types: BTreeMap<String, Vec<String>>,
+    /// Statuses `after` takes out of an Issue's Workflow, with the Issues in each.
+    pub(crate) statuses: BTreeMap<String, Vec<String>>,
+    /// The Issues that fit `before` and break `after`.
+    pub(crate) broken: Vec<String>,
+}
+
+impl Change {
+    fn is_empty(&self) -> bool {
+        self.adds.is_empty()
+            && self.mends.is_empty()
+            && self.dropped.is_empty()
+            && self.types.is_empty()
+            && self.statuses.is_empty()
+    }
+}
+
+/// Each Issue of `issues` judged under `before` and `after`.
+pub(crate) fn compare(before: &Scheme, after: &Scheme, issues: &[&IssueView]) -> Change {
+    let mut change = Change::default();
+    for issue in issues {
+        let (was, will) = (issue.judged(before, None), issue.judged(after, None));
+        if was.is_empty() && !will.is_empty() {
+            change.broken.push(issue.shown_key());
+        }
+        let status = issue.fields.get("status").and_then(Value::as_str);
+        if let Some(issue_type) = issue.issue_type() {
+            if before.issue_type(issue_type).is_some() && after.issue_type(issue_type).is_none() {
+                (change.types.entry(issue_type.to_owned()).or_default()).push(issue.shown_key());
+            } else if let Some(status) = status
+                && before.category(issue_type, status).is_some()
+                && after.category(issue_type, status).is_none()
+            {
+                (change.statuses.entry(status.to_owned()).or_default()).push(issue.shown_key());
+            }
+        }
+        for (from, to, into) in [
+            (&was, &will, &mut change.adds),
+            (&will, &was, &mut change.mends),
+        ] {
+            for violation in to.iter().filter(|violation| !from.contains(violation)) {
+                into.entry(violation.clone())
+                    .or_default()
+                    .push(issue.shown_key());
+            }
+        }
+    }
+    for field in &before.fields {
+        if after.fields.iter().any(|kept| kept.name == field.name) {
+            continue;
+        }
+        let holding: Vec<String> = issues
+            .iter()
+            .filter(|issue| issue.holds(&field.name))
+            .map(|issue| issue.shown_key())
+            .collect();
+        if !holding.is_empty() {
+            change.dropped.push((field.name.clone(), holding));
+        }
+    }
+    change
+}
+
+pub(crate) fn run(candidate: &Candidate) -> Result<Output, CliError> {
+    let here = here::read()?;
+    match checked(&here, candidate) {
+        Ok(mut output) => {
+            output.warnings = here.warnings;
+            Ok(output)
+        }
+        Err(err) => Err(err.warned(here.warnings)),
+    }
+}
+
+fn checked(here: &Here, candidate: &Candidate) -> Result<Output, CliError> {
+    let read = doctor::scoped(here).map_err(|why| {
+        CliError::new(
+            "not_checked",
+            format!("the Scheme change is not checked {}", why.reason()),
+        )
+    })?;
+    let texts = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir))?;
+    let (before, after, change) = match candidate {
+        Candidate::File(path) => {
+            let (after, layer) = replaced(texts.clone(), path)?;
+            let shown = path.display().to_string();
+            let line = format!("{} in place of the {layer} Scheme file:", printable(&shown));
+            (
+                texts,
+                after,
+                (json!({ "file": shown, "layer": layer }), line),
+            )
+        }
+        Candidate::Against(rev) => {
+            let line = format!(
+                "the repo's Scheme file at {}, then as the working tree holds it:",
+                printable(rev)
+            );
+            let before = at_rev(here, texts.clone(), rev)?;
+            (before, texts, (json!({ "against": rev }), line))
+        }
+    };
+    let changes = changes(here, &read, &before, &after)?;
+    let mut data = json(&read, &changes);
+    data["change"] = change.0;
+    Ok(Output::new(
+        format!("{}\n{}", change.1, text(&read, &changes)),
+        data,
+    ))
+}
+
+/// `texts` with the file at `path` in place of the layer whose shape it has,
+/// and which layer that is.
+fn replaced(mut texts: Texts, path: &PathBuf) -> Result<(Texts, &'static str), CliError> {
+    let text = fs::read_to_string(path).map_err(|err| {
+        CliError::new("io", format!("{}: cannot be read: {err}", path.display()))
+            .with("path", path.display().to_string())
+    })?;
+    if scheme_file::is_repo_layer(&text) {
+        texts.repo = Some((path.clone(), Some(text)));
+        Ok((texts, "repo's"))
+    } else {
+        texts.workspace = (path.clone(), Some(text));
+        Ok((texts, "Workspace's"))
+    }
+}
+
+/// `texts` with the repo file as `rev` holds it, read as the working tree's
+/// is: a regular file of UTF-8, else no layer when a part of its path is
+/// absent or a file, else refused.
+fn at_rev(here: &Here, mut texts: Texts, rev: &str) -> Result<Texts, CliError> {
+    let dir = &here.found.dir;
+    let commit = commit_of(dir, rev)?;
+    // Each part of the path, relative to the repo file's directory, where git
+    // runs: a link or submodule on the way would list nothing below it.
+    let parts: Vec<&str> = (scheme_file::REPO_FILE.match_indices('/'))
+        .map(|(at, _)| &scheme_file::REPO_FILE[..at])
+        .chain([scheme_file::REPO_FILE])
+        .collect();
+    let refused = |part: &str, what: &str| {
+        let spec = format!("{rev}:./{part}");
+        CliError::new(
+            "invalid_scheme",
+            format!("{spec} is {what} at that commit, not a Scheme file"),
+        )
+        .with("path", spec)
+    };
+    let mut text = None;
+    for part in &parts {
+        let last = *part == scheme_file::REPO_FILE;
+        // A directory named to ls-tree lists its children, so a part's own
+        // entry is read from its parent's listing.
+        let parent = (part.rsplit_once('/')).map_or("./".to_owned(), |(up, _)| format!("{up}/"));
+        let listing = crate::scan::git(dir, &["ls-tree", commit.as_str(), "--", &parent])?;
+        let (mut entry, mut cased) = (None, None);
+        for line in listing.lines() {
+            // "<mode> <type> <object>\t<path>"
+            let (head, path) = line.split_once('\t').ok_or_else(|| {
+                CliError::new("git_failed", format!("git ls-tree printed {line:?}"))
+            })?;
+            if path == *part {
+                entry = Some(head.split(' ').collect::<Vec<_>>());
+            } else if path.eq_ignore_ascii_case(part) {
+                cased = Some(path);
+            }
+        }
+        // A filesystem that ignores case reads it as the working tree's file.
+        if let (None, Some(other)) = (&entry, cased) {
+            return Err(refused(other, &format!("another case of {part}")));
+        }
+        match (entry.as_deref(), last) {
+            // Absent, or a file where a directory would be: no Scheme file.
+            (None, _) | (Some(["100644" | "100755", "blob", _]), false) => break,
+            (Some(["040000", "tree", _]), false) => {}
+            (Some(["040000", ..]), _) => return Err(refused(part, "a directory")),
+            (Some(["120000", ..]), _) => return Err(refused(part, "a symbolic link")),
+            (Some(["160000", ..]), _) => return Err(refused(part, "a submodule")),
+            (Some(["100644" | "100755", "blob", object]), true) => {
+                let args = ["cat-file", "blob", object];
+                let output = crate::scan::git_output(dir, &args)?;
+                if !output.status.success() {
+                    return Err(crate::scan::git_failed(&args, &output));
+                }
+                let read = String::from_utf8(output.stdout);
+                text = Some(read.map_err(|_| refused(part, "not UTF-8 text"))?);
+            }
+            (Some(other), _) => {
+                let other = other.join(" ");
+                return Err(CliError::new(
+                    "git_failed",
+                    format!("git ls-tree printed {other:?} for {part}"),
+                ));
+            }
+        }
+    }
+    let spec = format!("{rev}:./{}", scheme_file::REPO_FILE);
+    texts.repo = Some((PathBuf::from(spec), text));
+    Ok(texts)
+}
+
+/// The commit `rev` names. One `git rev-parse` cannot resolve to a commit is
+/// `not_found` only when `rev` names nothing at all.
+fn commit_of(dir: &std::path::Path, rev: &str) -> Result<String, CliError> {
+    let peeled = format!("{rev}^{{commit}}");
+    let args = ["rev-parse", "--verify", "--quiet", peeled.as_str()];
+    let output = crate::scan::git_output(dir, &args)?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    if output.status.code() != Some(1) {
+        return Err(crate::scan::git_failed(&args, &output));
+    }
+    let args = ["rev-parse", "--verify", "--quiet", rev];
+    let named = crate::scan::git_output(dir, &args)?;
+    if named.status.success() {
+        let object = String::from_utf8_lossy(&named.stdout).trim().to_owned();
+        return Err(CliError::new(
+            "git_failed",
+            format!("{rev} names {object}, which is not a commit git can read"),
+        )
+        .with("rev", rev));
+    }
+    Err(CliError::new("not_found", format!("git knows no commit {rev}")).with("rev", rev))
+}
+
+/// Each Project of `read`, by key, with what changing its Scheme does.
+fn changes(
+    here: &Here,
+    read: &RepoIssues,
+    before: &Texts,
+    after: &Texts,
+) -> Result<Vec<(String, Change)>, CliError> {
+    let (mapped, key) = here::mapping(&here.found, &here.cwd);
+    let before = here::by_project(&here.store, (before.resolve_all(&mapped)?, key.clone()))?;
+    let after = here::by_project(&here.store, (after.resolve_all(&mapped)?, key))?;
+    Ok(read
+        .projects
+        .iter()
+        .map(|(project, key)| {
+            let issues: Vec<&IssueView> = (read.issues.iter())
+                .filter(|issue| issue.project == *project)
+                .collect();
+            let change = compare(before.of(*project), after.of(*project), &issues);
+            (key.clone(), change)
+        })
+        .collect())
+}
+
+fn text(read: &RepoIssues, changes: &[(String, Change)]) -> String {
+    let mut text = String::new();
+    for (project, change) in changes {
+        if change.is_empty() {
+            let _ = writeln!(text, "{project}: no Issue changes");
+            continue;
+        }
+        let _ = match change.broken.len() {
+            0 => writeln!(text, "{project}: makes no Issue non-conforming"),
+            1 => writeln!(text, "{project}: makes 1 Issue non-conforming"),
+            n => writeln!(text, "{project}: makes {n} Issues non-conforming"),
+        };
+        for (word, by_rule) in [("adds", &change.adds), ("mends", &change.mends)] {
+            for (violation, issues) in by_rule {
+                let rule = list::broken(violation);
+                let _ = writeln!(text, "  {word}  {rule}: {}", issues.join(", "));
+            }
+        }
+        let one = |issues: &[String], single: &str, plural: &str| {
+            let verb = if issues.len() == 1 { single } else { plural };
+            format!("{} {verb}", issues.join(", "))
+        };
+        for (field, issues) in &change.dropped {
+            let held = one(issues, "holds", "hold");
+            let _ = writeln!(text, "  drops field {}, which {held}", printable(field));
+        }
+        for (issue_type, issues) in &change.types {
+            let are = one(issues, "is", "are");
+            let _ = writeln!(
+                text,
+                "  removes type {}, which {are}",
+                printable(issue_type)
+            );
+        }
+        for (status, issues) in &change.statuses {
+            let are = one(issues, "is in", "are in");
+            let _ = writeln!(
+                text,
+                "  takes status {} out of its Workflow, which {are}",
+                printable(status)
+            );
+        }
+    }
+    if let Some(line) = doctor::unchecked_line(read) {
+        let _ = writeln!(text, "{line}");
+    }
+    text
+}
+
+fn json(read: &RepoIssues, changes: &[(String, Change)]) -> Value {
+    let rules = |by_rule: &ByRule| -> Vec<Value> {
+        by_rule
+            .iter()
+            .map(|(violation, issues)| {
+                let mut rule = json!(violation);
+                rule["issues"] = json!(issues);
+                rule
+            })
+            .collect()
+    };
+    let projects: Vec<Value> = changes
+        .iter()
+        .map(|(project, change)| {
+            json!({
+                "project": project,
+                "adds": rules(&change.adds),
+                "mends": rules(&change.mends),
+                "dropped_fields": change.dropped.iter()
+                    .map(|(field, issues)| json!({ "field": field, "issues": issues }))
+                    .collect::<Vec<_>>(),
+                "removed_types": change.types.iter()
+                    .map(|(id, issues)| json!({ "type": id, "issues": issues }))
+                    .collect::<Vec<_>>(),
+                "removed_statuses": change.statuses.iter()
+                    .map(|(id, issues)| json!({ "status": id, "issues": issues }))
+                    .collect::<Vec<_>>(),
+                "made_non_conforming": change.broken,
+            })
+        })
+        .collect();
+    json!({ "projects": projects, "unchecked": read.unchecked })
+}

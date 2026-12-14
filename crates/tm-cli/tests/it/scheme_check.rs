@@ -1,0 +1,306 @@
+//! `tm scheme check`: what a Scheme change would do, before it takes effect.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use tm_core::Actor;
+use tm_store::workspace::{PathProject, RepoFile};
+
+use crate::support::{Scratch, data, git, initialized, text, tm};
+
+const AREA: &str = "[projects.TM.fields.area]\ntype = \"number\"\n";
+
+/// `project`'s default Workflow with every built-in Status but `without`,
+/// todo requiring `todo_requires`.
+fn workflow(project: &str, todo_requires: &str, without: &str) -> String {
+    let mut text =
+        format!("[projects.{project}.workflows.default]\nstart = \"todo\"\nstatuses = [\n");
+    for (id, category) in [
+        ("triage", "triage"),
+        ("todo", "todo"),
+        ("in_progress", "active"),
+        ("in_review", "active"),
+        ("done", "done"),
+        ("cancelled", "cancelled"),
+    ] {
+        if id == without {
+            continue;
+        }
+        let requires = if id == "todo" { todo_requires } else { "" };
+        let _ = writeln!(
+            text,
+            "  {{ id = \"{id}\", category = \"{category}\", requires = [{requires}] }},"
+        );
+    }
+    text + "]\n"
+}
+
+/// The repo Scheme with `area`, todo requiring it.
+fn todo_requires_area() -> String {
+    format!("{AREA}{}", workflow("TM", "\"area\"", ""))
+}
+
+fn repo_scheme(repo: &Path, text: &str) {
+    fs::create_dir_all(repo.join(".config/tm")).unwrap();
+    fs::write(repo.join(".config/tm/scheme.toml"), text).unwrap();
+}
+
+fn new_task(scratch: &Scratch, dir: &Path, args: &[&str]) {
+    let new = [&["create", "--type", "task", "--title", "t"][..], args].concat();
+    let out = tm(scratch, dir, &new);
+    assert!(out.status.success(), "{out:?}");
+}
+
+/// A repo whose Scheme has `area`, with TM-1 holding one and TM-2 not.
+fn two_tasks(scratch: &Scratch) -> PathBuf {
+    let (repo, store, _) = initialized(scratch);
+    drop(store);
+    repo_scheme(&repo, AREA);
+    new_task(scratch, &repo, &["--set", "area=3"]);
+    new_task(scratch, &repo, &[]);
+    repo
+}
+
+fn candidate(scratch: &Scratch, text: &str) -> String {
+    let path = scratch.0.join("candidate.toml");
+    fs::write(&path, text).unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn a_candidate_file_lists_the_violations_it_adds_and_writes_nothing() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let file = candidate(&scratch, &todo_requires_area());
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the repo's Scheme file:\nTM: makes 1 Issue non-conforming\n  adds  todo requires area: TM-2\n"
+        )
+    );
+    let shown = tm(&scratch, &repo, &["--json", "show", "TM-2"]);
+    assert_eq!(data(&shown)["violations"], json!([]));
+
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out),
+        json!({
+            "change": { "file": file, "layer": "repo's" },
+            "projects": [{
+                "project": "TM",
+                "adds": [{ "field": "area", "rule": "missing_for_status", "status": "todo", "issues": ["TM-2"] }],
+                "mends": [],
+                "dropped_fields": [],
+                "removed_types": [],
+                "removed_statuses": [],
+                "made_non_conforming": ["TM-2"],
+            }],
+            "unchecked": 0,
+        })
+    );
+}
+
+#[test]
+fn a_candidate_that_drops_a_field_names_the_issues_holding_it() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let file = candidate(&scratch, "[projects.TM]\n");
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the repo's Scheme file:\nTM: makes no Issue non-conforming\n  drops field area, which TM-1 holds\n"
+        )
+    );
+}
+
+#[test]
+fn a_removed_type_is_named_even_for_an_issue_already_outside_its_workflow() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let file = candidate(&scratch, "[remove]\ntypes = [\"task\"]\n");
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the Workspace's Scheme file:\nTM: makes 2 Issues non-conforming\n  adds  its Status is not in its type's Workflow: TM-1, TM-2\n  removes type task, which TM-1, TM-2 are\n"
+        )
+    );
+
+    let moved = tm(&scratch, &repo, &["move", "TM-2", "in_progress"]);
+    assert!(moved.status.success(), "{moved:?}");
+    repo_scheme(
+        &repo,
+        &format!("{AREA}{}", workflow("TM", "", "in_progress")),
+    );
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the Workspace's Scheme file:\nTM: makes 1 Issue non-conforming\n  adds  its Status is not in its type's Workflow: TM-1\n  removes type task, which TM-1, TM-2 are\n"
+        )
+    );
+}
+
+#[test]
+fn a_status_taken_out_of_a_workflow_names_the_issues_in_it() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let moved = tm(&scratch, &repo, &["move", "TM-2", "in_progress"]);
+    assert!(moved.status.success(), "{moved:?}");
+    let file = candidate(
+        &scratch,
+        &format!("{AREA}{}", workflow("TM", "", "in_progress")),
+    );
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the repo's Scheme file:\nTM: makes 1 Issue non-conforming\n  adds  its Status is not in its type's Workflow: TM-2\n  takes status in_progress out of its Workflow, which TM-2 is in\n"
+        )
+    );
+}
+
+#[test]
+fn each_project_is_judged_by_its_own_scheme() {
+    let scratch = Scratch::new();
+    let (repo, mut store, _) = initialized(&scratch);
+    store
+        .create_project(&Actor::human("jace"), "TUI", "Terminal UI")
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "tui".into(),
+        project: "TUI".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    let tui = repo.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    new_task(&scratch, &repo, &[]);
+    new_task(&scratch, &tui, &[]);
+    let tui_area = "[projects.TUI.fields.area]\ntype = \"number\"\n";
+    let file = candidate(
+        &scratch,
+        &format!("{tui_area}{}", workflow("TUI", "\"area\"", "")),
+    );
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{file} in place of the repo's Scheme file:\nTM: no Issue changes\nTUI: makes 1 Issue non-conforming\n  adds  todo requires area: TUI-1\n"
+        )
+    );
+}
+
+#[test]
+fn against_a_commit_compares_its_repo_scheme_with_the_working_trees() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(&repo, &todo_requires_area());
+    git(&scratch, &repo, &["add", "--all"]);
+    git(
+        &scratch,
+        &repo,
+        &["commit", "--quiet", "-m", "todo requires area"],
+    );
+    repo_scheme(&repo, AREA);
+
+    let out = tm(&scratch, &repo, &["scheme", "check", "--against", "HEAD"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        text(&out.stdout),
+        "the repo's Scheme file at HEAD, then as the working tree holds it:\nTM: makes no Issue non-conforming\n  mends  todo requires area: TM-2\n"
+    );
+
+    let out = tm(&scratch, &repo, &["scheme", "check", "--against", "nope"]);
+    assert!(!out.status.success());
+    assert_eq!(text(&out.stderr), "tm: git knows no commit nope\n");
+}
+
+#[test]
+fn against_a_commit_without_the_repo_scheme_file_compares_with_none() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(&repo, &todo_requires_area());
+
+    let out = tm(&scratch, &repo, &["scheme", "check", "--against", "HEAD"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        text(&out.stdout),
+        "the repo's Scheme file at HEAD, then as the working tree holds it:\nTM: makes 1 Issue non-conforming\n  adds  todo requires area: TM-2\n"
+    );
+}
+
+#[test]
+fn against_a_commit_holding_no_regular_utf8_scheme_file_is_refused() {
+    // Each builds `.config/tm` as the commit holds it.
+    type Commit = fn(&Path);
+    let cases: [(&str, &str, Commit); 5] = [
+        (
+            ".config/tm/SCHEME.TOML",
+            "another case of .config/tm/scheme.toml",
+            |tm| {
+                fs::create_dir_all(tm).unwrap();
+                fs::write(tm.join("SCHEME.TOML"), AREA).unwrap();
+            },
+        ),
+        (".config/tm/scheme.toml", "a directory", |tm| {
+            fs::create_dir_all(tm.join("scheme.toml")).unwrap();
+            fs::write(tm.join("scheme.toml/x"), "").unwrap();
+        }),
+        (".config/tm/scheme.toml", "a symbolic link", |tm| {
+            fs::create_dir_all(tm).unwrap();
+            std::os::unix::fs::symlink("real.toml", tm.join("scheme.toml")).unwrap();
+        }),
+        (".config/tm/scheme.toml", "not UTF-8 text", |tm| {
+            fs::create_dir_all(tm).unwrap();
+            fs::write(tm.join("scheme.toml"), b"# \xff\n[projects.TM]\n").unwrap();
+        }),
+        (".config/tm", "a symbolic link", |tm| {
+            let real = tm.with_file_name("real");
+            fs::create_dir_all(&real).unwrap();
+            fs::write(real.join("scheme.toml"), AREA).unwrap();
+            std::os::unix::fs::symlink("real", tm).unwrap();
+        }),
+    ];
+    for (part, what, commit) in cases {
+        let scratch = Scratch::new();
+        let repo = two_tasks(&scratch);
+        let tm_dir = repo.join(".config/tm");
+        fs::remove_dir_all(&tm_dir).unwrap();
+        commit(&tm_dir);
+        git(&scratch, &repo, &["add", "--all"]);
+        git(&scratch, &repo, &["commit", "--quiet", "-m", what]);
+        let _ = fs::remove_file(&tm_dir).or_else(|_| fs::remove_dir_all(&tm_dir));
+        repo_scheme(&repo, AREA);
+
+        let out = tm(&scratch, &repo, &["scheme", "check", "--against", "HEAD"]);
+        assert!(!out.status.success(), "{part} {what}: {out:?}");
+        assert_eq!(
+            text(&out.stderr),
+            format!("tm: HEAD:./{part} is {what} at that commit, not a Scheme file\n"),
+        );
+    }
+}
+
+#[test]
+fn a_candidate_that_does_not_parse_names_its_file_and_line() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let file = candidate(&scratch, "[fields.x]\ntype = \"nope\"\n");
+
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert!(!out.status.success());
+    assert!(text(&out.stderr).contains(&format!("{file}:2")), "{out:?}");
+}

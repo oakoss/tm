@@ -465,18 +465,23 @@ fn shown(full: &str) -> String {
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, CliError> {
     let output = git_output(dir, args)?;
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let said = if said.is_empty() {
-            String::new()
-        } else {
-            format!(": {said}")
-        };
-        return Err(CliError::new(
-            "git_failed",
-            format!("git {} failed ({}){said}", args[0], output.status),
-        ));
+        return Err(git_failed(args, &output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `git_failed` for the git `args` that ended as `output`, with what git said.
+pub(crate) fn git_failed(args: &[&str], output: &std::process::Output) -> CliError {
+    let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {said}")
+    };
+    CliError::new(
+        "git_failed",
+        format!("git {} failed ({}){said}", args[0], output.status),
+    )
 }
 
 /// [`crate::git::output`], as a `git_failed` error when git cannot run.
