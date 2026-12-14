@@ -300,13 +300,19 @@ pub(crate) fn schemes_at(
     workspace: &Workspace,
     cwd: &Path,
 ) -> Result<(AllSchemes, String), SchemeFileError> {
+    let (mapped, project) = mapping(found, cwd);
+    let all = scheme_file::read_all(&workspace.dir, Some(&found.dir), &mapped)?;
+    Ok((all, project))
+}
+
+/// Every Project key `found`'s repo file maps, and the one it maps `cwd` to.
+pub(crate) fn mapping<'a>(found: &'a Found, cwd: &Path) -> (Vec<&'a str>, String) {
     let relative = cwd.strip_prefix(&found.dir).unwrap_or(cwd);
     let project = found.file.project_for(relative);
-    let mapped: Vec<&str> = std::iter::once(found.file.project.as_str())
+    let mapped = std::iter::once(found.file.project.as_str())
         .chain(found.file.paths.iter().map(|path| path.project.as_str()))
         .collect();
-    let all = scheme_file::read_all(&workspace.dir, Some(&found.dir), &mapped)?;
-    Ok((all, project.to_owned()))
+    (mapped, project.to_owned())
 }
 
 /// The directory's Scheme alone, with the layer each field comes from.
