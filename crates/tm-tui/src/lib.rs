@@ -34,7 +34,7 @@ use tm_store::Store;
 use uuid::Uuid;
 
 use board::Board;
-pub use editor::{Composed, Unwritten};
+pub use editor::{Composed, Draft, Unwritten, compose_with, editor};
 use issue::IssueScreen;
 pub use issue::{
     Change, Claim, Comment, History, Issue, LATEST_WRITES, Link, Logged, Related, Shown, Status,

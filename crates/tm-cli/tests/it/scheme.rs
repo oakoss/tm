@@ -68,7 +68,7 @@ fn a_bare_scheme_prints_what_scheme_show_prints() {
 
 #[test]
 fn an_unknown_command_prints_usage_and_fails() {
-    let output = tm(&["scheme", "edit"]);
+    let output = tm(&["scheme", "frobnicate"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: tm scheme"));
 }

@@ -217,7 +217,7 @@ Off by default. An Issue can carry **Checks**: commands with an expected result.
 
 ## Health
 
-- Changing a live Scheme previews its impact before applying it ("makes 14 Issues non-conforming").
+- Changing a live Scheme previews its impact before applying it ("makes 14 Issues non-conforming"). `tm scheme check` previews a changed file or a commit's; `tm scheme edit` opens the repo's Scheme file, or the Workspace's, in a person's editor and writes it only on their yes to the diff and that preview. A file changed while it was open is left alone, a file that does not parse opens for repair with its change previewed against the Scheme without it (or the built-in Scheme when the other file needs it), and an Agent is refused and pointed at `tm scheme check`.
 - Non-conforming Issues carry `violations[]` in JSON and a marker in lists, and stay editable; only moving into a status that needs the missing field enforces it.
 - `tm doctor` groups violations by rule; `tm fix` walks a person at a terminal through them, gives anyone else the command that mends each, or applies a bulk mapping (`--status FROM=TO` moves every Issue out of a Status its Workflow lost). Field renames are explicit migrations.
 

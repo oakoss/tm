@@ -180,7 +180,7 @@ pub(crate) fn read_past_scheme() -> Result<PastScheme, CliError> {
     read_past_scheme_at(&Place::process()?)
 }
 
-fn read_past_scheme_at(place: &Place) -> Result<PastScheme, CliError> {
+pub(crate) fn read_past_scheme_at(place: &Place) -> Result<PastScheme, CliError> {
     let found = place.found()?;
     let store_path = match workspace::workspace_for(&place.home, &found) {
         Ok((workspace, store)) => {
