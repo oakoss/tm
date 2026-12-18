@@ -111,13 +111,30 @@ pub(crate) fn run(candidate: &Candidate) -> Result<Output, CliError> {
     }
 }
 
-fn checked(here: &Here, candidate: &Candidate) -> Result<Output, CliError> {
-    let read = doctor::scoped(here).map_err(|why| {
+/// The Issues a Scheme change is checked against, or why there are none.
+pub(crate) fn scoped(here: &Here) -> Result<RepoIssues, CliError> {
+    doctor::scoped(here).map_err(|why| {
         CliError::new(
             "not_checked",
             format!("the Scheme change is not checked {}", why.reason()),
         )
-    })?;
+    })
+}
+
+/// What changing the Scheme from `before` to `after` does to `read`, as
+/// text and JSON.
+pub(crate) fn preview(
+    here: &Here,
+    read: &RepoIssues,
+    before: &Texts,
+    after: &Texts,
+) -> Result<(String, Value), CliError> {
+    let changes = changes(here, read, before, after)?;
+    Ok((text(read, &changes), json(read, &changes)))
+}
+
+fn checked(here: &Here, candidate: &Candidate) -> Result<Output, CliError> {
+    let read = scoped(here)?;
     let texts = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir))?;
     let (before, after, change) = match candidate {
         Candidate::File(path) => {
@@ -139,13 +156,9 @@ fn checked(here: &Here, candidate: &Candidate) -> Result<Output, CliError> {
             (before, texts, (json!({ "against": rev }), line))
         }
     };
-    let changes = changes(here, &read, &before, &after)?;
-    let mut data = json(&read, &changes);
+    let (text, mut data) = preview(here, &read, &before, &after)?;
     data["change"] = change.0;
-    Ok(Output::new(
-        format!("{}\n{}", change.1, text(&read, &changes)),
-        data,
-    ))
+    Ok(Output::new(format!("{}\n{text}", change.1), data))
 }
 
 /// `texts` with the file at `path` in place of the layer whose shape it has,

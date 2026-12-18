@@ -1,4 +1,4 @@
-//! Text written in the person's editor: a comment, or a View.
+//! Text written in the person's editor: a comment, a View, or a Scheme file.
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -23,11 +23,11 @@ pub struct Unwritten {
 
 /// What is written: the file it starts from, and what it is called.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Draft<'a> {
-    pub(crate) start: &'a str,
+pub struct Draft<'a> {
+    pub start: &'a str,
     /// The file's extension, so the editor knows the language.
-    pub(crate) suffix: &'a str,
-    pub(crate) noun: &'a str,
+    pub suffix: &'a str,
+    pub noun: &'a str,
 }
 
 /// A comment starts empty rather than with `#` lines to strip, since it is
@@ -38,21 +38,28 @@ pub(crate) const COMMENT: Draft<'static> = Draft {
     noun: "comment",
 };
 
-/// The text saved in `$VISUAL`, else `$EDITOR`, else `vi`, or why there is
-/// none.
-pub(crate) fn compose(draft: Draft<'_>) -> Result<Composed, Unwritten> {
-    let editor = ["VISUAL", "EDITOR"]
+/// The person's editor: `$VISUAL`, else `$EDITOR`, else `vi`.
+#[must_use]
+pub fn editor() -> String {
+    ["VISUAL", "EDITOR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())
         .find(|editor| !editor.trim().is_empty())
-        .unwrap_or_else(|| "vi".to_owned());
-    compose_with(&editor, draft)
+        .unwrap_or_else(|| "vi".to_owned())
+}
+
+pub(crate) fn compose(draft: Draft<'_>) -> Result<Composed, Unwritten> {
+    compose_with(&editor(), draft)
 }
 
 /// The text `editor` saves in a file holding `draft`'s start, or why there
 /// is none. A blank save is nothing written, and an editor that fails
 /// leaves its file only when it saved something.
-pub(crate) fn compose_with(editor: &str, kind: Draft<'_>) -> Result<Composed, Unwritten> {
+///
+/// # Errors
+///
+/// [`Unwritten`], saying why.
+pub fn compose_with(editor: &str, kind: Draft<'_>) -> Result<Composed, Unwritten> {
     let name = format!("tm-{}-{}.{}", kind.noun, Uuid::now_v7(), kind.suffix);
     let draft = std::env::temp_dir().join(name.replace(' ', "-"));
     let mut options = OpenOptions::new();
