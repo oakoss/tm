@@ -117,6 +117,19 @@
       "datasourceTemplate": "github-tags",
       "depTypeTemplate": "action",
       "autoReplaceStringTemplate": "\"{{depName}}\" = \"{{newDigest}}\" # {{newValue}}"
+    },
+    {
+      "customType": "regex",
+      "description": "Renovate's mise manager has no packslip backend, so the arbitre pin in .mise.toml is read here. Upstream also tags its crates `arbitre-<crate>-v<version>`.",
+      "managerFilePatterns": [
+        "/(^|/)\\.mise\\.toml$/"
+      ],
+      "matchStrings": [
+        "\"packslip:github\\.com/jdx/arbitre\"\\s*=\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "depNameTemplate": "jdx/arbitre",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>\\d+\\.\\d+\\.\\d+)$"
     }
   ]
 }

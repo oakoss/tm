@@ -1,6 +1,6 @@
 # PULLFROG ACTION — DO NOT EDIT EXCEPT WHERE INDICATED
 #
-# Added to Pullfrog's template: `timeout-minutes`, which jactionlint in
+# Added to Pullfrog's template: `timeout-minutes`, which arbitre in
 # `mise run check` requires, and the Harden Runner step CI runs.
 name: Pullfrog
 run-name: ${{ inputs.name || github.workflow }}
