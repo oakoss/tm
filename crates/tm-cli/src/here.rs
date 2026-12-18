@@ -142,9 +142,9 @@ fn open_warning(
 ) -> Result<Here, CliError> {
     let found = place.found()?;
     match workspace::workspace_for(&place.home, &found) {
-        Ok((workspace, store)) => {
-            opened(place, found, workspace, store, warnings).and_then(schemed)
-        }
+        Ok((workspace, store)) => opened(place, found, workspace, store, warnings)
+            .map(noticed)
+            .and_then(schemed),
         Err(err) => Err(match refused(&err) {
             Some(path) => CliError::new(
                 "read_only",
@@ -184,7 +184,7 @@ pub(crate) fn read_past_scheme_at(place: &Place) -> Result<PastScheme, CliError>
     let found = place.found()?;
     let store_path = match workspace::workspace_for(&place.home, &found) {
         Ok((workspace, store)) => {
-            return opened(place, found, workspace, store, unapplied_warning);
+            return opened(place, found, workspace, store, unapplied_warning).map(noticed);
         }
         Err(err) => match refused(&err) {
             Some(path) => path.to_path_buf(),
@@ -208,6 +208,17 @@ pub(crate) fn read_past_scheme_at(place: &Place) -> Result<PastScheme, CliError>
     here.warnings.insert(0, published.clone());
     here.snapshot = Some(published);
     Ok((here, fault))
+}
+
+/// `opened`, with the notice of a Scheme changed since this directory last
+/// read it. A Snapshot is not given one, as its reader cannot record it.
+fn noticed((mut here, fault): PastScheme) -> PastScheme {
+    if fault.is_none()
+        && let Some(notice) = crate::scheme_seen::notice(&here)
+    {
+        here.warnings.push(notice);
+    }
+    (here, fault)
 }
 
 /// The warning that what is shown was read from a Snapshot published at

@@ -303,6 +303,11 @@ fn clear_staging(here: &Here, today: Date) -> Vec<String> {
 /// collects old ones.
 pub(crate) fn dated() -> Result<Output, CliError> {
     let here = here::open()?;
+    let opened = here.warnings.clone();
+    dated_in(here).map_err(|err| err.warned(opened))
+}
+
+fn dated_in(here: Here) -> Result<Output, CliError> {
     // Held from before the log is read until the rename, so an export that
     // read an older log cannot land after a newer one.
     let exports = Exports::lock(&here.home, here.workspace.id)?;
@@ -347,7 +352,8 @@ pub(crate) fn dated() -> Result<Output, CliError> {
     let (policy, unread) = policy(&here.home);
     warnings.extend(exports.collect(today, &policy));
     warnings.extend(unread);
-    output.warnings = warnings;
+    output.warnings = here.warnings;
+    output.warnings.extend(warnings);
     Ok(output)
 }
 

@@ -32,6 +32,7 @@ mod scheme;
 mod scheme_check;
 mod scheme_edit;
 mod scheme_files;
+mod scheme_seen;
 mod sessions;
 mod setup;
 mod shapes;

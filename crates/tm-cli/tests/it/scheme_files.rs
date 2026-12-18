@@ -721,7 +721,10 @@ fn fix_leaves_a_parent_an_earlier_move_started() {
     );
     assert_eq!(
         mapped["warnings"],
-        json!(["TM-2 left gone before its turn; it is in doing"]),
+        json!([
+            "the Scheme changed since tm last read it here: 2 new Violations on 2 Issues; tm doctor lists them",
+            "TM-2 left gone before its turn; it is in doing"
+        ]),
         "{mapped}"
     );
     assert_eq!(

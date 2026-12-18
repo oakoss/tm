@@ -174,9 +174,14 @@ pub(crate) fn run() -> Result<Output, CliError> {
         }
     }
     // The unapplied warning every other command gives is this report's own
-    // subject; that it read the Snapshot is not.
+    // subject; that it read the Snapshot, or that the Scheme changed, is not.
     let mut output = Output::new(text, data);
     output.warnings.extend(here.snapshot);
+    (output.warnings).extend(
+        here.warnings
+            .into_iter()
+            .filter(|w| crate::scheme_seen::is_notice(w)),
+    );
     Ok(output)
 }
 
