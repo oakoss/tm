@@ -484,20 +484,17 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), AREA, "{}", output.text);
     }
 
-    #[test]
-    fn a_workspace_file_the_repo_file_needs_is_repaired_against_the_built_in_scheme() {
-        let at = fixture();
-        let owner = "[fields.owner]\ntype = \"text\"\n";
-        fixture_scheme(&at, &format!("{owner}{BROKEN}"));
+    /// The repo file with TM's default Workflow, todo requiring `field`.
+    fn repo_todo_requires(at: &crate::here::Place, field: &str) {
         let repo_file = at.cwd.join(scheme_file::REPO_FILE);
         fs::create_dir_all(repo_file.parent().unwrap()).unwrap();
         let statuses = [
-            ("triage", "triage", ""),
-            ("todo", "todo", "\"owner\""),
-            ("in_progress", "active", ""),
-            ("in_review", "active", ""),
-            ("done", "done", ""),
-            ("cancelled", "cancelled", ""),
+            ("triage", "triage", String::new()),
+            ("todo", "todo", format!("\"{field}\"")),
+            ("in_progress", "active", String::new()),
+            ("in_review", "active", String::new()),
+            ("done", "done", String::new()),
+            ("cancelled", "cancelled", String::new()),
         ]
         .map(|(id, category, requires)| {
             format!("  {{ id = \"{id}\", category = \"{category}\", requires = [{requires}] }},\n")
@@ -507,6 +504,69 @@ mod tests {
             "[projects.TM.workflows.default]\nstart = \"todo\"\nstatuses = [\n{statuses}]\n"
         );
         fs::write(&repo_file, workflow).unwrap();
+    }
+
+    #[test]
+    fn a_repair_keeps_the_other_layer_in_its_baseline() {
+        let at = fixture();
+        let mut writer = open_at(&at).unwrap();
+        let project = writer.project().unwrap();
+        let jace = tm_core::Actor::human("jace");
+        (writer.store.create_issue(&jace, project, "task", "alpha")).unwrap();
+        drop(writer);
+        repo_todo_requires(&at, "priority");
+        fixture_scheme(&at, BROKEN);
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let mut shown = String::new();
+        edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing(AREA),
+            |text, _| {
+                shown = text.to_owned();
+                Ok(false)
+            },
+        )
+        .unwrap();
+        // Against the built-in Scheme, the repo's todo requirement would read
+        // as this edit's.
+        assert!(
+            shown.contains(
+                "\nso this compares with the Scheme without scheme.toml:\nTM: no Issue changes\n"
+            ),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_repair_that_still_does_not_parse_is_refused_at_the_drafts_line() {
+        let at = fixture();
+        fixture_scheme(&at, BROKEN);
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing("[fields.area]\ntype = \"still\"\n"),
+            |_, _| panic!("asked about a repair that does not parse"),
+        ));
+        assert_eq!(err.code, "not_written");
+        let draft = PathBuf::from(err.details["draft"].as_str().unwrap());
+        assert!(
+            err.message.starts_with(&format!("{}:2: ", draft.display())),
+            "{}",
+            err.message
+        );
+        let path = here.workspace.dir.join(scheme_file::WORKSPACE_FILE);
+        assert_eq!(fs::read_to_string(path).unwrap(), BROKEN);
+        fs::remove_file(draft).unwrap();
+    }
+
+    #[test]
+    fn a_workspace_file_the_repo_file_needs_is_repaired_against_the_built_in_scheme() {
+        let at = fixture();
+        let owner = "[fields.owner]\ntype = \"text\"\n";
+        fixture_scheme(&at, &format!("{owner}{BROKEN}"));
+        repo_todo_requires(&at, "owner");
         let (here, fault) = here::read_past_scheme_at(&at).unwrap();
         let mut shown = String::new();
         let repaired: &'static str = "[fields.owner]\ntype = \"text\"\n";
