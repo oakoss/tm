@@ -39,6 +39,7 @@ mod ready;
 mod recover;
 mod scan;
 mod scheme_check;
+mod scheme_edit;
 mod session;
 mod setup;
 mod shortlist;
@@ -631,6 +632,14 @@ enum SchemeAction {
         #[arg(long, value_name = "REF", conflicts_with = "file", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         against: Option<String>,
     },
+    /// Edit the repo's Scheme file, writing it only on your yes.
+    ///
+    /// The diff and what tm scheme check reports for it are shown first.
+    Edit {
+        /// The Workspace's Scheme file instead.
+        #[arg(long)]
+        workspace: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -884,8 +893,15 @@ fn usage_message(rendered: &str) -> (String, Option<String>) {
     (message, (!tips.is_empty()).then(|| tips.join("; ")))
 }
 
-/// `tm scheme`, `tm scheme show [TYPE]` and `tm scheme check`.
+/// `tm scheme`, `tm scheme show [TYPE]`, `tm scheme check` and `tm scheme edit`.
 fn scheme_show(action: Option<SchemeAction>) -> Result<Output, CliError> {
+    if let Some(SchemeAction::Edit { workspace }) = action {
+        return scheme_edit::run(if workspace {
+            scheme_edit::Layer::Workspace
+        } else {
+            scheme_edit::Layer::Repo
+        });
+    }
     if let Some(SchemeAction::Check { file, against }) = action {
         let candidate = match (file, against) {
             (_, Some(rev)) => scheme_check::Candidate::Against(rev),
@@ -902,7 +918,9 @@ fn scheme_show(action: Option<SchemeAction>) -> Result<Output, CliError> {
         Some(SchemeAction::Show {
             issue_type: Some(issue_type),
         }) => scheme_type(&layered, &issue_type)?,
-        Some(SchemeAction::Check { .. }) => unreachable!("handled above"),
+        Some(SchemeAction::Check { .. } | SchemeAction::Edit { .. }) => {
+            unreachable!("handled above")
+        }
     };
     output.warnings = warnings;
     Ok(output)

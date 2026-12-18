@@ -236,7 +236,7 @@ fn output_that_cannot_be_written_fails() {
 
 #[test]
 fn text_mode_errors_go_to_stderr() {
-    let output = tm(&["scheme", "edit"], &[]);
+    let output = tm(&["scheme", "frobnicate"], &[]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert!(String::from_utf8_lossy(&output.stderr).contains("Usage"));

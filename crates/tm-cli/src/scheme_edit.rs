@@ -1,0 +1,584 @@
+//! `tm scheme edit`: a Scheme file changed in the person's editor, written
+//! only on their yes to its diff and what `tm scheme check` reports for it.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+use tm_store::scheme_file::{self, SchemeFileError, Texts};
+use tm_tui::{Composed, Draft, Unwritten};
+
+use crate::error::CliError;
+use crate::here::{self, Here};
+use crate::output::Output;
+use crate::{identity, instructions, prompt, scheme_check, views};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Layer {
+    Repo,
+    Workspace,
+}
+
+pub(crate) fn run(layer: Layer) -> Result<Output, CliError> {
+    // Before the editor opens, so an Agent or a script never waits on one.
+    at_terminal(prompt::human(), identity::agent_detected(identity::env))?;
+    // Past a Scheme file that does not parse, since editing it is the repair.
+    let (here, fault) = here::read_past_scheme()?;
+    let editor = tm_tui::editor();
+    let edited = edit(
+        &here,
+        (layer, fault.as_ref()),
+        |draft| tm_tui::compose_with(&editor, draft),
+        prompt::ask,
+    );
+    match edited {
+        Ok(mut output) => {
+            output.warnings = here.warnings;
+            Ok(output)
+        }
+        Err(err) => Err(err.warned(here.warnings)),
+    }
+}
+
+fn at_terminal(human: bool, agent: bool) -> Result<(), CliError> {
+    if human {
+        return Ok(());
+    }
+    let why = if agent {
+        "an Agent previews a Scheme change with tm scheme check FILE; a person runs tm scheme \
+         edit from their own terminal"
+    } else {
+        "tm scheme edit asks a person at a terminal; preview a changed file with tm scheme \
+         check FILE"
+    };
+    Err(CliError::new("usage", why))
+}
+
+/// Edits `layer`'s file with `compose` and writes it when `confirm` says
+/// yes to its diff and preview. `fault` is a Scheme file that does not parse.
+fn edit(
+    here: &Here,
+    (layer, fault): (Layer, Option<&SchemeFileError>),
+    compose: impl FnOnce(Draft<'_>) -> Result<Composed, Unwritten>,
+    confirm: impl FnOnce(&str, &str) -> Result<bool, String>,
+) -> Result<Output, CliError> {
+    scheme_check::scoped(here)?;
+    let before = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir))?;
+    let (path, was, name) = match layer {
+        Layer::Workspace => {
+            let (path, was) = before.workspace.clone();
+            (path, was, scheme_file::WORKSPACE_FILE)
+        }
+        Layer::Repo => {
+            let (path, was) = (before.repo.clone()).expect("read with the repo's directory");
+            (path, was, scheme_file::REPO_FILE)
+        }
+    };
+    let file = path.display().to_string();
+    let broken = match fault {
+        Some(fault) if fault.path != path => {
+            let flag = if fault.path == before.workspace.0 {
+                " --workspace"
+            } else {
+                ""
+            };
+            return Err(CliError::new(
+                "invalid_scheme",
+                format!("{fault}; repair that file first with tm scheme edit{flag}"),
+            )
+            .with("path", fault.path.display().to_string()));
+        }
+        fault => fault,
+    };
+    views::editable(&path, here.snapshot.is_some(), false)
+        .map_err(|why| CliError::new("not_written", why))?;
+    let draft = Draft {
+        start: was.as_deref().unwrap_or_default(),
+        suffix: "toml",
+        noun: "Scheme",
+    };
+    let Composed { text, draft } =
+        compose(draft).map_err(|unwritten| kept(&file, &unwritten.why, unwritten.kept))?;
+    if was.as_deref() == Some(text.as_str()) {
+        let _ = fs::remove_file(&draft);
+        return Ok(Output::new(
+            format!("{file} is unchanged; wrote nothing\n"),
+            json!({ "file": file, "written": false }),
+        ));
+    }
+    let keep = |why: &str| kept(&file, why, Some(draft.clone()));
+    unchanged(&path, was.as_deref()).map_err(|why| keep(&why))?;
+    // Read again, as Issues may have changed while the editor was open.
+    let read = scheme_check::scoped(here).map_err(|err| keep(&err.message))?;
+    let after = replaced(&before, layer, (&draft, Some(&text)));
+    // A file that does not parse has no Scheme to compare with: the baseline
+    // is the Scheme without it, or the built-in Scheme when the other layer
+    // does not resolve without it.
+    let (baseline, against) = match broken {
+        None => (before.clone(), None),
+        Some(fault) => {
+            let without = replaced(&before, layer, (&path, None));
+            let (mapped, _) = here::mapping(&here.found, &here.cwd);
+            if without.resolve_all(&mapped).is_ok() {
+                (without, Some((fault, format!("the Scheme without {name}"))))
+            } else {
+                (
+                    bare(&before),
+                    Some((fault, "the built-in Scheme".to_owned())),
+                )
+            }
+        }
+    };
+    let (mut shown, mut data) =
+        scheme_check::preview(here, &read, &baseline, &after).map_err(|err| keep(&err.message))?;
+    if let Some((fault, against)) = against {
+        shown.insert_str(0, &format!("{fault}\nso this compares with {against}:\n"));
+    }
+    let diff = crate::diff::unified(name, was.as_deref(), &text);
+    let yes = confirm(&format!("{diff}\n{shown}"), &format!("Write {file}?"))
+        .map_err(|why| keep(&why))?;
+    if !yes {
+        let _ = fs::remove_file(&draft);
+        data["file"] = json!(file);
+        data["written"] = json!(false);
+        return Ok(Output::new(format!("{file} not written\n"), data));
+    }
+    written(&path, was.as_deref(), &text).map_err(|why| keep(&why))?;
+    let _ = fs::remove_file(&draft);
+    data["file"] = json!(file);
+    data["written"] = json!(true);
+    Ok(Output::new(format!("wrote {file}\n"), data))
+}
+
+/// `before` with `layer`'s file at `path` holding `text`, or absent. The
+/// draft's path makes a fault name the line in the file the person edited.
+fn replaced(before: &Texts, layer: Layer, (path, text): (&Path, Option<&str>)) -> Texts {
+    let mut after = before.clone();
+    let slot = (path.to_path_buf(), text.map(str::to_owned));
+    match layer {
+        Layer::Workspace => after.workspace = slot,
+        Layer::Repo => after.repo = Some(slot),
+    }
+    after
+}
+
+/// `texts` with neither layer: the built-in Scheme.
+fn bare(texts: &Texts) -> Texts {
+    Texts {
+        workspace: (texts.workspace.0.clone(), None),
+        repo: (texts.repo.as_ref()).map(|(path, _)| (path.clone(), None)),
+    }
+}
+
+/// Whether `path` still holds `was`, which the editor opened.
+fn unchanged(path: &Path, was: Option<&str>) -> Result<(), String> {
+    let file = path.display().to_string();
+    let now = match fs::read_to_string(path) {
+        Ok(now) => Some(now),
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err(format!("{file}: {err}")),
+    };
+    if now.as_deref() == was {
+        Ok(())
+    } else {
+        Err(format!("{file} changed while it was open"))
+    }
+}
+
+/// Writes `text` to `path` unless it no longer holds `was`.
+fn written(path: &Path, was: Option<&str>, text: &str) -> Result<(), String> {
+    let file = path.display().to_string();
+    unchanged(path, was)?;
+    views::writable(path, &file)?;
+    if was.is_none()
+        && let Some(dir) = path.parent()
+    {
+        fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    }
+    instructions::write(path, text, was.is_none())
+        .map_err(|err| format!("writing {file} failed: {err}"))
+}
+
+/// `file` not written for `why`, naming the draft that keeps the edit.
+fn kept(file: &str, why: &str, draft: Option<PathBuf>) -> CliError {
+    let message = match &draft {
+        Some(draft) => format!(
+            "{why}; {file} not written, and the edit is kept in {}",
+            draft.display()
+        ),
+        None => format!("{why}; {file} not written"),
+    };
+    let err = CliError::new("not_written", message).with("file", file);
+    match draft {
+        Some(draft) => err.with("draft", draft.display().to_string()),
+        None => err,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::here::{fixture, fixture_scheme, open_at};
+
+    const AREA: &str = "[fields.area]\ntype = \"number\"\n";
+
+    fn editing(text: &'static str) -> impl FnOnce(Draft<'_>) -> Result<Composed, Unwritten> {
+        move |draft| {
+            let editor = format!("printf '%s' '{text}' >");
+            tm_tui::compose_with(&editor, draft)
+        }
+    }
+
+    fn refused(edited: Result<Output, CliError>) -> CliError {
+        match edited {
+            Ok(output) => panic!("written: {}", output.text),
+            Err(err) => err,
+        }
+    }
+
+    fn workspace_file(at: &crate::here::Place) -> PathBuf {
+        open_at(at).unwrap().workspace.dir.join("scheme.toml")
+    }
+
+    #[test]
+    fn a_yes_writes_the_edit_after_showing_its_diff_and_preview() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let mut shown = String::new();
+        let output = edit(&here, (Layer::Workspace, None), editing(AREA), |text, _| {
+            shown = text.to_owned();
+            Ok(true)
+        })
+        .unwrap();
+        assert!(shown.contains("+++ b/scheme.toml\n"), "{shown}");
+        assert!(shown.contains("+type = \"number\""), "{shown}");
+        assert!(shown.contains("TM: no Issue changes"), "{shown}");
+        assert_eq!(fs::read_to_string(workspace_file(&at)).unwrap(), AREA);
+        assert!(output.text.starts_with("wrote "), "{}", output.text);
+        assert_eq!(output.data["written"], true);
+        assert_eq!(output.data["projects"][0]["project"], "TM");
+    }
+
+    #[test]
+    fn a_no_writes_nothing() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let output = edit(&here, (Layer::Workspace, None), editing(AREA), |_, _| {
+            Ok(false)
+        })
+        .unwrap();
+        assert!(output.text.ends_with("not written\n"), "{}", output.text);
+        assert_eq!(output.data["written"], false);
+        assert!(!workspace_file(&at).exists());
+    }
+
+    #[test]
+    fn a_prompt_that_cannot_be_read_keeps_the_edit() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            editing(AREA),
+            |_, _| Err("cannot read the answer".to_owned()),
+        ));
+        assert_eq!(err.code, "not_written");
+        let draft = PathBuf::from(err.details["draft"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(&draft).unwrap(), AREA);
+        assert!(!workspace_file(&at).exists());
+        fs::remove_file(draft).unwrap();
+    }
+
+    #[test]
+    fn a_blank_save_writes_nothing() {
+        let at = fixture();
+        fixture_scheme(&at, AREA);
+        let here = here::read_at(&at).unwrap();
+        let blank = |draft: Draft<'_>| tm_tui::compose_with("printf '' >", draft);
+        let err = refused(edit(&here, (Layer::Workspace, None), blank, |_, _| {
+            panic!("asked about a blank save")
+        }));
+        assert_eq!(err.code, "not_written");
+        assert!(
+            err.message.starts_with("the Scheme was empty; "),
+            "{}",
+            err.message
+        );
+        assert_eq!(fs::read_to_string(workspace_file(&at)).unwrap(), AREA);
+    }
+
+    #[test]
+    fn a_new_repo_file_is_written_with_its_directory() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let text = "[projects.TM.fields.area]\ntype = \"number\"\n";
+        edit(&here, (Layer::Repo, None), editing(text), |_, _| Ok(true)).unwrap();
+        let path = at.cwd.join(scheme_file::REPO_FILE);
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+
+    #[test]
+    fn an_unchanged_save_asks_nothing() {
+        let at = fixture();
+        fixture_scheme(&at, AREA);
+        let here = here::read_at(&at).unwrap();
+        let output = edit(&here, (Layer::Workspace, None), editing(AREA), |_, _| {
+            panic!("asked about an unchanged file")
+        })
+        .unwrap();
+        assert!(output.text.ends_with("is unchanged; wrote nothing\n"));
+        assert_eq!(output.data["written"], false);
+    }
+
+    #[test]
+    fn a_scheme_that_does_not_parse_is_refused_at_its_line_and_kept() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            editing("[fields.area]\ntype = \"nope\"\n"),
+            |_, _| panic!("asked about a Scheme that does not parse"),
+        ));
+        let draft = PathBuf::from(err.details["draft"].as_str().unwrap());
+        assert!(
+            err.message.starts_with(&format!("{}:2: ", draft.display())),
+            "{}",
+            err.message
+        );
+        assert!(!workspace_file(&at).exists());
+        assert_eq!(
+            fs::read_to_string(&draft).unwrap(),
+            "[fields.area]\ntype = \"nope\"\n"
+        );
+        fs::remove_file(draft).unwrap();
+    }
+
+    #[test]
+    fn a_file_changed_while_open_is_refused_and_the_edit_kept() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let path = workspace_file(&at);
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            editing(AREA),
+            |_, _| {
+                fs::write(&path, "# by another hand\n").unwrap();
+                Ok(true)
+            },
+        ));
+        assert!(
+            err.message.contains("changed while it was open"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# by another hand\n");
+        let draft = PathBuf::from(err.details["draft"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(&draft).unwrap(), AREA);
+        fs::remove_file(draft).unwrap();
+    }
+
+    #[test]
+    fn a_file_changed_while_the_editor_was_open_is_refused_before_asking() {
+        let at = fixture();
+        let here = here::read_at(&at).unwrap();
+        let path = workspace_file(&at);
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            |draft| {
+                fs::write(&path, "# by another hand\n").unwrap();
+                editing(AREA)(draft)
+            },
+            |_, _| panic!("asked about a file that changed"),
+        ));
+        assert!(
+            err.message.contains("changed while it was open"),
+            "{}",
+            err.message
+        );
+        fs::remove_file(err.details["draft"].as_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_preview_counts_issues_written_while_the_editor_was_open() {
+        let at = fixture();
+        fixture_scheme(&at, &here::gated_scheme(["", "", ""]));
+        let here = here::read_at(&at).unwrap();
+        let gated = here::gated_scheme(["\"area\"", "", ""]);
+        let mut shown = String::new();
+        edit(
+            &here,
+            (Layer::Workspace, None),
+            |draft| {
+                let mut other = open_at(&at).unwrap();
+                let project = other.project().unwrap();
+                let jace = tm_core::Actor::human("jace");
+                (other.store.create_issue(&jace, project, "chore", "alpha")).unwrap();
+                let editor = format!("printf '%s' '{gated}' >");
+                tm_tui::compose_with(&editor, draft)
+            },
+            |text, _| {
+                shown = text.to_owned();
+                Ok(false)
+            },
+        )
+        .unwrap();
+        assert!(
+            shown.contains("TM: makes 1 Issue non-conforming"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_read_only_snapshot_is_not_edited() {
+        let at = fixture();
+        let mut here = here::read_at(&at).unwrap();
+        here.snapshot = Some("read from the Snapshot".to_owned());
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            |_| panic!("opened an editor in a Snapshot"),
+            |_, _| panic!("asked in a Snapshot"),
+        ));
+        assert!(
+            err.message.contains("read-only Snapshot"),
+            "{}",
+            err.message
+        );
+    }
+
+    const BROKEN: &str = "[fields.area]\ntype = \"nope\"\n";
+
+    #[test]
+    fn a_scheme_file_that_does_not_parse_is_repaired_against_the_scheme_without_it() {
+        let at = fixture();
+        fixture_scheme(&at, BROKEN);
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let mut shown = String::new();
+        let output = edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            |draft| {
+                assert_eq!(draft.start, BROKEN);
+                editing(AREA)(draft)
+            },
+            |text, _| {
+                shown = text.to_owned();
+                Ok(true)
+            },
+        )
+        .unwrap();
+        let path = workspace_file(&at);
+        assert!(
+            shown.contains(&format!("\n{}:2: ", path.display())),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("\nso this compares with the Scheme without scheme.toml:\nTM: "),
+            "{shown}"
+        );
+        assert!(shown.starts_with("--- a/scheme.toml\n"), "{shown}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), AREA, "{}", output.text);
+    }
+
+    #[test]
+    fn a_workspace_file_the_repo_file_needs_is_repaired_against_the_built_in_scheme() {
+        let at = fixture();
+        let owner = "[fields.owner]\ntype = \"text\"\n";
+        fixture_scheme(&at, &format!("{owner}{BROKEN}"));
+        let repo_file = at.cwd.join(scheme_file::REPO_FILE);
+        fs::create_dir_all(repo_file.parent().unwrap()).unwrap();
+        let statuses = [
+            ("triage", "triage", ""),
+            ("todo", "todo", "\"owner\""),
+            ("in_progress", "active", ""),
+            ("in_review", "active", ""),
+            ("done", "done", ""),
+            ("cancelled", "cancelled", ""),
+        ]
+        .map(|(id, category, requires)| {
+            format!("  {{ id = \"{id}\", category = \"{category}\", requires = [{requires}] }},\n")
+        })
+        .concat();
+        let workflow = format!(
+            "[projects.TM.workflows.default]\nstart = \"todo\"\nstatuses = [\n{statuses}]\n"
+        );
+        fs::write(&repo_file, workflow).unwrap();
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let mut shown = String::new();
+        let repaired: &'static str = "[fields.owner]\ntype = \"text\"\n";
+        edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing(repaired),
+            |text, _| {
+                shown = text.to_owned();
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(
+            shown.contains("\nso this compares with the built-in Scheme:\nTM: "),
+            "{shown}"
+        );
+        assert_eq!(fs::read_to_string(workspace_file(&at)).unwrap(), repaired);
+    }
+
+    #[test]
+    fn a_broken_file_other_than_the_one_edited_is_named_for_repair_first() {
+        let at = fixture();
+        fixture_scheme(&at, BROKEN);
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Repo, fault.as_ref()),
+            |_| panic!("opened the repo file while the Workspace's does not parse"),
+            |_, _| panic!("asked"),
+        ));
+        assert!(
+            err.message
+                .ends_with("; repair that file first with tm scheme edit --workspace"),
+            "{}",
+            err.message
+        );
+
+        let at = fixture();
+        let repo_file = at.cwd.join(scheme_file::REPO_FILE);
+        fs::create_dir_all(repo_file.parent().unwrap()).unwrap();
+        fs::write(repo_file, "[projects.TM.fields.area]\ntype = \"nope\"\n").unwrap();
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            |_| panic!("opened the Workspace file while the repo's does not parse"),
+            |_, _| panic!("asked"),
+        ));
+        assert!(
+            err.message
+                .ends_with("; repair that file first with tm scheme edit"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn only_a_person_at_a_terminal_is_let_in() {
+        assert!(at_terminal(true, false).is_ok());
+        let agent = at_terminal(false, true).unwrap_err();
+        assert!(
+            agent.message.contains("tm scheme check FILE"),
+            "{}",
+            agent.message
+        );
+        assert!(agent.message.contains("an Agent"), "{}", agent.message);
+        let piped = at_terminal(false, false).unwrap_err();
+        assert!(
+            piped.message.contains("a person at a terminal"),
+            "{}",
+            piped.message
+        );
+    }
+}
