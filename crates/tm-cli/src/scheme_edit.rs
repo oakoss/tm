@@ -20,6 +20,22 @@ pub(crate) enum Layer {
     Workspace,
 }
 
+impl Layer {
+    fn name(self) -> &'static str {
+        match self {
+            Layer::Repo => scheme_file::REPO_FILE,
+            Layer::Workspace => scheme_file::WORKSPACE_FILE,
+        }
+    }
+
+    fn slot(self, texts: &mut Texts) -> &mut (PathBuf, Option<String>) {
+        match self {
+            Layer::Repo => (texts.repo.as_mut()).expect("read with the repo's directory"),
+            Layer::Workspace => &mut texts.workspace,
+        }
+    }
+}
+
 pub(crate) fn run(layer: Layer) -> Result<Output, CliError> {
     // Before the editor opens, so an Agent or a script never waits on one.
     at_terminal(prompt::human(), identity::agent_detected(identity::env))?;
@@ -34,7 +50,9 @@ pub(crate) fn run(layer: Layer) -> Result<Output, CliError> {
     );
     match edited {
         Ok(mut output) => {
-            output.warnings = here.warnings;
+            let mut warnings = here.warnings;
+            warnings.append(&mut output.warnings);
+            output.warnings = warnings;
             Ok(output)
         }
         Err(err) => Err(err.warned(here.warnings)),
@@ -65,16 +83,8 @@ fn edit(
 ) -> Result<Output, CliError> {
     scheme_check::scoped(here)?;
     let before = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir))?;
-    let (path, was, name) = match layer {
-        Layer::Workspace => {
-            let (path, was) = before.workspace.clone();
-            (path, was, scheme_file::WORKSPACE_FILE)
-        }
-        Layer::Repo => {
-            let (path, was) = (before.repo.clone()).expect("read with the repo's directory");
-            (path, was, scheme_file::REPO_FILE)
-        }
-    };
+    let (path, was) = layer.slot(&mut before.clone()).clone();
+    let name = layer.name();
     let file = path.display().to_string();
     let broken = match fault {
         Some(fault) if fault.path != path => {
@@ -101,11 +111,12 @@ fn edit(
     let Composed { text, draft } =
         compose(draft).map_err(|unwritten| kept(&file, &unwritten.why, unwritten.kept))?;
     if was.as_deref() == Some(text.as_str()) {
-        let _ = fs::remove_file(&draft);
-        return Ok(Output::new(
+        let mut output = Output::new(
             format!("{file} is unchanged; wrote nothing\n"),
             json!({ "file": file, "written": false }),
-        ));
+        );
+        output.warnings = discard(&draft);
+        return Ok(output);
     }
     let keep = |why: &str| kept(&file, why, Some(draft.clone()));
     unchanged(&path, was.as_deref()).map_err(|why| keep(&why))?;
@@ -138,28 +149,39 @@ fn edit(
     let diff = crate::diff::unified(name, was.as_deref(), &text);
     let yes = confirm(&format!("{diff}\n{shown}"), &format!("Write {file}?"))
         .map_err(|why| keep(&why))?;
+    data["file"] = json!(file);
+    data["written"] = json!(yes);
     if !yes {
-        let _ = fs::remove_file(&draft);
-        data["file"] = json!(file);
-        data["written"] = json!(false);
-        return Ok(Output::new(format!("{file} not written\n"), data));
+        // Kept, so the person can change the edit and try again.
+        let kept = draft.display().to_string();
+        let text = format!("{file} not written; the edit is kept in {kept}\n");
+        data["draft"] = json!(kept);
+        return Ok(Output::new(text, data));
     }
     written(&path, was.as_deref(), &text).map_err(|why| keep(&why))?;
-    let _ = fs::remove_file(&draft);
-    data["file"] = json!(file);
-    data["written"] = json!(true);
-    Ok(Output::new(format!("wrote {file}\n"), data))
+    let mut output = Output::new(format!("wrote {file}\n"), data);
+    output.warnings = discard(&draft);
+    Ok(output)
+}
+
+/// Removes the draft, or says why it stays.
+fn discard(draft: &Path) -> Vec<String> {
+    match fs::remove_file(draft) {
+        Err(err) if err.kind() != ErrorKind::NotFound => {
+            vec![format!(
+                "the draft {} was not removed: {err}",
+                draft.display()
+            )]
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// `before` with `layer`'s file at `path` holding `text`, or absent. The
 /// draft's path makes a fault name the line in the file the person edited.
 fn replaced(before: &Texts, layer: Layer, (path, text): (&Path, Option<&str>)) -> Texts {
     let mut after = before.clone();
-    let slot = (path.to_path_buf(), text.map(str::to_owned));
-    match layer {
-        Layer::Workspace => after.workspace = slot,
-        Layer::Repo => after.repo = Some(slot),
-    }
+    *layer.slot(&mut after) = (path.to_path_buf(), text.map(str::to_owned));
     after
 }
 
@@ -261,16 +283,75 @@ mod tests {
     }
 
     #[test]
-    fn a_no_writes_nothing() {
+    fn a_no_writes_nothing_and_keeps_the_edit() {
         let at = fixture();
         let here = here::read_at(&at).unwrap();
         let output = edit(&here, (Layer::Workspace, None), editing(AREA), |_, _| {
             Ok(false)
         })
         .unwrap();
-        assert!(output.text.ends_with("not written\n"), "{}", output.text);
+        let draft = PathBuf::from(output.data["draft"].as_str().unwrap());
+        assert!(
+            output.text.ends_with(&format!(
+                "not written; the edit is kept in {}\n",
+                draft.display()
+            )),
+            "{}",
+            output.text
+        );
         assert_eq!(output.data["written"], false);
         assert!(!workspace_file(&at).exists());
+        assert_eq!(fs::read_to_string(&draft).unwrap(), AREA);
+        fs::remove_file(draft).unwrap();
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_removed_is_warned_of() {
+        let dir = std::env::temp_dir().join(format!("tm-draft-dir-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&dir).unwrap();
+        let warnings = discard(&dir);
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with(&format!("the draft {} was not removed: ", dir.display())),
+            "{warnings:?}"
+        );
+        assert_eq!(discard(&dir), Vec::<String>::new());
+    }
+
+    /// An editor whose draft becomes a directory, which cannot be removed
+    /// as a file.
+    fn stuck(text: &'static str) -> impl FnOnce(Draft<'_>) -> Result<Composed, Unwritten> {
+        move |draft| {
+            let composed = editing(text)(draft)?;
+            fs::remove_file(&composed.draft).unwrap();
+            fs::create_dir(&composed.draft).unwrap();
+            Ok(composed)
+        }
+    }
+
+    #[test]
+    fn a_draft_left_behind_is_warned_of_after_a_write_or_an_unchanged_save() {
+        for (preset, answer) in [(None, true), (Some(AREA), false)] {
+            let at = fixture();
+            if let Some(text) = preset {
+                fixture_scheme(&at, text);
+            }
+            let here = here::read_at(&at).unwrap();
+            let output = edit(&here, (Layer::Workspace, None), stuck(AREA), |_, _| {
+                Ok(answer)
+            })
+            .unwrap();
+            assert_eq!(output.warnings.len(), 1, "{:?}", output.warnings);
+            let warning = &output.warnings[0];
+            assert!(warning.starts_with("the draft "), "{warning}");
+            assert!(warning.contains(" was not removed: "), "{warning}");
+            let dir = warning["the draft ".len()..]
+                .split(" was not removed")
+                .next()
+                .unwrap();
+            fs::remove_dir(dir).unwrap();
+        }
     }
 
     #[test]
@@ -409,7 +490,7 @@ mod tests {
         let here = here::read_at(&at).unwrap();
         let gated = here::gated_scheme(["\"area\"", "", ""]);
         let mut shown = String::new();
-        edit(
+        let output = edit(
             &here,
             (Layer::Workspace, None),
             |draft| {
@@ -426,6 +507,7 @@ mod tests {
             },
         )
         .unwrap();
+        fs::remove_file(output.data["draft"].as_str().unwrap()).unwrap();
         assert!(
             shown.contains("TM: makes 1 Issue non-conforming"),
             "{shown}"
@@ -518,7 +600,7 @@ mod tests {
         fixture_scheme(&at, BROKEN);
         let (here, fault) = here::read_past_scheme_at(&at).unwrap();
         let mut shown = String::new();
-        edit(
+        let output = edit(
             &here,
             (Layer::Workspace, fault.as_ref()),
             editing(AREA),
@@ -528,6 +610,7 @@ mod tests {
             },
         )
         .unwrap();
+        fs::remove_file(output.data["draft"].as_str().unwrap()).unwrap();
         // Against the built-in Scheme, the repo's todo requirement would read
         // as this edit's.
         assert!(
