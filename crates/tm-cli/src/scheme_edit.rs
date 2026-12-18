@@ -103,14 +103,20 @@ fn edit(
     };
     views::editable(&path, here.snapshot.is_some(), false)
         .map_err(|why| CliError::new("not_written", why))?;
+    let start = match &was {
+        Some(was) => was.clone(),
+        None => starter(layer, &here::mapping(&here.found, &here.cwd).1),
+    };
     let draft = Draft {
-        start: was.as_deref().unwrap_or_default(),
+        start: &start,
         suffix: "toml",
         noun: "Scheme",
     };
     let Composed { text, draft } =
         compose(draft).map_err(|unwritten| kept(&file, &unwritten.why, unwritten.kept))?;
-    if was.as_deref() == Some(text.as_str()) {
+    let keep = |why: &str| kept(&file, why, Some(draft.clone()));
+    unchanged(&path, was.as_deref()).map_err(|why| keep(&why))?;
+    if text == start {
         let mut output = Output::new(
             format!("{file} is unchanged; wrote nothing\n"),
             json!({ "file": file, "written": false }),
@@ -118,8 +124,6 @@ fn edit(
         output.warnings = discard(&draft);
         return Ok(output);
     }
-    let keep = |why: &str| kept(&file, why, Some(draft.clone()));
-    unchanged(&path, was.as_deref()).map_err(|why| keep(&why))?;
     // Read again, as Issues may have changed while the editor was open.
     let read = scheme_check::scoped(here).map_err(|err| keep(&err.message))?;
     let after = replaced(&before, layer, (&draft, Some(&text)));
@@ -162,6 +166,31 @@ fn edit(
     let mut output = Output::new(format!("wrote {file}\n"), data);
     output.warnings = discard(&draft);
     Ok(output)
+}
+
+/// What a Scheme file that does not exist yet opens with: comments only, so
+/// saving it untouched is no change. `key` is the Project the directory maps
+/// to, whose tables `tm scheme show` lists there.
+fn starter(layer: Layer, key: &str) -> String {
+    match layer {
+        Layer::Repo => {
+            format!(
+                "# This repo's Scheme: each Project's tables go under [projects.KEY] and\n\
+                 # merge over the Workspace's by id. tm scheme show lists what is defined now.\n\
+                 #\n\
+                 # [projects.{key}.fields.area]\n\
+                 # type = \"number\"\n"
+            )
+        }
+        Layer::Workspace => {
+            "# This Workspace's Scheme: its tables merge over the built-in Scheme by\n\
+             # id. tm scheme show lists what is defined now.\n\
+             #\n\
+             # [fields.area]\n\
+             # type = \"number\"\n"
+                .to_owned()
+        }
+    }
 }
 
 /// Removes the draft, or says why it stays.
@@ -397,6 +426,131 @@ mod tests {
         edit(&here, (Layer::Repo, None), editing(text), |_, _| Ok(true)).unwrap();
         let path = at.cwd.join(scheme_file::REPO_FILE);
         assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+
+    #[test]
+    fn a_starter_is_comments_naming_the_directorys_project() {
+        let repo = starter(Layer::Repo, "XY");
+        assert!(repo.contains("# [projects.XY.fields.area]\n"), "{repo}");
+        for text in [repo, starter(Layer::Workspace, "XY")] {
+            assert!(text.lines().all(|line| line.starts_with('#')), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_directory_mapped_to_another_project_starts_on_that_project() {
+        let mut at = fixture();
+        let mut writer = open_at(&at).unwrap();
+        (writer
+            .store
+            .create_project(&tm_core::Actor::human("jace"), "WEB", "Web"))
+        .unwrap();
+        drop(writer);
+        let file = at.cwd.join(".config/tm.toml");
+        let mapped = fs::read_to_string(&file).unwrap()
+            + "\n[[paths]]\nprefix = \"web\"\nproject = \"WEB\"\n";
+        fs::write(&file, mapped).unwrap();
+        at.cwd = at.cwd.join("web");
+        fs::create_dir(&at.cwd).unwrap();
+        let here = here::read_at(&at).unwrap();
+        let mut started = String::new();
+        edit(
+            &here,
+            (Layer::Repo, None),
+            |draft| {
+                started = draft.start.to_owned();
+                tm_tui::compose_with("true", draft)
+            },
+            |_, _| panic!("asked about an untouched starter"),
+        )
+        .unwrap();
+        assert!(
+            started.contains("# [projects.WEB.fields.area]\n"),
+            "{started}"
+        );
+    }
+
+    #[test]
+    fn an_untouched_save_of_a_file_changed_meanwhile_is_refused() {
+        let at = fixture();
+        fixture_scheme(&at, AREA);
+        let here = here::read_at(&at).unwrap();
+        let path = workspace_file(&at);
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            |draft| {
+                fs::write(&path, "# by another hand\n").unwrap();
+                tm_tui::compose_with("true", draft)
+            },
+            |_, _| panic!("asked about an untouched save"),
+        ));
+        assert!(
+            err.message.contains("changed while it was open"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# by another hand\n");
+        fs::remove_file(err.details["draft"].as_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_opens_on_its_starter_and_quitting_writes_nothing() {
+        for (layer, table) in [
+            (Layer::Repo, "# [projects.TM.fields.area]\n"),
+            (Layer::Workspace, "# [fields.area]\n"),
+        ] {
+            let at = fixture();
+            let here = here::read_at(&at).unwrap();
+            let mut started = String::new();
+            let output = edit(
+                &here,
+                (layer, None),
+                |draft| {
+                    started = draft.start.to_owned();
+                    tm_tui::compose_with("true", draft)
+                },
+                |_, _| panic!("asked about an untouched starter"),
+            )
+            .unwrap();
+            assert!(started.contains(table), "{layer:?}: {started}");
+            assert!(output.text.ends_with("is unchanged; wrote nothing\n"));
+            assert_eq!(output.data["written"], false);
+            assert!(!at.cwd.join(scheme_file::REPO_FILE).exists());
+            assert!(!workspace_file(&at).exists());
+        }
+    }
+
+    #[test]
+    fn each_starters_example_resolves_once_uncommented() {
+        for layer in [Layer::Repo, Layer::Workspace] {
+            let at = fixture();
+            let here = here::read_at(&at).unwrap();
+            let uncomment = |draft: Draft<'_>| {
+                let text: String = (draft.start.lines())
+                    .map(|line| {
+                        line.strip_prefix("# [")
+                            .map_or(line.to_owned(), |rest| format!("[{rest}"))
+                    })
+                    .map(|line| {
+                        line.strip_prefix("# type")
+                            .map_or(line.clone(), |rest| format!("type{rest}"))
+                    })
+                    .map(|line| line + "\n")
+                    .collect();
+                let saved = at.cwd.join("saved.toml");
+                fs::write(&saved, text).unwrap();
+                tm_tui::compose_with(&format!("cp '{}'", saved.display()), draft)
+            };
+            let mut shown = String::new();
+            edit(&here, (layer, None), uncomment, |text, _| {
+                shown = text.to_owned();
+                Ok(true)
+            })
+            .unwrap();
+            assert!(shown.contains("+type = \"number\""), "{layer:?}: {shown}");
+            assert!(shown.contains("TM: no Issue changes"), "{layer:?}: {shown}");
+        }
     }
 
     #[test]
