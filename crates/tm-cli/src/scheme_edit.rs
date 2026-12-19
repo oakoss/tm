@@ -145,10 +145,17 @@ fn edit(
             }
         }
     };
+    let (baseline, after, next) = match (broken, layer) {
+        (Some(_), Layer::Workspace) => past_the_repo_file(here, (baseline, after)),
+        _ => (baseline, after, None),
+    };
     let (mut shown, mut data) =
         scheme_check::preview(here, &read, &baseline, &after).map_err(|err| keep(&err.message))?;
     if let Some((fault, against)) = against {
         shown.insert_str(0, &format!("{fault}\nso this compares with {against}:\n"));
+    }
+    if let Some(next) = next {
+        shown.insert_str(0, &next);
     }
     let diff = crate::diff::unified(name, was.as_deref(), &text);
     let yes = confirm(&format!("{diff}\n{shown}"), &format!("Write {file}?"))
@@ -213,6 +220,28 @@ fn replaced(before: &Texts, layer: Layer, (path, text): (&Path, Option<&str>)) -
     let mut after = before.clone();
     *layer.slot(&mut after) = (path.to_path_buf(), text.map(str::to_owned));
     after
+}
+
+/// A Workspace repair's `baseline` and `after` without the repo file when
+/// that fails too, so neither file waits on the other, with the line saying
+/// so. A repo repair never needs this: it is refused while the Workspace file
+/// fails, and the Workspace file resolves without the repo's.
+fn past_the_repo_file(
+    here: &Here,
+    (baseline, after): (Texts, Texts),
+) -> (Texts, Texts, Option<String>) {
+    let (mapped, _) = here::mapping(&here.found, &here.cwd);
+    let other = match after.resolve_all(&mapped) {
+        Err(other) if other.path != after.workspace.0 => other,
+        _ => return (baseline, after, None),
+    };
+    let without = |texts: &Texts| replaced(texts, Layer::Repo, (&other.path, None));
+    let next = format!(
+        "{other}\nso this previews without {repo}; writing leaves it failing: if this edit \
+         removed what it needs, answer no and put that back, else repair it next with tm scheme edit\n",
+        repo = Layer::Repo.name()
+    );
+    (without(&baseline), without(&after), Some(next))
 }
 
 /// `texts` with neither layer: the built-in Scheme.
@@ -890,6 +919,88 @@ mod tests {
             "{shown}"
         );
         assert_eq!(fs::read_to_string(workspace_file(&at)).unwrap(), repaired);
+    }
+
+    #[test]
+    fn two_broken_files_are_repaired_one_then_the_other() {
+        let at = fixture();
+        fixture_scheme(&at, BROKEN);
+        let repo_file = at.cwd.join(scheme_file::REPO_FILE);
+        fs::create_dir_all(repo_file.parent().unwrap()).unwrap();
+        fs::write(&repo_file, "[projects.TM.fields.size]\ntype = \"nope\"\n").unwrap();
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let mut shown = String::new();
+        edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing(AREA),
+            |text, _| {
+                shown = text.to_owned();
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert!(shown.contains("/.config/tm/scheme.toml:2: "), "{shown}");
+        let next = "\nso this previews without .config/tm/scheme.toml; writing leaves it failing: if this edit removed what it needs, answer no and put that back, else repair it next with tm scheme edit\n";
+        assert!(shown.contains(next), "{shown}");
+        let workspace = here.workspace.dir.join(scheme_file::WORKSPACE_FILE);
+        assert_eq!(fs::read_to_string(workspace).unwrap(), AREA);
+
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        assert!(
+            fault
+                .as_ref()
+                .unwrap()
+                .path
+                .ends_with(scheme_file::REPO_FILE)
+        );
+        let repaired = "[projects.TM.fields.size]\ntype = \"number\"\n";
+        edit(
+            &here,
+            (Layer::Repo, fault.as_ref()),
+            editing(repaired),
+            |_, _| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&repo_file).unwrap(), repaired);
+    }
+
+    #[test]
+    fn a_repair_dropping_what_the_repo_file_needs_shows_its_failure_before_asking() {
+        let at = fixture();
+        fixture_scheme(&at, &format!("[fields.owner]\ntype = \"text\"\n{BROKEN}"));
+        repo_todo_requires(&at, "owner");
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let mut shown = String::new();
+        let output = edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing(AREA),
+            |text, _| {
+                shown = text.to_owned();
+                Ok(false)
+            },
+        )
+        .unwrap();
+        fs::remove_file(output.data["draft"].as_str().unwrap()).unwrap();
+        assert!(shown.contains("requires field owner"), "{shown}");
+        assert!(shown.contains("put that back"), "{shown}");
+    }
+
+    #[test]
+    fn a_workspace_edit_that_breaks_the_repo_file_is_refused() {
+        let at = fixture();
+        fixture_scheme(&at, "[fields.owner]\ntype = \"text\"\n");
+        repo_todo_requires(&at, "owner");
+        let here = here::read_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, None),
+            editing(AREA),
+            |_, _| panic!("asked about an edit that breaks the repo file"),
+        ));
+        assert_eq!(err.code, "not_written");
+        fs::remove_file(err.details["draft"].as_str().unwrap()).unwrap();
     }
 
     #[test]
