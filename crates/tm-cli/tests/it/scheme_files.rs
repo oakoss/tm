@@ -1240,6 +1240,174 @@ fn a_pair_the_scheme_now_refuses_is_repaired_by_retyping_its_parent() {
 }
 
 #[test]
+fn a_new_issue_starts_from_its_types_description_template() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let template = "Steps:\n\nExpected:\n\nActual:\n";
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        format!("[types.bug]\nworkflow = \"default\"\ndescription_template = {template:?}\n"),
+    )
+    .unwrap();
+    let shown = tm(&scratch, &repo, &["--json", "scheme", "show", "bug"]);
+    assert_eq!(
+        data(&shown)["type"]["description_template"],
+        template,
+        "{shown:?}"
+    );
+    let shown = tm(&scratch, &repo, &["scheme", "show", "bug"]);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    let head = "type bug (bug) [from the Workspace's Scheme]: starts from a Description template\n\
+                Description template:\n  Steps:\n  \n  Expected:\n";
+    assert!(text.starts_with(head), "{text}");
+
+    let create = |args: &[&str]| {
+        let mut argv = vec!["--json", "create", "--title", "t"];
+        argv.extend_from_slice(args);
+        let made = tm(&scratch, &repo, &argv);
+        assert!(made.status.success(), "{made:?}");
+        data(&made)["fields"]["description"].clone()
+    };
+    assert_eq!(create(&["--type", "bug"]), template);
+    assert_eq!(
+        create(&["--type", "bug", "--set", "description=seen twice"]),
+        "seen twice"
+    );
+    assert_eq!(create(&["--type", "task"]), serde_json::Value::Null);
+
+    let primed = tm(&scratch, &repo, &["prime"]);
+    assert!(
+        String::from_utf8_lossy(&primed.stdout).contains("\n  description templates: bug ("),
+        "{primed:?}"
+    );
+}
+
+#[test]
+fn an_unfilled_template_does_not_meet_a_required_description() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        r#"
+[workflows.flow]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo", requires = ["description"] },
+  { id = "done", category = "done" },
+]
+
+[types.bug]
+workflow = "flow"
+description_template = "Steps:\n"
+"#,
+    )
+    .unwrap();
+    let unfilled = tm(
+        &scratch,
+        &repo,
+        &["--json", "create", "--type", "bug", "--title", "t"],
+    );
+    assert!(!unfilled.status.success(), "{unfilled:?}");
+    let refusal: serde_json::Value = serde_json::from_slice(&unfilled.stdout).unwrap();
+    assert_eq!(refusal["error"], "missing_fields", "{refusal}");
+    assert_eq!(refusal["fields"][0]["name"], "description", "{refusal}");
+
+    let filled = tm(
+        &scratch,
+        &repo,
+        &[
+            "create",
+            "--type",
+            "bug",
+            "--title",
+            "t",
+            "--set",
+            "description=Steps: run it",
+        ],
+    );
+    assert!(filled.status.success(), "{filled:?}");
+}
+
+#[test]
+fn an_unfilled_template_keeps_an_issue_out_of_a_status_requiring_a_description() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        r#"
+[workflows.flow]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "doing", category = "active", requires = ["description"] },
+  { id = "done", category = "done" },
+]
+
+[types.bug]
+workflow = "flow"
+description_template = "Steps:\n"
+"#,
+    )
+    .unwrap();
+    let made = tm(
+        &scratch,
+        &repo,
+        &["create", "--type", "bug", "--title", "t"],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let refusals = [
+        (
+            &["move", "TM-1", "doing"][..],
+            "cannot enter doing without description",
+        ),
+        (&["start", "TM-1"], "then start it again"),
+    ];
+    for (args, said) in refusals {
+        let refused = tm(&scratch, &repo, args);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{args:?}: {refused:?}");
+        assert!(stderr.contains(said), "{args:?}: {stderr}");
+    }
+    let piped = tm_piped(
+        &scratch,
+        &repo,
+        &["edit", "TM-1", "--set", "description=-"],
+        "Steps:\n",
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    let still = tm(&scratch, &repo, &["move", "TM-1", "doing"]);
+    assert!(
+        !still.status.success(),
+        "the template piped back is still unfilled: {still:?}"
+    );
+}
+
+#[test]
+fn a_templates_html_entity_is_not_blamed_on_the_creator() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[types.bug]\nworkflow = \"default\"\ndescription_template = \"R&amp;D\\n\"\n",
+    )
+    .unwrap();
+    let made = tm(
+        &scratch,
+        &repo,
+        &["create", "--type", "bug", "--title", "t"],
+    );
+    assert!(made.status.success(), "{made:?}");
+    assert!(
+        !String::from_utf8_lossy(&made.stderr).contains("escaped HTML"),
+        "{made:?}"
+    );
+}
+
+#[test]
 fn a_custom_type_follows_its_workflow_and_survives_its_removal() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);

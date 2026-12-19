@@ -350,6 +350,9 @@ pub struct IssueType {
     /// every field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fields: Option<Vec<String>>,
+    /// The Description template a new Issue of this type starts from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description_template: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -539,6 +542,7 @@ impl Scheme {
             workflow: "default".into(),
             parents: Parents::Any,
             fields: None,
+            description_template: None,
         })
         .collect();
         let priorities = [

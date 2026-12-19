@@ -1072,6 +1072,12 @@ fn scheme_type(layered: &Layered, wanted: &str) -> Result<Output, CliError> {
     });
     let mut text = type_line(issue_type, layered.type_origin(&issue_type.id));
     text.push('\n');
+    if let Some(template) = &issue_type.description_template {
+        let _ = writeln!(text, "Description template:");
+        for line in template.lines() {
+            let _ = writeln!(text, "  {}", output::printable(line));
+        }
+    }
     if let Some(workflow) = workflow {
         for line in workflow_lines(workflow, workflow_origin(workflow)) {
             let _ = writeln!(text, "{line}");
@@ -1106,7 +1112,9 @@ fn type_line(issue_type: &tm_core::scheme::IssueType, origin: Origin) -> String 
         tm_core::scheme::Parents::Any => None,
         tm_core::scheme::Parents::Listed(types) => Some(tm_core::scheme::parent_rule(types)),
     };
-    let listed: Vec<String> = fields.into_iter().chain(parents).collect();
+    let template = (issue_type.description_template.as_ref())
+        .map(|_| "starts from a Description template".to_owned());
+    let listed: Vec<String> = fields.into_iter().chain(parents).chain(template).collect();
     let listed = if listed.is_empty() {
         String::new()
     } else {

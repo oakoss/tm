@@ -286,6 +286,7 @@ expression: doc
       "total": 8
     },
     "scheme": {
+      "description_templates": [],
       "name": "default",
       "required": [
         "type",

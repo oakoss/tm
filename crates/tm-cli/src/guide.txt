@@ -70,6 +70,9 @@ Keep it current
   The description holds the current plan. Change it with
     tm edit KEY --set description=-      (reads the text from stdin)
     tm edit KEY --append description=-   (adds a paragraph at the end)
+  A type whose Scheme gives a Description template starts new Issues'
+  descriptions from it (prime lists them); fill it in with --set, which
+  replaces it, since --append leaves its empty headings above.
   Progress, what was learned and changes of plan go in comments, which
   keep a dated trail an edit would overwrite:
     tm comment KEY -                     (reads the text from stdin)

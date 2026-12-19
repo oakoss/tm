@@ -114,7 +114,13 @@ fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), C
     let create = &create;
     let new = new_issue(&scheme, create, parent);
     let mut warnings = identity.warnings.clone();
-    warnings.extend(fields::entity_warnings(&new.changes(&scheme)));
+    // Only what was given, not the type's Description template, which the
+    // creator did not write.
+    let given = NewIssue {
+        issue_type: None,
+        ..new.clone()
+    };
+    warnings.extend(fields::entity_warnings(&given.changes(&scheme)));
     let (ops, created) = match here.store.create(&identity.actor, project, &new) {
         Ok((written, created)) => (here.passing(written), created),
         Err(StoreError::MissingFields { fields, target, .. }) => {
