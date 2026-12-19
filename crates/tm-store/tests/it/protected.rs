@@ -1,5 +1,5 @@
 //! Protected fields: while a session holds a live Claim, another Agent's
-//! write to its Status or description is refused (ADR 0009).
+//! write to its Status, description or Checks is refused (ADR 0009).
 
 use serde_json::json;
 use tm_core::actor::SessionId;
@@ -57,6 +57,25 @@ fn held_by_s1(dir: &TempDir, clock: &ManualClock) -> (Store, Uuid) {
     let issue = new_issue(&mut store);
     store.take(&in_session("s1"), issue, Some(HOUR_MS)).unwrap();
     (store, issue)
+}
+
+#[test]
+fn another_agent_session_is_refused_the_checks() {
+    let dir = TempDir::new();
+    let (mut store, issue) = held_by_s1(&dir, &ManualClock::at(1_000));
+    let add = |writer: &Actor| Draft {
+        actor: writer.clone(),
+        ..draft(issue, Change::AddCheck { text: "x".into() })
+    };
+    let holder = passed(store.append_all(vec![add(&in_session("s1"))]).unwrap());
+    assert!(holder.is_empty(), "the holder's own write passes nothing");
+    let err = store.append_all(vec![add(&in_session("s2"))]).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Protected { field, .. } if field == "checks"),
+        "{err}"
+    );
+    let passed = passed(store.append_all(vec![add(&jace())]).unwrap());
+    assert_eq!(passed.len(), 1, "a person's write goes through past it");
 }
 
 #[test]

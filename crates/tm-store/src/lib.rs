@@ -236,7 +236,7 @@ pub enum StoreError {
     NoAgent { actor: String },
     #[error("Issue {issue} is held by {} for {}{}", holder.taker(), holder.on_behalf_of, holder.expires_ms.map_or_else(String::new, |ms| format!(", expiring at {ms} ms")))]
     AlreadyClaimed { issue: Named, holder: Box<Claim> },
-    #[error("Issue {issue}'s {field} is protected: {} holds it for {}{}", holder.taker(), holder.on_behalf_of, holder.expires_ms.map_or_else(String::new, |ms| format!(", expiring at {ms} ms")))]
+    #[error("Issue {issue} is protected ({field}): {} holds it for {}{}", holder.taker(), holder.on_behalf_of, holder.expires_ms.map_or_else(String::new, |ms| format!(", expiring at {ms} ms")))]
     Protected {
         issue: Named,
         field: String,

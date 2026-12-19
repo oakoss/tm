@@ -2,7 +2,8 @@
 
 use serde_json::json;
 use tm_core::Change;
-use tm_store::{CheckView, Draft};
+use tm_core::op::CHECKS_FIELD;
+use tm_store::{CheckView, Draft, WriteOptions};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -26,6 +27,10 @@ pub(crate) struct Check {
     /// Remove the Check with this id.
     #[arg(long, value_name = "ID", conflicts_with_all = ["text", "tick", "untick"])]
     remove: Option<String>,
+    /// Change Checks another Agent session's live Claim protects; only once
+    /// that session has stopped work on the Issue.
+    #[arg(long)]
+    force: bool,
 }
 
 enum Action {
@@ -41,12 +46,12 @@ pub(crate) fn run(args: Check) -> Result<Output, CliError> {
         (_, _, _, Some(id)) => Action::Remove(id),
         (text, ..) => Action::Add(text.unwrap_or_default()),
     };
-    here::write(|here| write(here, &args.issue, action))
+    here::write(|here| write(here, (&args.issue, args.force), action))
 }
 
 fn write(
     here: &mut Here,
-    reference: &str,
+    (reference, force): (&str, bool),
     action: Action,
 ) -> Result<(Output, Vec<String>), CliError> {
     let id = here.issue(reference)?;
@@ -54,10 +59,15 @@ fn write(
         .map(|view| view.project)
         .ok_or_else(|| CliError::new("not_found", format!("no Issue is {reference}")))?;
     let identity = here.writer()?;
+    let forced = |err| CliError::past_claim(err, "tm check --force");
     let checks = here.store.checks(id)?;
     let (change, verb) = match action {
         Action::Add(text) => {
             let stdin = text == "-";
+            // Before piped text is read, so a refusal keeps it.
+            (here.store)
+                .check_protected(&identity.actor, id, &[CHECKS_FIELD], force)
+                .map_err(forced)?;
             let text = if stdin {
                 fields::read_stdin_text("text")?
             } else {
@@ -109,13 +119,18 @@ fn write(
         Change::TickCheck { check, .. } | Change::RemoveCheck { check, .. } => Some(*check),
         _ => None,
     };
-    let written = here.store.append(Draft {
+    let draft = Draft {
         actor: identity.actor.clone(),
         project,
         subject: id,
         change,
-    })?;
-    let op = here.passing(written);
+    };
+    let options = WriteOptions {
+        force,
+        ..WriteOptions::default()
+    };
+    let written = here.store.write(vec![draft], &options).map_err(forced)?;
+    let op = here.passing(written).remove(0);
     let check = check.unwrap_or(op.op_id);
     let key = here.store.issue(id)?.and_then(|view| view.key);
     let shown = tm_store::shown_key(key.as_deref(), id);

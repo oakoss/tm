@@ -1,7 +1,9 @@
+use std::process::Stdio;
+
 use serde_json::Value;
 use tm_core::Actor;
 
-use crate::support::{Scratch, initialized, text, tm, tm_piped};
+use crate::support::{Scratch, doc, initialized, text, tm, tm_command, tm_piped};
 
 #[test]
 fn checks_are_added_ticked_removed_and_undone() {
@@ -73,6 +75,61 @@ fn checks_are_added_ticked_removed_and_undone() {
     ] {
         assert!(history.contains(&line), "{line}: {history}");
     }
+}
+
+#[test]
+fn a_claim_keeps_another_agent_session_off_the_checks() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "t")
+        .unwrap();
+    drop(store);
+    let in_session = |session: &str, args: &[&str]| {
+        tm_command()
+            .args(args)
+            .current_dir(&repo)
+            .env("TM_HOME", scratch.home())
+            .env("TM_ACTOR", "jace")
+            .env("TM_AGENT", "claude")
+            .env("TM_SESSION", session)
+            .env("GIT_CONFIG_GLOBAL", scratch.git_config())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = in_session("session-one-id", &["claim", "TM-1"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = in_session(
+        "session-one-id",
+        &["--json", "check", "TM-1", "holder's own"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let own = doc(&out)["data"]["check"]["id"]
+        .as_str()
+        .unwrap()
+        .replace('-', "");
+
+    // Refused before stdin is read, which would otherwise be blank here.
+    let out = in_session("session-two-id", &["--json", "check", "TM-1", "-"]);
+    assert_eq!(doc(&out)["error"], "already_claimed", "{out:?}");
+    let out = in_session("session-two-id", &["check", "TM-1", "--untick", &own]);
+    assert_eq!(text(&out.stdout), "TM-1: nothing changed\n", "{out:?}");
+
+    let out = in_session("session-two-id", &["--json", "check", "TM-1", "other"]);
+    assert_eq!(doc(&out)["error"], "already_claimed", "{out:?}");
+    let message = doc(&out)["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("tm check --force writes it anyway"),
+        "{message}"
+    );
+    let out = in_session("session-two-id", &["check", "TM-1", "other", "--force"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let human = tm(&scratch, &repo, &["check", "TM-1", "from jace"]);
+    assert!(human.status.success(), "{human:?}");
+    assert!(text(&human.stderr).contains("session-one-id"), "{human:?}");
 }
 
 #[test]

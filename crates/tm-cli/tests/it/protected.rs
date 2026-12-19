@@ -1,5 +1,5 @@
 //! Protected fields: while one Agent session holds a live Claim, another
-//! session's write to the Issue's Status or description is refused unless it
+//! session's write to the Issue's Status, description or Checks is refused unless it
 //! says `--force`, and a human's goes through with a warning (ADR 0009).
 
 use std::path::{Path, PathBuf};
