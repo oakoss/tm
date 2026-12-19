@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tm_core::Actor;
 use tm_store::workspace::{RepoFile, Workspace};
 
 use crate::support::{Scratch, fixture, initialized, text, tm};
@@ -303,6 +304,93 @@ fn a_change_that_cannot_be_checked_yet_is_told_once_it_can() {
         after.contains(&format!("{NOTICE}: 1 new Violation on 1 Issue")),
         "{after}"
     );
+}
+
+#[test]
+fn a_change_that_arrives_with_a_dropped_project_is_told() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_scheme(&scratch, &repo);
+    fs::write(&scheme, chore_scheme("")).unwrap();
+    let out = tm(
+        &scratch,
+        &repo,
+        &["create", "--type", "chore", "--title", "t"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let file = repo.join(".config/tm.toml");
+    let mapped = fs::read_to_string(&file).unwrap();
+    let repo_scheme = repo.join(".config/tm/scheme.toml");
+    fs::create_dir_all(repo_scheme.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        format!("{mapped}\n[[paths]]\nprefix = \"tui\"\nproject = \"TUI\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        &repo_scheme,
+        "[projects.TUI.fields.size]\ntype = \"number\"\n",
+    )
+    .unwrap();
+    assert!(listed(&scratch, &repo).contains(NOTICE));
+    fs::write(&file, mapped).unwrap();
+    fs::remove_file(&repo_scheme).unwrap();
+    fs::write(&scheme, chore_scheme("\"area\"")).unwrap();
+    let after = listed(&scratch, &repo);
+    assert!(
+        after.contains(&format!("{NOTICE}: 1 new Violation on 1 Issue")),
+        "{after}"
+    );
+}
+
+#[test]
+fn a_new_project_key_is_judged_by_the_tables_it_had() {
+    let loosened = "[projects.TM.workflows.flow]\nstart = \"todo\"\nstatuses = [\n  { id = \"todo\", category = \"todo\" },\n  { id = \"done\", category = \"done\" },\n]\n";
+    for moved in [false, true] {
+        let scratch = Scratch::new();
+        let (repo, mut store, project) = initialized(&scratch);
+        store
+            .rename_project(&Actor::human("jace"), project, Some("NEW"), None)
+            .unwrap();
+        drop(store);
+        fs::write(workspace_scheme(&scratch, &repo), chore_scheme("\"area\"")).unwrap();
+        let repo_scheme = repo.join(".config/tm/scheme.toml");
+        fs::create_dir_all(repo_scheme.parent().unwrap()).unwrap();
+        fs::write(&repo_scheme, loosened).unwrap();
+        let out = tm(
+            &scratch,
+            &repo,
+            &["create", "--type", "chore", "--title", "t"],
+        );
+        assert!(out.status.success(), "{out:?}");
+        listed(&scratch, &repo);
+        let file = repo.join(".config/tm.toml");
+        let mapped = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            mapped.replace("project = \"TM\"", "project = \"NEW\""),
+        )
+        .unwrap();
+        if moved {
+            fs::write(
+                &repo_scheme,
+                loosened.replace("projects.TM", "projects.NEW"),
+            )
+            .unwrap();
+        } else {
+            fs::remove_file(&repo_scheme).unwrap();
+        }
+        let after = listed(&scratch, &repo);
+        if moved {
+            assert!(!after.contains(NOTICE), "{after}");
+        } else {
+            assert!(
+                after.contains(&format!("{NOTICE}: 1 new Violation on 1 Issue")),
+                "{after}"
+            );
+        }
+    }
 }
 
 #[test]

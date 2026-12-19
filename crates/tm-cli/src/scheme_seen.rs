@@ -5,10 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tm_core::Scheme;
+use tm_store::StoreError;
 use tm_store::scheme_file::{self, Texts};
 
 use crate::doctor::{self, Unchecked};
@@ -146,26 +149,46 @@ fn record(dir: &Path, book: &Book) {
     }
 }
 
+/// What each mapped Project ends up with in `texts`, found by Project as the
+/// preview finds it, so tables under a key since retired still count; `None`
+/// when `texts` do not resolve.
+fn effective(
+    here: &Here,
+    (mapped, key): (&[&str], &str),
+    texts: &Texts,
+) -> Result<Option<Vec<Arc<Scheme>>>, StoreError> {
+    let Ok(all) = texts.resolve_as_read(mapped) else {
+        return Ok(None);
+    };
+    let schemes = here::by_project(&here.store, (all.clone(), key.to_owned()))?;
+    (mapped.iter())
+        .map(|key| {
+            Ok(match here.store.project_by_key(key)? {
+                Some(project) => Arc::clone(schemes.of(project)),
+                None => Arc::new(all.clone().of(key).scheme),
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
 /// What `before` turned into `after` comes to: `Same` also when `before` no
 /// longer resolves, so it is replaced.
 fn changed(here: &Here, before: &Texts, after: &Texts) -> Change {
-    let (mapped, _) = here::mapping(&here.found, &here.cwd);
-    // What each mapped Project ends up with, whichever file says it.
-    let effective = |texts: &Texts| {
-        let all = texts.resolve_all(&mapped)?;
-        Ok::<_, scheme_file::SchemeFileError>(
-            (mapped.iter())
-                .map(|key| all.clone().of(key).scheme)
-                .collect::<Vec<_>>(),
-        )
+    let (mapped, key) = here::mapping(&here.found, &here.cwd);
+    let (Ok(was), Ok(now)) = (
+        effective(here, (&mapped, &key), before),
+        effective(here, (&mapped, &key), after),
+    ) else {
+        return Change::Unchecked(None);
     };
-    let Ok(resolved) = effective(before) else {
+    let Some(was) = was else {
         return Change::Same;
     };
-    match effective(after) {
-        Ok(now) if now == resolved => return Change::Same,
-        Ok(_) => {}
-        Err(_) => return Change::Unchecked(None),
+    match now {
+        Some(now) if now == was => return Change::Same,
+        Some(_) => {}
+        None => return Change::Unchecked(None),
     }
     let read = match doctor::scoped(here) {
         Ok(read) => read,
