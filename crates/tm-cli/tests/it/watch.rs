@@ -126,6 +126,24 @@ fn a_write_elsewhere_prints_the_list_again_as_one_document_a_line() {
 }
 
 #[test]
+fn a_watch_leaves_a_scheme_change_for_a_command_someone_reads() {
+    let scratch = Scratch::new();
+    let (repo, _store, _project) = initialized(&scratch);
+    create(&scratch, &repo, "a");
+    let scheme = store_path(&scratch).with_file_name("scheme.toml");
+    fs::write(&scheme, "[fields.area]\ntype = \"number\"\n").unwrap();
+    let watching = Watching::start(&scratch, &repo, &["--json", "list", "--watch"]);
+    assert_eq!(keys(&watching.next()), ["TM-1"]);
+    drop(watching);
+    let listed = tm(&scratch, &repo, &["list"]);
+    assert!(
+        String::from_utf8_lossy(&listed.stderr)
+            .contains("the Scheme changed since tm last read it here"),
+        "{listed:?}"
+    );
+}
+
+#[test]
 fn a_startup_warning_comes_in_the_first_document_only() {
     let scratch = Scratch::new();
     let (repo, _store, _project) = initialized(&scratch);

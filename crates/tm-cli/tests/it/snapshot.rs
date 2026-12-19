@@ -110,6 +110,34 @@ fn restoring_an_export_publishes_into_a_new_or_existing_workspace() {
     assert_eq!(titles(&path, workspace), ["one"], "existing Workspace");
 }
 
+#[test]
+fn a_snapshot_reader_leaves_a_scheme_change_for_a_read_that_can_record_it() {
+    const NOTICE: &str = "the Scheme changed since tm last read it here";
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    let (path, _) = snapshot(&scratch, &store);
+    drop(store);
+    create(&scratch, &repo);
+    let dir = path.parent().unwrap().to_path_buf();
+    let warnings = || {
+        let out = tm(&scratch, &repo, &["--json", "list"]);
+        assert!(out.status.success(), "{out:?}");
+        doc(&out)["warnings"].to_string()
+    };
+    assert!(!warnings().contains(NOTICE));
+    fs::write(
+        dir.join("scheme.toml"),
+        "[fields.area]\ntype = \"number\"\n",
+    )
+    .unwrap();
+    unwritable(&dir, || {
+        let read = warnings();
+        assert!(read.contains("read from the Snapshot"), "{read}");
+        assert!(!read.contains(NOTICE), "{read}");
+    });
+    assert!(warnings().contains(NOTICE));
+}
+
 /// Runs `test` with the Workspace's directory and store unwritable, then
 /// makes them writable again so the scratch directory can be removed.
 fn unwritable(dir: &std::path::Path, test: impl FnOnce()) {

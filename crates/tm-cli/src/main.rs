@@ -40,6 +40,7 @@ mod recover;
 mod scan;
 mod scheme_check;
 mod scheme_edit;
+mod scheme_seen;
 mod session;
 mod setup;
 mod shortlist;
@@ -722,6 +723,9 @@ fn main() -> ExitCode {
         };
         return output::finish(false, result, &[]);
     }
+    if someone_reads(cli.command.as_ref()) {
+        scheme_seen::read_by_someone();
+    }
     match cli.command {
         Some(Command::List {
             filter,
@@ -825,6 +829,20 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Import { file, dry_run, .. }) => export::import(&file, dry_run),
         Some(Command::Rebuild) => export::rebuild(),
     }
+}
+
+/// Whether someone reads `command`'s output; hooks return before this.
+fn someone_reads(command: Option<&Command>) -> bool {
+    !matches!(
+        command,
+        Some(
+            Command::Heartbeat { .. }
+                | Command::Tui
+                | Command::List { watch: true, .. }
+                | Command::Ready { watch: true, .. }
+                | Command::Claims { watch: true }
+        )
+    )
 }
 
 /// Help and the version asked for are output, not errors; anything else clap

@@ -163,6 +163,7 @@ fn edit(
         return Ok(Output::new(text, data));
     }
     written(&path, was.as_deref(), &text).map_err(|why| keep(&why))?;
+    crate::scheme_seen::seen(here, layer, was.as_deref());
     let mut output = Output::new(format!("wrote {file}\n"), data);
     output.warnings = discard(&draft);
     Ok(output)
@@ -296,6 +297,13 @@ mod tests {
     fn a_yes_writes_the_edit_after_showing_its_diff_and_preview() {
         let at = fixture();
         let here = here::read_at(&at).unwrap();
+        let book = here.workspace.dir.join("schemes-seen.json");
+        let other = here.workspace.dir.display().to_string();
+        let seeded = serde_json::json!({
+            &other: { "workspace": null, "repo": "its own" },
+            "/no/such/checkout": { "workspace": null, "repo": null },
+        });
+        fs::write(&book, seeded.to_string()).unwrap();
         let mut shown = String::new();
         let output = edit(&here, (Layer::Workspace, None), editing(AREA), |text, _| {
             shown = text.to_owned();
@@ -309,6 +317,13 @@ mod tests {
         assert!(output.text.starts_with("wrote "), "{}", output.text);
         assert_eq!(output.data["written"], true);
         assert_eq!(output.data["projects"][0]["project"], "TM");
+        let book: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(book).unwrap()).unwrap();
+        let dir = here.found.dir.display().to_string();
+        assert_eq!(book[&dir]["workspace"], AREA, "{book}");
+        assert_eq!(book[&other]["workspace"], serde_json::Value::Null, "{book}");
+        assert_eq!(book[&other]["repo"], "its own", "{book}");
+        assert_eq!(book["/no/such/checkout"], serde_json::Value::Null, "{book}");
     }
 
     #[test]
@@ -416,6 +431,59 @@ mod tests {
             err.message
         );
         assert_eq!(fs::read_to_string(workspace_file(&at)).unwrap(), AREA);
+    }
+
+    #[test]
+    fn a_repo_edit_moves_this_directorys_record_only_from_the_old_text() {
+        const OLD: &str = "[projects.TM.fields.size]\ntype = \"number\"\n";
+        const NEW: &str = "[projects.TM.fields.area]\ntype = \"number\"\n";
+        for (held, kept) in [(OLD, None), ("older", Some("older"))] {
+            let at = fixture();
+            let file = at.cwd.join(scheme_file::REPO_FILE);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, OLD).unwrap();
+            let here = here::read_at(&at).unwrap();
+            let dir = here.found.dir.display().to_string();
+            let book = here.workspace.dir.join("schemes-seen.json");
+            let seeded = serde_json::json!({ &dir: { "workspace": "its own", "repo": held } });
+            fs::write(&book, seeded.to_string()).unwrap();
+            edit(&here, (Layer::Repo, None), editing(NEW), |_, _| Ok(true)).unwrap();
+            let book: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(book).unwrap()).unwrap();
+            assert_eq!(book[&dir]["repo"], kept.unwrap_or(NEW), "{held}: {book}");
+            assert_eq!(book[&dir]["workspace"], "its own", "{held}: {book}");
+        }
+    }
+
+    #[test]
+    fn a_workspace_edit_moves_this_directorys_record_only_from_the_old_text() {
+        const OLD: &str = "[fields.size]\ntype = \"number\"\n";
+        for (held, kept) in [(OLD, None), ("older", Some("older"))] {
+            let at = fixture();
+            fixture_scheme(&at, OLD);
+            let here = here::read_at(&at).unwrap();
+            let dir = here.found.dir.display().to_string();
+            let other = here.workspace.dir.display().to_string();
+            let book = here.workspace.dir.join("schemes-seen.json");
+            let seeded = serde_json::json!({
+                &dir: { "workspace": held, "repo": "not yet told" },
+                &other: { "workspace": OLD, "repo": null },
+            });
+            fs::write(&book, seeded.to_string()).unwrap();
+            edit(&here, (Layer::Workspace, None), editing(AREA), |_, _| {
+                Ok(true)
+            })
+            .unwrap();
+            let book: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(book).unwrap()).unwrap();
+            assert_eq!(
+                book[&dir]["workspace"],
+                kept.unwrap_or(AREA),
+                "{held}: {book}"
+            );
+            assert_eq!(book[&dir]["repo"], "not yet told", "{held}: {book}");
+            assert_eq!(book[&other]["workspace"], OLD, "{held}: {book}");
+        }
     }
 
     #[test]
