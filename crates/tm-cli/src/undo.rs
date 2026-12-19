@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
-use tm_core::op::{CHECK_DONE_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD};
+use tm_core::op::{
+    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
+};
 use tm_core::{Actor, link};
 use tm_store::{Restore, StoreError, Target, UndoPlan, WriteOptions};
 use uuid::Uuid;
@@ -283,6 +285,10 @@ fn describe(
             };
             let check = Uuid::parse_str(elem).map_or_else(|_| elem.to_owned(), short);
             format!("{issue} Check {check}: {change}")
+        }
+        (field, Some(elem)) if field == CHECK_TEXT_FIELD => {
+            let check = Uuid::parse_str(elem).map_or_else(|_| elem.to_owned(), short);
+            format!("{issue} Check {check}: text restored")
         }
         (field, Some(elem)) => {
             let change = if present { "added" } else { "removed" };

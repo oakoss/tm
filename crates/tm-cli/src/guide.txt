@@ -81,7 +81,8 @@ Keep it current
   Checks show when the work is done, ticked by hand:
     tm check KEY TEXT                    (adds one; tm show lists them)
     tm check KEY --tick CHECK            (by the id tm show prints;
-                                          --untick and --remove too)
+                                          --untick, --remove and
+                                          --edit CHECK TEXT too)
   To name someone in a comment, description, question or answer, write @
   and their email, its local part or a word of their name, as in @kim;
   it is saved as a mention and shown by name. A word that names several

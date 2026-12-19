@@ -135,6 +135,11 @@ pub enum Change {
         check: Uuid,
         done: bool,
     },
+    /// Replaces a Check's text; the text it had stays in the log.
+    EditCheck {
+        check: Uuid,
+        text: String,
+    },
     /// Removes a Check, or brings it back; it stays in the log.
     RemoveCheck {
         check: Uuid,
@@ -236,6 +241,9 @@ pub const CHECKS_FIELD: &str = "checks";
 /// [`CHECKS_FIELD`] so a tick and a removal never decide each other.
 pub const CHECK_DONE_FIELD: &str = "check_done";
 
+/// The field an edit of a Check's text is filed under, one element per Check.
+pub const CHECK_TEXT_FIELD: &str = "check_text";
+
 /// A take applies only while the Issue's current Claim is still `prev`, and
 /// a release only while it is still `claim`, so server order decides between
 /// concurrent ones.
@@ -302,6 +310,7 @@ impl Change {
             Self::EditComment { .. } => "edit_comment",
             Self::AddCheck { .. } => "add_check",
             Self::TickCheck { .. } => "tick_check",
+            Self::EditCheck { .. } => "edit_check",
             Self::RemoveCheck { .. } => "remove_check",
             Self::Link { .. } => "link",
             Self::Claim { .. } => "claim",
@@ -344,6 +353,7 @@ impl Change {
             | Self::EditComment { .. }
             | Self::AddCheck { .. }
             | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
@@ -363,6 +373,7 @@ impl Change {
             Self::Retract { .. } => Some(COMMENTS_FIELD),
             Self::EditComment { .. } => Some(COMMENT_BODY_FIELD),
             Self::TickCheck { .. } => Some(CHECK_DONE_FIELD),
+            Self::EditCheck { .. } => Some(CHECK_TEXT_FIELD),
             Self::RemoveCheck { .. } => Some(CHECKS_FIELD),
             Self::SetShortlist { field, .. } => Some(field.as_str()),
             Self::SetMemory { field, .. } => Some(field.as_str()),
@@ -396,9 +407,9 @@ impl Change {
             Self::Retract { comment, .. } | Self::EditComment { comment, .. } => {
                 Some(Cow::Owned(comment.to_string()))
             }
-            Self::TickCheck { check, .. } | Self::RemoveCheck { check, .. } => {
-                Some(Cow::Owned(check.to_string()))
-            }
+            Self::TickCheck { check, .. }
+            | Self::EditCheck { check, .. }
+            | Self::RemoveCheck { check, .. } => Some(Cow::Owned(check.to_string())),
             Self::ShortlistActor { actor, .. } => Some(Cow::Borrowed(actor)),
             Self::Create
             | Self::SetField { .. }
@@ -925,6 +936,10 @@ pub(crate) mod tests {
             Change::TickCheck {
                 check: Uuid::nil(),
                 done: true,
+            },
+            Change::EditCheck {
+                check: Uuid::nil(),
+                text: "tests pass on CI".into(),
             },
             Change::RemoveCheck {
                 check: Uuid::nil(),

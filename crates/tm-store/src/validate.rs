@@ -195,6 +195,7 @@ pub(crate) fn check(
         }
         change @ (Change::AddCheck { .. }
         | Change::TickCheck { .. }
+        | Change::EditCheck { .. }
         | Change::RemoveCheck { .. }) => check_check(tx, issue_id, change),
         Change::Link {
             link_type,
@@ -258,7 +259,7 @@ fn comment_author(
 /// A new Check needs text; a tick or removal names one on this Issue.
 fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<Change, StoreError> {
     let check = match &change {
-        Change::AddCheck { text } if text.trim().is_empty() => {
+        Change::AddCheck { text } | Change::EditCheck { text, .. } if text.trim().is_empty() => {
             return Err(StoreError::Invalid {
                 field: CHECKS_FIELD.into(),
                 reason: "a Check needs text".into(),
@@ -266,7 +267,9 @@ fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<C
             });
         }
         Change::AddCheck { .. } => return Ok(change),
-        Change::TickCheck { check, .. } | Change::RemoveCheck { check, .. } => *check,
+        Change::TickCheck { check, .. }
+        | Change::EditCheck { check, .. }
+        | Change::RemoveCheck { check, .. } => *check,
         other => unreachable!("{} is no Check operation", other.kind()),
     };
     let found = tx

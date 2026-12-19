@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::kind::{UNDO_REFUSED_KINDS, Undo};
 use tm_core::op::{
-    CHECK_DONE_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction,
+    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
+    ClaimAction,
 };
 use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
 use uuid::Uuid;
@@ -695,7 +696,9 @@ fn restore(
     }
     let prior = match prior {
         Some(op) => Some(op.change),
-        None if field == COMMENT_BODY_FIELD => Some(first_text(conn, elem)?),
+        None if field == COMMENT_BODY_FIELD || field == CHECK_TEXT_FIELD => {
+            Some(first_text(conn, elem)?)
+        }
         None => None,
     };
     // A comment or Check the batch wrote has no earlier state; the batch's
@@ -727,7 +730,7 @@ fn restore(
     Ok(())
 }
 
-/// The text a comment was written with, as the edit that restores it.
+/// The text a comment or Check was written with, as the edit that restores it.
 fn first_text(conn: &Connection, elem: &str) -> Result<Change, StoreError> {
     let comment = Uuid::parse_str(elem)
         .map_err(|_| StoreError::Corrupt(format!("comment element {elem:?}")))?;
@@ -743,8 +746,12 @@ fn first_text(conn: &Connection, elem: &str) -> Result<Change, StoreError> {
         })?;
     match serde_json::from_str(&payload) {
         Ok(Change::Comment { body }) => Ok(Change::EditComment { comment, body }),
+        Ok(Change::AddCheck { text }) => Ok(Change::EditCheck {
+            check: comment,
+            text,
+        }),
         _ => Err(StoreError::Corrupt(format!(
-            "an edit names {comment}, which is no comment"
+            "an edit names {comment}, which is no comment or Check"
         ))),
     }
 }
@@ -805,6 +812,21 @@ fn current_state(
             })?;
         return Ok(Value::String(body));
     }
+    if field == CHECK_TEXT_FIELD {
+        let check = Uuid::parse_str(elem)
+            .map_err(|_| StoreError::Corrupt(format!("Check element {elem:?}")))?;
+        let text: String = conn
+            .query_row(
+                "SELECT text FROM checks WHERE op_id = ?1 AND issue_id = ?2",
+                params![check.as_bytes(), issue.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("an edit names {check}, no Check of {issue}"))
+            })?;
+        return Ok(Value::String(text));
+    }
     if !elem.is_empty() {
         let present: Option<bool> = conn
             .query_row(
@@ -858,6 +880,13 @@ fn inverse(
         Some(change @ Change::Retract { retracted, .. }) => (json!(retracted), change),
         Some(change @ Change::TickCheck { done, .. }) => (json!(done), change),
         Some(change @ Change::RemoveCheck { removed, .. }) => (json!(removed), change),
+        Some(Change::EditCheck { check, text }) => (
+            json!(text),
+            Change::EditCheck {
+                check,
+                text: text.clone(),
+            },
+        ),
         Some(Change::EditComment { comment, body }) => (
             json!(body),
             Change::EditComment {

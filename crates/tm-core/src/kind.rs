@@ -41,6 +41,7 @@ impl Change {
             | Self::EditComment { .. }
             | Self::AddCheck { .. }
             | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::SetShortlist { .. }
@@ -93,6 +94,7 @@ impl Change {
             | Self::EditComment { .. }
             | Self::AddCheck { .. }
             | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::CreateProject { .. }
@@ -125,6 +127,7 @@ impl Change {
             | Self::Retract { .. }
             | Self::AddCheck { .. }
             | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
@@ -160,6 +163,7 @@ impl Change {
             | Self::EditComment { .. }
             | Self::AddCheck { .. }
             | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }

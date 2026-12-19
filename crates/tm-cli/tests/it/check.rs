@@ -64,6 +64,36 @@ fn checks_are_added_ticked_removed_and_undone() {
         "removed and brought back: {checks}"
     );
 
+    let edited = json(&["check", "TM-1", "--edit", end, "tests pass on CI"]);
+    assert_eq!(
+        edited["data"]["check"]["text"], "tests pass on CI",
+        "{edited}"
+    );
+    let same = tm(
+        &scratch,
+        &repo,
+        &["check", "TM-1", "--edit", end, "tests pass on CI"],
+    );
+    assert_eq!(text(&same.stdout), "TM-1: nothing changed\n", "{same:?}");
+    let undone = json(&["undo", edited["data"]["batch"].as_str().unwrap()]);
+    assert_eq!(
+        undone["data"]["restored"][0]["from"], "tests pass on CI",
+        "{undone}"
+    );
+    for flag in ["--tick", "--untick", "--remove"] {
+        let both = tm(
+            &scratch,
+            &repo,
+            &["check", "TM-1", "--edit", end, flag, end],
+        );
+        assert_eq!(both.status.code(), Some(2), "--edit with {flag}: {both:?}");
+    }
+    let checks = json(&["show", "TM-1"])["data"]["checks"].clone();
+    assert_eq!(
+        checks[0]["text"], "tests pass",
+        "the first text is back: {checks}"
+    );
+
     let history = tm(&scratch, &repo, &["history", "TM-1"]);
     let history = text(&history.stdout);
     for line in [
@@ -72,6 +102,7 @@ fn checks_are_added_ticked_removed_and_undone() {
         format!("unticked Check {end}"),
         format!("removed Check {end}"),
         format!("brought back Check {end}"),
+        format!("edited Check {end}: tests pass on CI"),
     ] {
         assert!(history.contains(&line), "{line}: {history}");
     }
@@ -130,6 +161,16 @@ fn a_claim_keeps_another_agent_session_off_the_checks() {
     let human = tm(&scratch, &repo, &["check", "TM-1", "from jace"]);
     assert!(human.status.success(), "{human:?}");
     assert!(text(&human.stderr).contains("session-one-id"), "{human:?}");
+    let human = tm(
+        &scratch,
+        &repo,
+        &["check", "TM-1", "--edit", &own, "jace's words"],
+    );
+    assert!(human.status.success(), "{human:?}");
+    assert!(
+        text(&human.stderr).contains("session-one-id"),
+        "an edit warns too: {human:?}"
+    );
 }
 
 #[test]

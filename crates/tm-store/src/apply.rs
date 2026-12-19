@@ -11,7 +11,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as Json;
 use tm_core::notification::Site;
 use tm_core::op::{
-    CHECK_DONE_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction, OpError,
+    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
+    ClaimAction, OpError,
 };
 use tm_core::scheme::priority_rank;
 use tm_core::{Change, Hlc, Op, ProjectId, Subject, link};
@@ -195,6 +196,7 @@ pub(crate) fn apply(
         change @ (Change::EditComment { .. }
         | Change::AddCheck { .. }
         | Change::TickCheck { .. }
+        | Change::EditCheck { .. }
         | Change::RemoveCheck { .. }) => {
             if let Some(reason) = refusable(tx, op, change, site, &version)? {
                 return Ok(Some(reason));
@@ -369,10 +371,11 @@ fn apply_check(
     change: Change,
     version: &Version,
 ) -> Result<Option<String>, StoreError> {
-    let (field, column, check, value) = match change {
-        Change::AddCheck { text } => return add_check(tx, op, &text).map(|()| None),
-        Change::TickCheck { check, done } => (CHECK_DONE_FIELD, "done", check, done),
-        Change::RemoveCheck { check, removed } => (CHECKS_FIELD, "removed", check, removed),
+    let check = match &change {
+        Change::AddCheck { text } => return add_check(tx, op, text).map(|()| None),
+        Change::TickCheck { check, .. }
+        | Change::EditCheck { check, .. }
+        | Change::RemoveCheck { check, .. } => *check,
         other => unreachable!("{} is no Check operation", other.kind()),
     };
     // Read from the log, which holds the Check even before replay reaches
@@ -387,7 +390,21 @@ fn apply_check(
     if on.is_some_and(|on| on != op.subject.as_bytes()) {
         return Ok(Some(format!("Check {check} is on another Issue")));
     }
-    check_state(tx, op.subject, (field, column), check, value, version)?;
+    let flag = |on: bool| (on, SqlValue::Integer(on.into()));
+    let (field, column, (present, value)) = match change {
+        Change::TickCheck { done, .. } => (CHECK_DONE_FIELD, "done", flag(done)),
+        Change::RemoveCheck { removed, .. } => (CHECKS_FIELD, "removed", flag(removed)),
+        Change::EditCheck { text, .. } => (CHECK_TEXT_FIELD, "text", (true, SqlValue::Text(text))),
+        other => unreachable!("{} is no Check operation", other.kind()),
+    };
+    check_state(
+        tx,
+        op.subject,
+        (field, column),
+        check,
+        (present, value),
+        version,
+    )?;
     Ok(None)
 }
 
@@ -409,6 +426,32 @@ fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError
             op.op_id.to_string(),
         ],
     )?;
+    // The text of an edit that replayed before it.
+    let edit: Option<String> = tx
+        .query_row(
+            "SELECT o.payload FROM field_versions v JOIN ops o ON o.op_id = v.op_id
+             WHERE v.issue_id = ?1 AND v.field = ?2 AND v.elem = ?3",
+            params![
+                op.subject.as_bytes(),
+                CHECK_TEXT_FIELD,
+                op.op_id.to_string()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = edit else {
+        return Ok(());
+    };
+    let Ok(Change::EditCheck { text, .. }) = serde_json::from_str(&payload) else {
+        return Err(StoreError::Corrupt(format!(
+            "the edit of Check {} is no edit",
+            op.op_id
+        )));
+    };
+    tx.execute(
+        "UPDATE checks SET text = ?1 WHERE op_id = ?2",
+        params![text, op.op_id.as_bytes()],
+    )?;
     Ok(())
 }
 
@@ -419,14 +462,14 @@ fn check_state(
     issue_id: Uuid,
     (field, column): (&str, &str),
     check: Uuid,
-    value: bool,
+    (present, value): (bool, SqlValue),
     version: &Version,
 ) -> Result<(), StoreError> {
     let elem = check.to_string();
     if !wins(tx, issue_id, field, &elem, version)? {
         return Ok(());
     }
-    record(tx, issue_id, field, &elem, value, version)?;
+    record(tx, issue_id, field, &elem, present, version)?;
     tx.execute(
         &format!("UPDATE checks SET {column} = ?1 WHERE op_id = ?2 AND issue_id = ?3"),
         params![value, check.as_bytes(), issue_id.as_bytes()],

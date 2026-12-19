@@ -270,6 +270,9 @@ fn check_line(op_id: Uuid, change: &Change) -> String {
             let word = if *removed { "removed" } else { "brought back" };
             format!("{word} Check {}", short(*check))
         }
+        Change::EditCheck { check, text } => {
+            printable(&format!("edited Check {}: {text}", short(*check)))
+        }
         other => other.kind().to_owned(),
     }
 }
@@ -363,6 +366,7 @@ fn describe(
         Change::Retract { .. }
         | Change::AddCheck { .. }
         | Change::TickCheck { .. }
+        | Change::EditCheck { .. }
         | Change::RemoveCheck { .. }
         | Change::CreateProject { .. }
         | Change::RenameProject { .. }

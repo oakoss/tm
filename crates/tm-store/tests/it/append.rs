@@ -882,6 +882,28 @@ fn a_replayed_tick_of_another_issues_check_is_not_applied() {
 }
 
 #[test]
+fn an_edit_that_replays_before_its_check_gives_it_its_text() {
+    let dir = TempDir::new();
+    let store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = Uuid::now_v7();
+    let create = remote_op(7, issue, &Change::Create, Hlc::new(1_000, 0), 0);
+    let text = "first".into();
+    let add = remote_op(7, issue, &Change::AddCheck { text }, Hlc::new(2_000, 0), 1);
+    let edit = Change::EditCheck {
+        check: add.op_id,
+        text: "edited".into(),
+    };
+    let edit = remote_op(8, issue, &edit, Hlc::new(3_000, 0), 1);
+    for (seq, op) in [(1, create), (2, edit), (3, add)] {
+        insert_acked(&store, &op, seq, 4_000);
+    }
+    let mut store = store;
+    store.rebuild().unwrap();
+    assert_eq!(store.checks(issue).unwrap()[0].text, "edited");
+    assert_eq!(store.unapplied().unwrap(), []);
+}
+
+#[test]
 fn the_later_tick_of_a_check_wins() {
     let dir = TempDir::new();
     let store = open(&dir.db(), &ManualClock::at(1_000));
@@ -925,6 +947,18 @@ fn a_tick_of_a_check_the_issue_lacks_is_refused() {
         assert!(err.to_string().contains("has no Check"), "{err}");
     }
     let blank = Change::AddCheck { text: " ".into() };
+    let err = store.append(draft(issue, blank)).unwrap_err();
+    assert!(err.to_string().contains("a Check needs text"), "{err}");
+    let text = "x".into();
+    let added = unpassed(
+        store
+            .append(draft(issue, Change::AddCheck { text }))
+            .unwrap(),
+    );
+    let blank = Change::EditCheck {
+        check: added.op_id,
+        text: " ".into(),
+    };
     let err = store.append(draft(issue, blank)).unwrap_err();
     assert!(err.to_string().contains("a Check needs text"), "{err}");
 }

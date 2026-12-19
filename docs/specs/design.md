@@ -59,7 +59,7 @@ Key, type, title, description, status, Assignee, reporter, Agent and Claim, pare
 - **Field types**: text, rich text, number, date, boolean, single select, multi select, person, version, URL, Issue reference, file paths and code anchor.
 - Behaviour comes from fields, not type names: any type can carry a code anchor or file paths.
 - **Description templates** per type (for example Steps, Expected and Actual for Bugs), fully configurable.
-- **Checks** ticked by hand show when an Issue's work is done: `tm check KEY TEXT` adds one, `--tick`, `--untick` and `--remove` change one by the end of its id, which `tm show` prints. They are on every Issue, ordered as added, and a tick merges as the later one wins. A **plan** field is available per type. `tm plan CPL-42 --from <file>` snapshots a plan file's contents with history, so it survives after the file is deleted; a hook can capture plans automatically.
+- **Checks** ticked by hand show when an Issue's work is done: `tm check KEY TEXT` adds one, `--edit`, `--tick`, `--untick` and `--remove` change one by the end of its id, which `tm show` prints. They are on every Issue, ordered as added, and a tick merges as the later one wins. A **plan** field is available per type. `tm plan CPL-42 --from <file>` snapshots a plan file's contents with history, so it survives after the file is deleted; a hook can capture plans automatically.
 - **Schema as data**: `tm scheme show <type> --json` lists every field, allowed value and per-status requirement.
 
 ### Workflows

@@ -929,9 +929,10 @@ pub(crate) fn protected(
     for (draft, provenance) in drafts {
         let field = match &draft.change {
             Change::SetField { field, .. } => field.as_str(),
-            Change::AddCheck { .. } | Change::TickCheck { .. } | Change::RemoveCheck { .. } => {
-                CHECKS_FIELD
-            }
+            Change::AddCheck { .. }
+            | Change::TickCheck { .. }
+            | Change::EditCheck { .. }
+            | Change::RemoveCheck { .. } => CHECKS_FIELD,
             _ => continue,
         };
         if provenance.is_some()
