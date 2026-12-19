@@ -229,6 +229,31 @@ fn against_a_commit_compares_its_repo_scheme_with_the_working_trees() {
 }
 
 #[test]
+fn against_a_commit_with_tables_for_a_project_since_unmapped_compares() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let file = repo.join(".config/tm.toml");
+    let mapped = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        format!("{mapped}\n[[paths]]\nprefix = \"tui\"\nproject = \"TUI\"\n"),
+    )
+    .unwrap();
+    repo_scheme(&repo, "[projects.TUI.fields.size]\ntype = \"number\"\n");
+    git(&scratch, &repo, &["add", "--all"]);
+    git(&scratch, &repo, &["commit", "--quiet", "-m", "map TUI"]);
+    fs::write(&file, mapped).unwrap();
+    fs::remove_file(repo.join(".config/tm/scheme.toml")).unwrap();
+
+    let out = tm(&scratch, &repo, &["scheme", "check", "--against", "HEAD"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        text(&out.stdout),
+        "the repo's Scheme file at HEAD, then as the working tree holds it:\nTM: no Issue changes\n"
+    );
+}
+
+#[test]
 fn against_a_commit_without_the_repo_scheme_file_compares_with_none() {
     let scratch = Scratch::new();
     let repo = two_tasks(&scratch);

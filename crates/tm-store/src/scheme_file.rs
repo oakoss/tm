@@ -382,6 +382,25 @@ impl Texts {
             mapped,
         )
     }
+
+    /// [`Self::resolve_all`] counting every Project the repo file has tables
+    /// for as mapped, for texts read under a mapping that has since changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`].
+    pub fn resolve_as_read(&self, mapped: &[&str]) -> Result<AllSchemes, SchemeFileError> {
+        let text = self.repo.as_ref().and_then(|(_, text)| text.as_deref());
+        let layers = text.and_then(|text| toml::from_str::<RepoLayers>(text).ok());
+        let tabled: Vec<String> = (layers.into_iter())
+            .flat_map(|layers| layers.projects.into_keys())
+            .map(Spanned::into_inner)
+            .collect();
+        let all: Vec<&str> = (mapped.iter().copied())
+            .chain(tabled.iter().map(String::as_str))
+            .collect();
+        self.resolve_all(&all)
+    }
 }
 
 /// The texts [`read_all`] resolves.

@@ -283,7 +283,7 @@ fn changes(
     after: &Texts,
 ) -> Result<Vec<(String, Change)>, CliError> {
     let (mapped, key) = here::mapping(&here.found, &here.cwd);
-    let before = here::by_project(&here.store, (before.resolve_all(&mapped)?, key.clone()))?;
+    let before = here::by_project(&here.store, (before.resolve_as_read(&mapped)?, key.clone()))?;
     let after = here::by_project(&here.store, (after.resolve_all(&mapped)?, key))?;
     Ok(read
         .projects
