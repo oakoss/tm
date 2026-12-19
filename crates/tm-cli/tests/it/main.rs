@@ -2,6 +2,7 @@
 
 mod ask;
 mod backup;
+mod check;
 mod claim;
 mod codex;
 mod comment;

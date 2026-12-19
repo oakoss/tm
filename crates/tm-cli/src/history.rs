@@ -252,6 +252,28 @@ fn link_line(
     Ok(format!("{verb}: {name} {}", names.key(other)?))
 }
 
+/// A retraction or Check operation as a line; any other kind by its name.
+fn check_line(op_id: Uuid, change: &Change) -> String {
+    match change {
+        Change::Retract { retracted, .. } => if *retracted {
+            "retracted a comment"
+        } else {
+            "showed a retracted comment again"
+        }
+        .to_owned(),
+        Change::AddCheck { text } => printable(&format!("added Check {}: {text}", short(op_id))),
+        Change::TickCheck { check, done } => {
+            let word = if *done { "ticked" } else { "unticked" };
+            format!("{word} Check {}", short(*check))
+        }
+        Change::RemoveCheck { check, removed } => {
+            let word = if *removed { "removed" } else { "brought back" };
+            format!("{word} Check {}", short(*check))
+        }
+        other => other.kind().to_owned(),
+    }
+}
+
 /// One operation as a line; a field set as the Issue is `creating` shows no
 /// earlier value. `before` holds each field's value so far, which an
 /// operation that was not applied or lost its merge leaves as it was.
@@ -325,10 +347,6 @@ fn describe(
         Change::Ask { body, .. } => format!("asked: {}", names.first(body)),
         Change::Answer { body } => format!("answered: {}", names.first(body)),
         Change::Withdraw { body } => format!("withdrew the question: {}", names.first(body)),
-        Change::Retract {
-            retracted: true, ..
-        } => "retracted a comment".to_owned(),
-        Change::Retract { .. } => "showed a retracted comment again".to_owned(),
         Change::EditComment { comment, body } => {
             format!("edited comment {}: {}", short(*comment), names.first(body))
         }
@@ -342,7 +360,11 @@ fn describe(
             "wrote {} past {holder}'s Claim",
             fields.join(", ")
         )),
-        Change::CreateProject { .. }
+        Change::Retract { .. }
+        | Change::AddCheck { .. }
+        | Change::TickCheck { .. }
+        | Change::RemoveCheck { .. }
+        | Change::CreateProject { .. }
         | Change::RenameProject { .. }
         | Change::CreateShortlist
         | Change::SetShortlist { .. }
@@ -352,7 +374,7 @@ fn describe(
         | Change::SetMemory { .. }
         | Change::MemorySource
         | Change::SetName { .. }
-        | Change::SetRead { .. } => entry.change.kind().to_owned(),
+        | Change::SetRead { .. } => check_line(entry.op_id, &entry.change),
     };
     let line = match &entry.unapplied {
         Some(reason) => format!("{line}  (not applied: {})", printable(reason)),

@@ -124,6 +124,29 @@ fn a_later_write_to_the_same_field_is_a_conflict_and_nothing_is_written() {
 }
 
 #[test]
+fn undoing_a_check_ticked_since_it_was_added_is_a_conflict() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    let add = |text: &str| Change::AddCheck { text: text.into() };
+    let untouched = write(&mut store, issue, add("untouched"));
+    let ticked = write(&mut store, issue, add("ticked"));
+    let tick = Change::TickCheck {
+        check: ticked,
+        done: true,
+    };
+    write(&mut store, issue, tick);
+
+    let err = undo(&mut store, ticked).unwrap_err();
+    assert!(matches!(err, StoreError::UndoConflict { .. }), "{err}");
+    undo(&mut store, untouched).unwrap();
+    let left: Vec<String> = (store.checks(issue).unwrap().into_iter())
+        .map(|check| check.text)
+        .collect();
+    assert_eq!(left, ["ticked"]);
+}
+
+#[test]
 fn undoing_a_repeated_add_keeps_the_element_the_first_add_made() {
     let dir = TempDir::new();
     let mut store = open(&dir.db(), &ManualClock::at(1_000));

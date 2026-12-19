@@ -10,7 +10,9 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as Json;
 use tm_core::notification::Site;
-use tm_core::op::{COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction, OpError};
+use tm_core::op::{
+    CHECK_DONE_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction, OpError,
+};
 use tm_core::scheme::priority_rank;
 use tm_core::{Change, Hlc, Op, ProjectId, Subject, link};
 use uuid::Uuid;
@@ -190,8 +192,11 @@ pub(crate) fn apply(
         Change::Retract { comment, retracted } => {
             retract(tx, op.subject, comment, retracted, &version)?;
         }
-        Change::EditComment { comment, body } => {
-            if let Some(reason) = edit_comment(tx, op, (comment, &body), site, &version)? {
+        change @ (Change::EditComment { .. }
+        | Change::AddCheck { .. }
+        | Change::TickCheck { .. }
+        | Change::RemoveCheck { .. }) => {
+            if let Some(reason) = refusable(tx, op, change, site, &version)? {
                 return Ok(Some(reason));
             }
         }
@@ -337,6 +342,94 @@ fn retract(
     tx.execute(
         "UPDATE comments SET retracted = ?1 WHERE op_id = ?2 AND issue_id = ?3",
         params![retracted, comment.as_bytes(), issue_id.as_bytes()],
+    )?;
+    Ok(())
+}
+
+/// Applies a comment edit or Check operation; why it does not apply, when
+/// it names a comment or Check of another Issue.
+fn refusable(
+    tx: &Transaction<'_>,
+    op: &Op,
+    change: Change,
+    site: Option<Site>,
+    version: &Version,
+) -> Result<Option<String>, StoreError> {
+    match change {
+        Change::EditComment { comment, body } => {
+            edit_comment(tx, op, (comment, &body), site, version)
+        }
+        change => apply_check(tx, op, change, version),
+    }
+}
+
+fn apply_check(
+    tx: &Transaction<'_>,
+    op: &Op,
+    change: Change,
+    version: &Version,
+) -> Result<Option<String>, StoreError> {
+    let (field, column, check, value) = match change {
+        Change::AddCheck { text } => return add_check(tx, op, &text).map(|()| None),
+        Change::TickCheck { check, done } => (CHECK_DONE_FIELD, "done", check, done),
+        Change::RemoveCheck { check, removed } => (CHECKS_FIELD, "removed", check, removed),
+        other => unreachable!("{} is no Check operation", other.kind()),
+    };
+    // Read from the log, which holds the Check even before replay reaches
+    // it; one not logged yet takes the state on arrival.
+    let on: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT issue_id FROM ops WHERE op_id = ?1",
+            [check.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if on.is_some_and(|on| on != op.subject.as_bytes()) {
+        return Ok(Some(format!("Check {check} is on another Issue")));
+    }
+    check_state(tx, op.subject, (field, column), check, value, version)?;
+    Ok(None)
+}
+
+fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO checks (op_id, issue_id, text, hlc, done, removed)
+         VALUES (?1, ?2, ?3, ?4,
+           coalesce((SELECT present FROM field_versions
+                     WHERE issue_id = ?2 AND field = ?5 AND elem = ?7), 0),
+           coalesce((SELECT present FROM field_versions
+                     WHERE issue_id = ?2 AND field = ?6 AND elem = ?7), 0))",
+        params![
+            op.op_id.as_bytes(),
+            op.subject.as_bytes(),
+            text,
+            sql_int(op.hlc.raw())?,
+            CHECK_DONE_FIELD,
+            CHECKS_FIELD,
+            op.op_id.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Sets Check `check`'s `column` if this operation wins `field`. The state
+/// is recorded even before the Check replays, which takes it on arrival.
+fn check_state(
+    tx: &Transaction<'_>,
+    issue_id: Uuid,
+    (field, column): (&str, &str),
+    check: Uuid,
+    value: bool,
+    version: &Version,
+) -> Result<(), StoreError> {
+    let elem = check.to_string();
+    if !wins(tx, issue_id, field, &elem, version)? {
+        return Ok(());
+    }
+    record(tx, issue_id, field, &elem, value, version)?;
+    tx.execute(
+        &format!("UPDATE checks SET {column} = ?1 WHERE op_id = ?2 AND issue_id = ?3"),
+        params![value, check.as_bytes(), issue_id.as_bytes()],
     )?;
     Ok(())
 }

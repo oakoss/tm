@@ -80,7 +80,9 @@ pub use membership::{Member, PassedOver, Place, Placed};
 pub use memory::{Memory, Remembered};
 pub use next::Next;
 pub use notifications::Notification;
-pub use read::{CommentRole, CommentView, Direction, IssueView, LinkView, Settled, shown_key};
+pub use read::{
+    CheckView, CommentRole, CommentView, Direction, IssueView, LinkView, Settled, shown_key,
+};
 pub use ready::Ready;
 pub use record::{
     CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord, list_source,
@@ -1939,6 +1941,18 @@ impl Store {
         self.read(|store| {
             apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
             read::comments(&store.conn, issue)
+        })
+    }
+
+    /// `issue`'s Checks, in the order they were added, without removed ones.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownIssue`], or any SQLite failure.
+    pub fn checks(&self, issue: Uuid) -> Result<Vec<CheckView>, StoreError> {
+        self.read(|store| {
+            apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
+            read::checks(&store.conn, issue)
         })
     }
 

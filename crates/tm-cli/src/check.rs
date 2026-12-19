@@ -1,0 +1,150 @@
+//! `tm check`: an Issue's Checks, ticked by hand.
+
+use serde_json::json;
+use tm_core::Change;
+use tm_store::{CheckView, Draft};
+use uuid::Uuid;
+
+use crate::error::CliError;
+use crate::fields;
+use crate::here::{self, Here};
+use crate::output::{Output, id_by_part, id_has_part, short};
+
+#[derive(clap::Args, Clone)]
+pub(crate) struct Check {
+    /// The Issue's Key or full id.
+    issue: String,
+    /// The new Check's text, or `-` to read it from stdin.
+    #[arg(required_unless_present_any = ["tick", "untick", "remove"])]
+    text: Option<String>,
+    /// Tick the Check with this id.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["text", "untick", "remove"])]
+    tick: Option<String>,
+    /// Untick the Check with this id.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["text", "tick", "remove"])]
+    untick: Option<String>,
+    /// Remove the Check with this id.
+    #[arg(long, value_name = "ID", conflicts_with_all = ["text", "tick", "untick"])]
+    remove: Option<String>,
+}
+
+enum Action {
+    Add(String),
+    Tick(String, bool),
+    Remove(String),
+}
+
+pub(crate) fn run(args: Check) -> Result<Output, CliError> {
+    let action = match (args.text, args.tick, args.untick, args.remove) {
+        (_, Some(id), _, _) => Action::Tick(id, true),
+        (_, _, Some(id), _) => Action::Tick(id, false),
+        (_, _, _, Some(id)) => Action::Remove(id),
+        (text, ..) => Action::Add(text.unwrap_or_default()),
+    };
+    here::write(|here| write(here, &args.issue, action))
+}
+
+fn write(
+    here: &mut Here,
+    reference: &str,
+    action: Action,
+) -> Result<(Output, Vec<String>), CliError> {
+    let id = here.issue(reference)?;
+    let project = (here.store.issue(id)?)
+        .map(|view| view.project)
+        .ok_or_else(|| CliError::new("not_found", format!("no Issue is {reference}")))?;
+    let identity = here.writer()?;
+    let checks = here.store.checks(id)?;
+    let (change, verb) = match action {
+        Action::Add(text) => {
+            let stdin = text == "-";
+            let text = if stdin {
+                fields::read_stdin_text("text")?
+            } else {
+                text
+            };
+            let text = text.trim().to_owned();
+            if text.is_empty() && stdin {
+                return Err(fields::refused("text", "is blank"));
+            }
+            if text.is_empty() {
+                return Err(CliError::new("invalid_value", "a Check cannot be blank")
+                    .with("field", "text")
+                    .with("reason", "is blank"));
+            }
+            (Change::AddCheck { text }, "added")
+        }
+        Action::Tick(which, done) => {
+            let check = pick(&checks, reference, &which)?;
+            if checks
+                .iter()
+                .any(|held| held.id == check && held.done == done)
+            {
+                let key = here.store.issue(id)?.and_then(|view| view.key);
+                let shown = tm_store::shown_key(key.as_deref(), id);
+                let data = json!({
+                    "issue": { "id": id, "key": key },
+                    "batch": null,
+                    "check": checks.iter().find(|held| held.id == check),
+                    "checks": checks,
+                });
+                let output = Output::new(format!("{shown}: nothing changed\n"), data);
+                return Ok((output, identity.warnings));
+            }
+            let verb = if done { "ticked" } else { "unticked" };
+            (Change::TickCheck { check, done }, verb)
+        }
+        Action::Remove(which) => {
+            let check = pick(&checks, reference, &which)?;
+            (
+                Change::RemoveCheck {
+                    check,
+                    removed: true,
+                },
+                "removed",
+            )
+        }
+    };
+    let check = match &change {
+        Change::TickCheck { check, .. } | Change::RemoveCheck { check, .. } => Some(*check),
+        _ => None,
+    };
+    let written = here.store.append(Draft {
+        actor: identity.actor.clone(),
+        project,
+        subject: id,
+        change,
+    })?;
+    let op = here.passing(written);
+    let check = check.unwrap_or(op.op_id);
+    let key = here.store.issue(id)?.and_then(|view| view.key);
+    let shown = tm_store::shown_key(key.as_deref(), id);
+    let before = checks;
+    let checks = here.store.checks(id)?;
+    let done = checks.iter().filter(|check| check.done).count();
+    let text = format!(
+        "{verb} Check {} on {shown} ({done} of {} done)\n",
+        short(check),
+        checks.len()
+    );
+    let data = json!({
+        "issue": { "id": id, "key": key },
+        // `checks` leaves out a removed Check.
+        "check": checks.iter().chain(&before).find(|held| held.id == check),
+        "checks": checks,
+    });
+    Ok((
+        here.undoable(Output::new(text, data), op.op_id, &identity.actor)?,
+        identity.warnings,
+    ))
+}
+
+/// The Check `which` names among `checks`: a unique start or end of its id,
+/// as `tm show` prints its end.
+fn pick(checks: &[CheckView], reference: &str, which: &str) -> Result<Uuid, CliError> {
+    let within = format!("on {reference}");
+    id_by_part(which, ("Check", &within), |digits| {
+        let ids = checks.iter().map(|check| check.id);
+        Ok(ids.filter(|id| id_has_part(*id, digits)).collect())
+    })
+}

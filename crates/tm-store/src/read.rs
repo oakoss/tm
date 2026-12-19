@@ -458,6 +458,33 @@ pub(crate) fn comments(conn: &Connection, issue: Uuid) -> Result<Vec<CommentView
     Ok(comments)
 }
 
+/// A Check on an Issue, ticked by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckView {
+    /// The id of the operation that added it.
+    pub id: Uuid,
+    pub text: String,
+    pub done: bool,
+}
+
+/// `issue`'s Checks, in the order they were added, without removed ones.
+pub(crate) fn checks(conn: &Connection, issue: Uuid) -> Result<Vec<CheckView>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT op_id, text, done FROM checks WHERE issue_id = ?1 AND NOT removed
+         ORDER BY hlc, op_id",
+    )?;
+    let mut rows = stmt.query([issue.as_bytes()])?;
+    let mut checks = Vec::new();
+    while let Some(row) = rows.next()? {
+        checks.push(CheckView {
+            id: uuid_from(&row.get::<_, Vec<u8>>(0)?)?,
+            text: row.get(1)?,
+            done: row.get(2)?,
+        });
+    }
+    Ok(checks)
+}
+
 /// `issue`'s open question: its latest question not retracted, ordered as
 /// [`comments`] orders them.
 pub(crate) fn open_question(

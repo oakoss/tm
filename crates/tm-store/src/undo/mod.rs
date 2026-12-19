@@ -7,7 +7,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::kind::{UNDO_REFUSED_KINDS, Undo};
-use tm_core::op::{COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction};
+use tm_core::op::{
+    CHECK_DONE_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction,
+};
 use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
 use uuid::Uuid;
 
@@ -369,6 +371,12 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
             COMMENTS_FIELD.into(),
             op.op_id.to_string(),
         ),
+        Change::AddCheck { .. } => (
+            Subject::Issue,
+            op.issue,
+            CHECKS_FIELD.into(),
+            op.op_id.to_string(),
+        ),
         other => {
             let field = other.field().expect("every other kind names a field");
             let elem = other
@@ -409,7 +417,13 @@ fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, S
             }
             Undo::Leave => continue,
             Undo::Restore => {
-                targets.insert(target(op));
+                let added = target(op);
+                // A tick written since the Check was added stops its removal.
+                if matches!(op.change, Change::AddCheck { .. }) {
+                    let (subject, issue, _, elem) = added.clone();
+                    targets.insert((subject, issue, CHECK_DONE_FIELD.into(), elem));
+                }
+                targets.insert(added);
                 continue;
             }
             Undo::Claim => {}
@@ -684,9 +698,10 @@ fn restore(
         None if field == COMMENT_BODY_FIELD => Some(first_text(conn, elem)?),
         None => None,
     };
-    // A comment the batch wrote has no earlier state; the batch's own comment
-    // is undone by retracting it, a retraction by showing the comment again.
-    let wrote_comment = field == COMMENTS_FIELD
+    // A comment or Check the batch wrote has no earlier state; the batch's
+    // own is undone by retracting or removing it, a retraction or removal by
+    // bringing it back.
+    let wrote_comment = (field == COMMENTS_FIELD || field == CHECKS_FIELD)
         && Uuid::parse_str(elem).is_ok_and(|comment| batch.in_batch.contains(&comment));
     let (to, change) = record
         .inverse((field, elem), prior, wrote_comment)?
@@ -841,6 +856,8 @@ fn inverse(
         Some(change @ Change::Remove { .. }) => (json!(false), change),
         Some(change @ Change::Link { present, .. }) => (json!(present), change),
         Some(change @ Change::Retract { retracted, .. }) => (json!(retracted), change),
+        Some(change @ Change::TickCheck { done, .. }) => (json!(done), change),
+        Some(change @ Change::RemoveCheck { removed, .. }) => (json!(removed), change),
         Some(Change::EditComment { comment, body }) => (
             json!(body),
             Change::EditComment {
@@ -864,6 +881,19 @@ fn inverse(
                     retracted: wrote_comment,
                 },
             )
+        }
+        None if field == CHECKS_FIELD || field == CHECK_DONE_FIELD => {
+            let check = Uuid::parse_str(elem)
+                .map_err(|_| StoreError::Corrupt(format!("Check element {elem:?}")))?;
+            let change = if field == CHECKS_FIELD {
+                Change::RemoveCheck {
+                    check,
+                    removed: wrote_comment,
+                }
+            } else {
+                Change::TickCheck { check, done: false }
+            };
+            (json!(field == CHECKS_FIELD && wrote_comment), change)
         }
         None if field == link::FIELD => {
             let (link_type, target) = elem

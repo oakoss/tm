@@ -2,6 +2,7 @@
 
 mod ask;
 mod backup;
+mod check;
 mod claim;
 mod comment;
 mod covering;
@@ -88,6 +89,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "edit",
             "move",
             "comment",
+            "check",
             "notifications",
             "link",
             "unlink",
@@ -272,6 +274,11 @@ enum Command {
         #[arg(long, value_name = "ID|last")]
         edit: Option<String>,
     },
+    /// Add a Check to an Issue, or tick, untick or remove one.
+    ///
+    /// A Check is an item that shows the work is done, ticked by hand.
+    /// `tm show` lists them with the end of each one's id, which names it here.
+    Check(check::Check),
     /// Link two Issues, such as `tm link TM-1 blocks TM-2`.
     ///
     /// A Link reads from either end: `tm link TM-2 is blocked by TM-1` makes
@@ -774,6 +781,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Comment { issue, body, edit }) => {
             comment::run(&issue, &body, edit.as_deref())
         }
+        Some(Command::Check(args)) => check::run(args),
         Some(Command::Doctor) => doctor::run(),
         Some(Command::Fix(args)) => fix::run(&args),
         Some(Command::Create {

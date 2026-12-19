@@ -59,7 +59,7 @@ Key, type, title, description, status, Assignee, reporter, Agent and Claim, pare
 - **Field types**: text, rich text, number, date, boolean, single select, multi select, person, version, URL, Issue reference, file paths and code anchor.
 - Behaviour comes from fields, not type names: any type can carry a code anchor or file paths.
 - **Description templates** per type (for example Steps, Expected and Actual for Bugs), fully configurable.
-- **Acceptance criteria** (a hand-ticked checklist) and a **plan** field are available per type. `tm plan CPL-42 --from <file>` snapshots a plan file's contents with history, so it survives after the file is deleted; a hook can capture plans automatically.
+- **Checks** ticked by hand show when an Issue's work is done: `tm check KEY TEXT` adds one, `--tick`, `--untick` and `--remove` change one by the end of its id, which `tm show` prints. They are on every Issue, ordered as added, and a tick merges as the later one wins. A **plan** field is available per type. `tm plan CPL-42 --from <file>` snapshots a plan file's contents with history, so it survives after the file is deleted; a hook can capture plans automatically.
 - **Schema as data**: `tm scheme show <type> --json` lists every field, allowed value and per-status requirement.
 
 ### Workflows
@@ -69,7 +69,7 @@ Key, type, title, description, status, Assignee, reporter, Agent and Claim, pare
 - Every status belongs to one **Status category**: triage, todo, active, done or cancelled. Cross-type features (Triage, ready queue, release notes) read categories, never status names, so cancelled work never counts as shipped. Categories come from the Scheme when read; a status the Scheme does not define reads as triage ([ADR 0007](../decisions/0007-the-projection-does-not-depend-on-the-scheme.md)).
 - Workflow rules and required fields are checked when this Replica writes, never on replay: a merge can produce a state no single write allowed, and it is kept rather than refused.
 - **Requirements attach to statuses**: "required to enter X", with creation counting as entering the starting status. Agents can file quickly into Triage while work cannot start until fields are complete. A Workflow's Status lists the fields it `requires`; a requirement binds only types that carry the field, and priority `none` counts as unset. A write that enters a Status without them, or clears one while there, is refused with `missing_fields` and its `target`; `tm create`, `tm move` and `tm start` add each field's allowed values and a fix. An Issue short of its first active Status's fields stays in `tm ready`; `tm start` refuses it with the edit that gives them, and `tm next` passes it over, naming that edit when nothing else can be taken. `tm start` gives the assignee itself, so requiring an assignee does not stop a start. A parent following its child, or an Issue `tm git scan` closes, is left where it is with a warning, and a dry run reports the same. `tm undo` and imports are not held to them, as with transitions.
-- **Definition of Done**: a Project can define acceptance criteria added to every new Issue, on top of per-type templates.
+- **Definition of Done**: a Project can define Checks added to every new Issue, on top of per-type templates.
 - Triage Issues are left out of default Views.
 
 ### Links and gates
@@ -161,7 +161,7 @@ Everything is soft-deleted: archived, hidden and restorable. `tm purge` is the o
 
 ## Checks and Evidence
 
-Off by default. An Issue can carry **Checks**: commands with an expected result. `tm verify CPL-42` runs them and records **Evidence**: command, exit code, output tail, commit, Actor and time. A Workflow can require passing Evidence at the current commit before a done status.
+A Check can also carry a command with an expected result. Running them is off by default: `tm verify CPL-42` runs an Issue's Checks and records **Evidence**: command, exit code, output tail, commit, Actor and time. A Workflow can require passing Evidence at the current commit before a done status.
 
 ## Git and VCS integration
 

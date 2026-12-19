@@ -615,6 +615,8 @@ impl Scheme {
             crate::link::FIELD,
             crate::op::COMMENTS_FIELD,
             crate::op::COMMENT_BODY_FIELD,
+            crate::op::CHECKS_FIELD,
+            crate::op::CHECK_DONE_FIELD,
         ]
         .contains(&field.name.as_str())
         {

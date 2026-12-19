@@ -822,6 +822,114 @@ fn a_retraction_that_replays_before_its_comment_still_hides_it() {
 }
 
 #[test]
+fn a_tick_and_a_removal_that_replay_before_their_check_still_apply() {
+    let dir = TempDir::new();
+    let store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = Uuid::now_v7();
+    let create = remote_op(7, issue, &Change::Create, Hlc::new(1_000, 0), 0);
+    let add = |text: &str, ms| {
+        let text = text.into();
+        remote_op(7, issue, &Change::AddCheck { text }, Hlc::new(ms, 0), 1)
+    };
+    let (ticked, removed) = (add("ticked", 2_000), add("removed", 2_100));
+    let tick = Change::TickCheck {
+        check: ticked.op_id,
+        done: true,
+    };
+    let remove = Change::RemoveCheck {
+        check: removed.op_id,
+        removed: true,
+    };
+    let tick = remote_op(8, issue, &tick, Hlc::new(3_000, 0), 1);
+    let remove = remote_op(8, issue, &remove, Hlc::new(3_100, 0), 1);
+    for (seq, op) in [
+        (1, create),
+        (2, tick),
+        (3, remove),
+        (4, ticked),
+        (5, removed),
+    ] {
+        insert_acked(&store, &op, seq, 4_000);
+    }
+    let mut store = store;
+    store.rebuild().unwrap();
+    let checks = store.checks(issue).unwrap();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!((checks[0].text.as_str(), checks[0].done), ("ticked", true));
+    assert_eq!(store.unapplied().unwrap(), []);
+}
+
+#[test]
+fn a_replayed_tick_of_another_issues_check_is_not_applied() {
+    let dir = TempDir::new();
+    let store = open(&dir.db(), &ManualClock::at(1_000));
+    let (issue, other) = (Uuid::now_v7(), Uuid::now_v7());
+    let create = |on| remote_op(7, on, &Change::Create, Hlc::new(1_000, 0), 0);
+    let text = "on the other Issue".into();
+    let add = remote_op(7, other, &Change::AddCheck { text }, Hlc::new(2_000, 0), 1);
+    let tick = Change::TickCheck {
+        check: add.op_id,
+        done: true,
+    };
+    let tick = remote_op(8, issue, &tick, Hlc::new(3_000, 0), 1);
+    for (seq, op) in [(1, create(issue)), (2, create(other)), (3, add), (4, tick)] {
+        insert_acked(&store, &op, seq, 4_000);
+    }
+    let mut store = store;
+    store.rebuild().unwrap();
+    assert!(!store.checks(other).unwrap()[0].done);
+    assert_eq!(store.unapplied().unwrap().len(), 1);
+}
+
+#[test]
+fn the_later_tick_of_a_check_wins() {
+    let dir = TempDir::new();
+    let store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = Uuid::now_v7();
+    let create = remote_op(7, issue, &Change::Create, Hlc::new(1_000, 0), 0);
+    let text = "x".into();
+    let add = remote_op(7, issue, &Change::AddCheck { text }, Hlc::new(2_000, 0), 1);
+    let tick = |done, ms| {
+        let check = add.op_id;
+        remote_op(
+            8,
+            issue,
+            &Change::TickCheck { check, done },
+            Hlc::new(ms, 0),
+            1,
+        )
+    };
+    let (later, earlier) = (tick(false, 4_000), tick(true, 3_000));
+    for (seq, op) in [(1, create), (2, add.clone()), (3, later), (4, earlier)] {
+        insert_acked(&store, &op, seq, 5_000);
+    }
+    let mut store = store;
+    store.rebuild().unwrap();
+    assert!(!store.checks(issue).unwrap()[0].done);
+}
+
+#[test]
+fn a_tick_of_a_check_the_issue_lacks_is_refused() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    let other = new_issue(&mut store);
+    let text = "on the other Issue".into();
+    let written = store
+        .append(draft(other, Change::AddCheck { text }))
+        .unwrap();
+    let elsewhere = unpassed(written).op_id;
+    for check in [Uuid::now_v7(), elsewhere] {
+        let tick = Change::TickCheck { check, done: true };
+        let err = store.append(draft(issue, tick)).unwrap_err();
+        assert!(err.to_string().contains("has no Check"), "{err}");
+    }
+    let blank = Change::AddCheck { text: " ".into() };
+    let err = store.append(draft(issue, blank)).unwrap_err();
+    assert!(err.to_string().contains("a Check needs text"), "{err}");
+}
+
+#[test]
 fn comments_at_the_same_clock_order_by_replica() {
     let dir = TempDir::new();
     let mut store = open(&dir.db(), &ManualClock::at(1_000));

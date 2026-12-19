@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
-use tm_core::op::{COMMENTS_FIELD, question_options};
+use tm_core::op::{CHECKS_FIELD, COMMENTS_FIELD, question_options};
 use tm_core::scheme::{
     Field, FieldType, Scheme, WAITING_ON, Workflow, is_date, is_repo_path, is_url, is_version,
     priority_rank,
@@ -193,6 +193,9 @@ pub(crate) fn check(
             check_edit(tx, issue_id, comment, &body)?;
             Ok(Change::EditComment { comment, body })
         }
+        change @ (Change::AddCheck { .. }
+        | Change::TickCheck { .. }
+        | Change::RemoveCheck { .. }) => check_check(tx, issue_id, change),
         Change::Link {
             link_type,
             target,
@@ -250,6 +253,35 @@ fn comment_author(
         reason: format!("Issue {issue_id} has no comment {comment}"),
         valid: Vec::new(),
     })
+}
+
+/// A new Check needs text; a tick or removal names one on this Issue.
+fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<Change, StoreError> {
+    let check = match &change {
+        Change::AddCheck { text } if text.trim().is_empty() => {
+            return Err(StoreError::Invalid {
+                field: CHECKS_FIELD.into(),
+                reason: "a Check needs text".into(),
+                valid: Vec::new(),
+            });
+        }
+        Change::AddCheck { .. } => return Ok(change),
+        Change::TickCheck { check, .. } | Change::RemoveCheck { check, .. } => *check,
+        other => unreachable!("{} is no Check operation", other.kind()),
+    };
+    let found = tx
+        .query_row(
+            "SELECT 1 FROM checks WHERE op_id = ?1 AND issue_id = ?2",
+            params![check.as_bytes(), issue_id.as_bytes()],
+            |_| Ok(()),
+        )
+        .optional()?;
+    found.ok_or_else(|| StoreError::Invalid {
+        field: CHECKS_FIELD.into(),
+        reason: format!("Issue {issue_id} has no Check {check}"),
+        valid: Vec::new(),
+    })?;
+    Ok(change)
 }
 
 /// A comment is edited only to new text. A blank or retracted one is the

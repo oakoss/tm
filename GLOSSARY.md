@@ -51,7 +51,7 @@ A review observation anchored to code and attached to the Issue under review; it
 _Avoid_: Review comment, alert, note
 
 **Check**:
-A command attached to an Issue, together with the result that shows the work is done.
+An item on an Issue that shows the work is done: ticked by hand, or a command whose result shows it once `tm verify` runs Checks.
 _Avoid_: Test, acceptance criterion, done-check
 
 **Evidence**:
