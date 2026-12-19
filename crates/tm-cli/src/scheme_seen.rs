@@ -100,9 +100,8 @@ enum Change {
     Unchecked(Option<String>),
 }
 
-/// Records a confirmed write to `layer`'s file, which held `was`. Only an
-/// entry still at `was` takes the new text, so one that was behind keeps its
-/// own notice; the Workspace's file is every directory's.
+/// Records a confirmed write over `was` in this directory's entry only: the
+/// preview checked this repo's Issues, and an entry behind `was` is not told yet.
 pub(crate) fn seen(here: &Here, layer: Layer, was: Option<&str>) {
     let Ok(texts) = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir)) else {
         return;
@@ -112,15 +111,12 @@ pub(crate) fn seen(here: &Here, layer: Layer, was: Option<&str>) {
     };
     let now = Seen::of(&texts);
     let own = book.entry(key.to_owned()).or_insert_with(|| now.clone());
-    if matches!(layer, Layer::Repo) && own.repo.as_deref() == was {
-        own.repo.clone_from(&now.repo);
-    }
-    if matches!(layer, Layer::Workspace) {
-        for entry in book.values_mut() {
-            if entry.workspace.as_deref() == was {
-                entry.workspace.clone_from(&now.workspace);
-            }
-        }
+    let (held, new) = match layer {
+        Layer::Repo => (&mut own.repo, now.repo),
+        Layer::Workspace => (&mut own.workspace, now.workspace),
+    };
+    if held.as_deref() == was {
+        *held = new;
     }
     record(&here.workspace.dir, &book);
 }
@@ -136,11 +132,16 @@ fn book(dir: &Path) -> Option<Book> {
     }
 }
 
-/// Writes `book` whole. Two commands writing at once can drop one entry,
-/// which costs that directory one notice told again.
+/// Writes `book` whole, without the entries of directories that are gone.
+/// Two commands writing at once can drop one entry, which costs that
+/// directory one notice told again.
 fn record(dir: &Path, book: &Book) {
     let file = path(dir);
-    if let Ok(text) = serde_json::to_string(book) {
+    let kept: Book = (book.iter())
+        .filter(|(dir, _)| !matches!(Path::new(dir).try_exists(), Ok(false)))
+        .map(|(dir, seen)| (dir.clone(), seen.clone()))
+        .collect();
+    if let Ok(text) = serde_json::to_string(&kept) {
         let _ = instructions::write(&file, &text, !file.exists());
     }
 }
@@ -200,4 +201,33 @@ fn changed(here: &Here, before: &Texts, after: &Texts) -> Change {
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_rewrite_drops_only_directories_known_to_be_gone() {
+        let dir = std::env::temp_dir().join(format!("tm-seen-{}", uuid::Uuid::now_v7()));
+        let shut = dir.join("shut");
+        let hidden = shut.join("checkout");
+        fs::create_dir_all(&hidden).unwrap();
+        let seen = Seen {
+            workspace: Some("w".into()),
+            repo: None,
+        };
+        let book: Book = [&hidden, &dir.join("gone")]
+            .into_iter()
+            .map(|at| (at.display().to_string(), seen.clone()))
+            .collect();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        record(&dir, &book);
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        let kept: Vec<String> = super::book(&dir).unwrap().into_keys().collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(kept, [hidden.display().to_string()]);
+    }
 }
