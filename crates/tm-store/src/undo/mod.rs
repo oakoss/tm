@@ -7,7 +7,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::kind::{UNDO_REFUSED_KINDS, Undo};
-use tm_core::op::{COMMENT_BODY_FIELD, COMMENTS_FIELD, ClaimAction};
+use tm_core::op::{
+    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
+    ClaimAction,
+};
 use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
 use uuid::Uuid;
 
@@ -369,6 +372,12 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
             COMMENTS_FIELD.into(),
             op.op_id.to_string(),
         ),
+        Change::AddCheck { .. } => (
+            Subject::Issue,
+            op.issue,
+            CHECKS_FIELD.into(),
+            op.op_id.to_string(),
+        ),
         other => {
             let field = other.field().expect("every other kind names a field");
             let elem = other
@@ -378,6 +387,20 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
             (other.subject(), op.issue, field.to_owned(), elem)
         }
     }
+}
+
+/// What undoing `op` restores; a Check's add also watches its tick and text,
+/// so one written since stops the Check's removal.
+fn targets_of(op: &BatchOp) -> Vec<(Subject, Uuid, String, String)> {
+    let added = target(op);
+    let mut targets = vec![added.clone()];
+    if matches!(op.change, Change::AddCheck { .. }) {
+        let (subject, issue, _, elem) = added;
+        for field in [CHECK_DONE_FIELD, CHECK_TEXT_FIELD] {
+            targets.push((subject, issue, field.into(), elem.clone()));
+        }
+    }
+    targets
 }
 
 fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, StoreError> {
@@ -409,7 +432,7 @@ fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, S
             }
             Undo::Leave => continue,
             Undo::Restore => {
-                targets.insert(target(op));
+                targets.extend(targets_of(op));
                 continue;
             }
             Undo::Claim => {}
@@ -681,12 +704,15 @@ fn restore(
     }
     let prior = match prior {
         Some(op) => Some(op.change),
-        None if field == COMMENT_BODY_FIELD => Some(first_text(conn, elem)?),
+        None if field == COMMENT_BODY_FIELD || field == CHECK_TEXT_FIELD => {
+            Some(first_text(conn, elem)?)
+        }
         None => None,
     };
-    // A comment the batch wrote has no earlier state; the batch's own comment
-    // is undone by retracting it, a retraction by showing the comment again.
-    let wrote_comment = field == COMMENTS_FIELD
+    // A comment or Check the batch wrote has no earlier state; the batch's
+    // own is undone by retracting or removing it, a retraction or removal by
+    // bringing it back.
+    let wrote_comment = (field == COMMENTS_FIELD || field == CHECKS_FIELD)
         && Uuid::parse_str(elem).is_ok_and(|comment| batch.in_batch.contains(&comment));
     let (to, change) = record
         .inverse((field, elem), prior, wrote_comment)?
@@ -712,7 +738,7 @@ fn restore(
     Ok(())
 }
 
-/// The text a comment was written with, as the edit that restores it.
+/// The text a comment or Check was written with, as the edit that restores it.
 fn first_text(conn: &Connection, elem: &str) -> Result<Change, StoreError> {
     let comment = Uuid::parse_str(elem)
         .map_err(|_| StoreError::Corrupt(format!("comment element {elem:?}")))?;
@@ -728,8 +754,12 @@ fn first_text(conn: &Connection, elem: &str) -> Result<Change, StoreError> {
         })?;
     match serde_json::from_str(&payload) {
         Ok(Change::Comment { body }) => Ok(Change::EditComment { comment, body }),
+        Ok(Change::AddCheck { text }) => Ok(Change::EditCheck {
+            check: comment,
+            text,
+        }),
         _ => Err(StoreError::Corrupt(format!(
-            "an edit names {comment}, which is no comment"
+            "an edit names {comment}, which is no comment or Check"
         ))),
     }
 }
@@ -790,6 +820,21 @@ fn current_state(
             })?;
         return Ok(Value::String(body));
     }
+    if field == CHECK_TEXT_FIELD {
+        let check = Uuid::parse_str(elem)
+            .map_err(|_| StoreError::Corrupt(format!("Check element {elem:?}")))?;
+        let text: String = conn
+            .query_row(
+                "SELECT text FROM checks WHERE op_id = ?1 AND issue_id = ?2",
+                params![check.as_bytes(), issue.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| {
+                StoreError::Corrupt(format!("an edit names {check}, no Check of {issue}"))
+            })?;
+        return Ok(Value::String(text));
+    }
     if !elem.is_empty() {
         let present: Option<bool> = conn
             .query_row(
@@ -841,6 +886,15 @@ fn inverse(
         Some(change @ Change::Remove { .. }) => (json!(false), change),
         Some(change @ Change::Link { present, .. }) => (json!(present), change),
         Some(change @ Change::Retract { retracted, .. }) => (json!(retracted), change),
+        Some(change @ Change::TickCheck { done, .. }) => (json!(done), change),
+        Some(change @ Change::RemoveCheck { removed, .. }) => (json!(removed), change),
+        Some(Change::EditCheck { check, text }) => (
+            json!(text),
+            Change::EditCheck {
+                check,
+                text: text.clone(),
+            },
+        ),
         Some(Change::EditComment { comment, body }) => (
             json!(body),
             Change::EditComment {
@@ -864,6 +918,19 @@ fn inverse(
                     retracted: wrote_comment,
                 },
             )
+        }
+        None if field == CHECKS_FIELD || field == CHECK_DONE_FIELD => {
+            let check = Uuid::parse_str(elem)
+                .map_err(|_| StoreError::Corrupt(format!("Check element {elem:?}")))?;
+            let change = if field == CHECKS_FIELD {
+                Change::RemoveCheck {
+                    check,
+                    removed: wrote_comment,
+                }
+            } else {
+                Change::TickCheck { check, done: false }
+            };
+            (json!(field == CHECKS_FIELD && wrote_comment), change)
         }
         None if field == link::FIELD => {
             let (link_type, target) = elem

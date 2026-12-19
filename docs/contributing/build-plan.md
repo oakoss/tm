@@ -55,7 +55,7 @@ Done when daily triage and planning for this project happen in the TUI.
 
 ## Phase 4: Schemes and Workflows in full
 
-Custom issue types and field types, requirements per status, description templates, Definition of Done, acceptance criteria and plan snapshots, link types with readiness options and cycle detection, gates, snooze, `tm doctor` and `tm fix`, Scheme change previews, and the setup wizard with Presets.
+Custom issue types and field types, requirements per status, description templates, Definition of Done, hand-ticked Checks and plan snapshots, link types with readiness options and cycle detection, gates, snooze, `tm doctor` and `tm fix`, Scheme change previews, and the setup wizard with Presets.
 
 Done when a Jira-style Preset and a Minimal Preset both install and validate, and a Scheme change shows its impact before it is applied.
 

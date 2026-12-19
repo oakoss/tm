@@ -274,6 +274,7 @@ fn show_gives_an_issues_fields_parent_labels_and_claim() {
     {
       "data": {
         "category": "todo",
+        "checks": [],
         "children": {
           "archived": 0,
           "by_status": []

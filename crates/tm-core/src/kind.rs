@@ -39,6 +39,10 @@ impl Change {
             | Self::Withdraw { .. }
             | Self::Retract { .. }
             | Self::EditComment { .. }
+            | Self::AddCheck { .. }
+            | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
+            | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::SetShortlist { .. }
             | Self::ShortlistActor { .. }
@@ -88,6 +92,10 @@ impl Change {
             | Self::Withdraw { .. }
             | Self::Retract { .. }
             | Self::EditComment { .. }
+            | Self::AddCheck { .. }
+            | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
+            | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
@@ -117,6 +125,10 @@ impl Change {
             | Self::Add { .. }
             | Self::Remove { .. }
             | Self::Retract { .. }
+            | Self::AddCheck { .. }
+            | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
+            | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
@@ -149,6 +161,10 @@ impl Change {
             | Self::Withdraw { .. }
             | Self::Retract { .. }
             | Self::EditComment { .. }
+            | Self::AddCheck { .. }
+            | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
+            | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
@@ -182,14 +198,15 @@ mod tests {
                 change.kind()
             );
             assert_eq!(change.records_only(), undo == Undo::Leave);
-            // Undo restores what a kind wrote by its field; a comment's own
-            // operation is restored through the comments field instead.
+            // Undo restores what a kind wrote by its field; a comment's or
+            // Check's own operation is restored through its removal's field.
             let comment = matches!(
                 change,
                 Change::Comment { .. }
                     | Change::Ask { .. }
                     | Change::Answer { .. }
                     | Change::Withdraw { .. }
+                    | Change::AddCheck { .. }
             );
             if undo == Undo::Restore && !comment {
                 assert!(change.field().is_some(), "{} names no field", change.kind());

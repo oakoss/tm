@@ -53,6 +53,7 @@ fn create_answers_in_a_fixed_shape() {
       "data": {
         "batch": "[id]",
         "category": "todo",
+        "checks": [],
         "children": {
           "archived": 0,
           "by_status": []
@@ -145,6 +146,7 @@ fn move_answers_in_a_fixed_shape() {
       "data": {
         "batch": "[id]",
         "category": "active",
+        "checks": [],
         "children": {
           "archived": 0,
           "by_status": []
@@ -464,6 +466,7 @@ fn undo_answers_in_a_fixed_shape() {
         "issues": [
           {
             "category": "todo",
+            "checks": [],
             "children": {
               "archived": 0,
               "by_status": []

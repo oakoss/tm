@@ -126,6 +126,25 @@ pub enum Change {
         comment: Uuid,
         body: String,
     },
+    /// Adds a Check, ticked by hand; its id is this operation's id, which a
+    /// tick or removal names as `check`.
+    AddCheck {
+        text: String,
+    },
+    TickCheck {
+        check: Uuid,
+        done: bool,
+    },
+    /// Replaces a Check's text; the text it had stays in the log.
+    EditCheck {
+        check: Uuid,
+        text: String,
+    },
+    /// Removes a Check, or brings it back; it stays in the log.
+    RemoveCheck {
+        check: Uuid,
+        removed: bool,
+    },
     /// Adds or removes a Link, filed under its canonical source Issue.
     Link {
         link_type: String,
@@ -215,6 +234,16 @@ pub const COMMENTS_FIELD: &str = "comments";
 /// decide each other.
 pub const COMMENT_BODY_FIELD: &str = "comment_body";
 
+/// The field a Check's removal is filed under, one element per Check.
+pub const CHECKS_FIELD: &str = "checks";
+
+/// The field a Check's tick is filed under, one element per Check, apart from
+/// [`CHECKS_FIELD`] so a tick and a removal never decide each other.
+pub const CHECK_DONE_FIELD: &str = "check_done";
+
+/// The field an edit of a Check's text is filed under, one element per Check.
+pub const CHECK_TEXT_FIELD: &str = "check_text";
+
 /// A take applies only while the Issue's current Claim is still `prev`, and
 /// a release only while it is still `claim`, so server order decides between
 /// concurrent ones.
@@ -279,6 +308,10 @@ impl Change {
             Self::Withdraw { .. } => "withdraw",
             Self::Retract { .. } => "retract",
             Self::EditComment { .. } => "edit_comment",
+            Self::AddCheck { .. } => "add_check",
+            Self::TickCheck { .. } => "tick_check",
+            Self::EditCheck { .. } => "edit_check",
+            Self::RemoveCheck { .. } => "remove_check",
             Self::Link { .. } => "link",
             Self::Claim { .. } => "claim",
             Self::CreateProject { .. } => "create_project",
@@ -318,6 +351,10 @@ impl Change {
             | Self::Withdraw { .. }
             | Self::Retract { .. }
             | Self::EditComment { .. }
+            | Self::AddCheck { .. }
+            | Self::TickCheck { .. }
+            | Self::EditCheck { .. }
+            | Self::RemoveCheck { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::PassedClaim { .. } => Subject::Issue,
@@ -335,6 +372,9 @@ impl Change {
             Self::Claim { .. } => Some(CLAIM_FIELD),
             Self::Retract { .. } => Some(COMMENTS_FIELD),
             Self::EditComment { .. } => Some(COMMENT_BODY_FIELD),
+            Self::TickCheck { .. } => Some(CHECK_DONE_FIELD),
+            Self::EditCheck { .. } => Some(CHECK_TEXT_FIELD),
+            Self::RemoveCheck { .. } => Some(CHECKS_FIELD),
             Self::SetShortlist { field, .. } => Some(field.as_str()),
             Self::SetMemory { field, .. } => Some(field.as_str()),
             Self::ShortlistActor { .. } => Some(shortlist::ACTORS),
@@ -344,6 +384,7 @@ impl Change {
             | Self::Ask { .. }
             | Self::Answer { .. }
             | Self::Withdraw { .. }
+            | Self::AddCheck { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
             | Self::CreateShortlist
@@ -366,6 +407,9 @@ impl Change {
             Self::Retract { comment, .. } | Self::EditComment { comment, .. } => {
                 Some(Cow::Owned(comment.to_string()))
             }
+            Self::TickCheck { check, .. }
+            | Self::EditCheck { check, .. }
+            | Self::RemoveCheck { check, .. } => Some(Cow::Owned(check.to_string())),
             Self::ShortlistActor { actor, .. } => Some(Cow::Borrowed(actor)),
             Self::Create
             | Self::SetField { .. }
@@ -373,6 +417,7 @@ impl Change {
             | Self::Ask { .. }
             | Self::Answer { .. }
             | Self::Withdraw { .. }
+            | Self::AddCheck { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
@@ -855,6 +900,7 @@ pub(crate) mod tests {
 
     /// One change of every kind; `every_change_has_every_kind` fails until a
     /// new kind is added.
+    #[expect(clippy::too_many_lines, reason = "one sample of every kind")]
     pub(crate) fn every_change() -> Vec<Change> {
         vec![
             Change::Create,
@@ -883,6 +929,21 @@ pub(crate) mod tests {
             Change::EditComment {
                 comment: Uuid::nil(),
                 body: "fixed".into(),
+            },
+            Change::AddCheck {
+                text: "tests pass".into(),
+            },
+            Change::TickCheck {
+                check: Uuid::nil(),
+                done: true,
+            },
+            Change::EditCheck {
+                check: Uuid::nil(),
+                text: "tests pass on CI".into(),
+            },
+            Change::RemoveCheck {
+                check: Uuid::nil(),
+                removed: true,
             },
             Change::Comment {
                 body: String::new(),

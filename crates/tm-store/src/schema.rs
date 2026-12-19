@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 24;
+pub(crate) const PROJECTION_VERSION: i64 = 25;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -210,6 +210,7 @@ DROP TABLE IF EXISTS memories;
 DROP TABLE IF EXISTS shortlist_actors;
 DROP TABLE IF EXISTS shortlist_versions;
 DROP TABLE IF EXISTS shortlists;
+DROP TABLE IF EXISTS checks;
 DROP TABLE IF EXISTS comments;
 DROP TABLE IF EXISTS links;
 DROP TABLE IF EXISTS set_members;
@@ -333,6 +334,19 @@ CREATE TABLE comments (
 ) STRICT;
 
 CREATE INDEX comments_by_issue ON comments (issue_id, hlc);
+
+-- Its tick and removal are decided under `field_versions`, as a comment's
+-- retraction is, so one replayed before its Check is taken on arrival.
+CREATE TABLE checks (
+  op_id BLOB PRIMARY KEY,
+  issue_id BLOB NOT NULL REFERENCES issues (id),
+  text TEXT NOT NULL,
+  hlc INTEGER NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  removed INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX checks_by_issue ON checks (issue_id, hlc);
 
 -- Full-text indexes holding their own copy of the text, keyed by id, since
 -- a VACUUM may renumber the rowids of issues and comments.

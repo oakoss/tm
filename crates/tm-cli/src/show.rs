@@ -86,7 +86,7 @@ pub(crate) fn render_with(
     limit: Comments,
     named: Option<Uuid>,
 ) -> Result<Output, CliError> {
-    let (view, project, referred, (claim, now_ms), links, below) = store.read(|store| {
+    let ((view, project, referred), (claim, now_ms), links, below) = store.read(|store| {
         let view = store.issue(id)?.ok_or_else(|| {
             CliError::new("not_found", format!("Issue {id} does not exist"))
                 .with("kind", "issue")
@@ -113,18 +113,12 @@ pub(crate) fn render_with(
         let comments = shown_comments(store, &view, limit, named)?;
         let children = count_children(store.schemes(), &store.children(id)?);
         let membership = membership(store, &view)?;
-        let version = store.issue_version(id)?;
-        let sessions = store.sessions(id)?;
-        Ok::<_, CliError>((
-            view,
-            project,
-            referred,
-            (claim, now_ms),
-            links,
-            (comments, children, membership, version, sessions),
-        ))
+        let (version, sessions) = (store.issue_version(id)?, store.sessions(id)?);
+        let rest = (children, membership, version, sessions, store.checks(id)?);
+        let found = (view, project, referred);
+        Ok::<_, CliError>((found, (claim, now_ms), links, (comments, rest)))
     })?;
-    let ((comments, earlier), children, membership, version, sessions) = below;
+    let ((comments, earlier), (children, membership, version, sessions, checks)) = below;
     let scheme = store.schemes().of(view.project);
     let moves = moves_to(scheme, &view);
     let mut fields = view.fields.clone();
@@ -146,6 +140,7 @@ pub(crate) fn render_with(
             .and_then(ClaimState::lapsed)
             .map(|lapsed| claim_json(lapsed, now_ms)),
         "links": links.iter().map(|(link, other)| link_json(link, other.as_ref())).collect::<Vec<_>>(),
+        "checks": checks,
         "comments": &comments_json(&comments)[earlier..],
         "earlier_comments": earlier,
         "children": children.json(),
@@ -181,6 +176,7 @@ pub(crate) fn render_with(
     if let Some(line) = children.line() {
         let _ = writeln!(text, "{line}");
     }
+    write_checks(&mut text, &checks);
     crate::session::write_section(&mut text, &sessions, now_ms);
     write_comments(&mut text, &name, &comments, earlier);
     let (text, mentions) = by_name(store, &view, &comments[earlier..], &text)?;
@@ -228,6 +224,20 @@ fn shown_comments(
 /// The id an import brought a comment with, such as Trekker's `CMT-243`.
 pub(crate) fn imported_id(comment: &CommentView) -> Option<&str> {
     comment.import_id.as_deref()
+}
+
+/// Each Check with its id's last digits, which `tm check` takes.
+fn write_checks(text: &mut String, checks: &[tm_store::CheckView]) {
+    if checks.is_empty() {
+        return;
+    }
+    let done = checks.iter().filter(|check| check.done).count();
+    let _ = writeln!(text, "Checks ({done} of {} done):", checks.len());
+    for check in checks {
+        let mark = if check.done { "x" } else { " " };
+        let id = crate::output::short(check.id);
+        let _ = writeln!(text, "  [{mark}] {}  ({id})", printable(&check.text));
+    }
 }
 
 /// The comments after the first `earlier`, with a line counting those.
