@@ -130,23 +130,24 @@ fn edit(
     // A file that does not parse has no Scheme to compare with: the baseline
     // is the Scheme without it, or the built-in Scheme when the other layer
     // does not resolve without it.
-    let (baseline, against) = match broken {
-        None => (before.clone(), None),
+    let (baseline, against, other_fails) = match broken {
+        None => (before.clone(), None, false),
         Some(fault) => {
             let without = replaced(&before, layer, (&path, None));
             let (mapped, _) = here::mapping(&here.found, &here.cwd);
             if without.resolve_all(&mapped).is_ok() {
-                (without, Some((fault, format!("the Scheme without {name}"))))
+                let against = format!("the Scheme without {name}");
+                (without, Some((fault, against)), false)
             } else {
-                (
-                    bare(&before),
-                    Some((fault, "the built-in Scheme".to_owned())),
-                )
+                let against = "the built-in Scheme".to_owned();
+                (bare(&before), Some((fault, against)), true)
             }
         }
     };
-    let (baseline, after, next) = match (broken, layer) {
-        (Some(_), Layer::Workspace) => past_the_repo_file(here, (baseline, after)),
+    // Only a repo file that fails without this layer too may fail for its
+    // own sake; one that resolved without it is broken by this edit.
+    let (baseline, after, next) = match layer {
+        Layer::Workspace if other_fails => past_the_repo_file(here, (baseline, after)),
         _ => (baseline, after, None),
     };
     let (mut shown, mut data) =
@@ -1000,6 +1001,30 @@ mod tests {
             |_, _| panic!("asked about an edit that breaks the repo file"),
         ));
         assert_eq!(err.code, "not_written");
+        fs::remove_file(err.details["draft"].as_str().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_repair_that_breaks_a_repo_file_working_without_it_is_refused() {
+        let at = fixture();
+        fixture_scheme(&at, BROKEN);
+        let repo_file = at.cwd.join(scheme_file::REPO_FILE);
+        fs::create_dir_all(repo_file.parent().unwrap()).unwrap();
+        let chore = "[projects.TM.types.chore]\nworkflow = \"default\"\nparents = [\"epic\"]\n";
+        fs::write(&repo_file, chore).unwrap();
+        let (here, fault) = here::read_past_scheme_at(&at).unwrap();
+        let err = refused(edit(
+            &here,
+            (Layer::Workspace, fault.as_ref()),
+            editing("[remove]\ntypes = [\"epic\"]\n"),
+            |_, _| panic!("asked about a repair that breaks a working repo file"),
+        ));
+        assert_eq!(err.code, "not_written");
+        assert!(
+            err.message.contains("/.config/tm/scheme.toml:"),
+            "{}",
+            err.message
+        );
         fs::remove_file(err.details["draft"].as_str().unwrap()).unwrap();
     }
 
