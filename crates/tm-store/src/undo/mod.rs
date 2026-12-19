@@ -389,6 +389,20 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
     }
 }
 
+/// What undoing `op` restores; a Check's add also watches its tick and text,
+/// so one written since stops the Check's removal.
+fn targets_of(op: &BatchOp) -> Vec<(Subject, Uuid, String, String)> {
+    let added = target(op);
+    let mut targets = vec![added.clone()];
+    if matches!(op.change, Change::AddCheck { .. }) {
+        let (subject, issue, _, elem) = added;
+        for field in [CHECK_DONE_FIELD, CHECK_TEXT_FIELD] {
+            targets.push((subject, issue, field.into(), elem.clone()));
+        }
+    }
+    targets
+}
+
 fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, StoreError> {
     let ops = batch_ops(conn, batch)?;
     let first_seq = ops.first().ok_or(StoreError::UnknownBatch(batch))?.seq;
@@ -418,13 +432,7 @@ fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, S
             }
             Undo::Leave => continue,
             Undo::Restore => {
-                let added = target(op);
-                // A tick written since the Check was added stops its removal.
-                if matches!(op.change, Change::AddCheck { .. }) {
-                    let (subject, issue, _, elem) = added.clone();
-                    targets.insert((subject, issue, CHECK_DONE_FIELD.into(), elem));
-                }
-                targets.insert(added);
+                targets.extend(targets_of(op));
                 continue;
             }
             Undo::Claim => {}

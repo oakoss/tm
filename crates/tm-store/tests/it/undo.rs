@@ -139,11 +139,19 @@ fn undoing_a_check_ticked_since_it_was_added_is_a_conflict() {
 
     let err = undo(&mut store, ticked).unwrap_err();
     assert!(matches!(err, StoreError::UndoConflict { .. }), "{err}");
+    let edited = write(&mut store, issue, add("edited"));
+    let edit = Change::EditCheck {
+        check: edited,
+        text: "edited since".into(),
+    };
+    write(&mut store, issue, edit);
+    let err = undo(&mut store, edited).unwrap_err();
+    assert!(matches!(err, StoreError::UndoConflict { .. }), "{err}");
     undo(&mut store, untouched).unwrap();
     let left: Vec<String> = (store.checks(issue).unwrap().into_iter())
         .map(|check| check.text)
         .collect();
-    assert_eq!(left, ["ticked"]);
+    assert_eq!(left, ["ticked", "edited since"]);
 }
 
 #[test]
