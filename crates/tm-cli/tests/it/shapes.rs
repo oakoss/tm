@@ -709,6 +709,7 @@ fn prime_answers_in_a_fixed_shape() {
           "total": 1
         },
         "scheme": {
+          "description_templates": [],
           "name": "default",
           "required": [
             "type",

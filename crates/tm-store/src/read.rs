@@ -59,13 +59,28 @@ impl IssueView {
             }
     }
 
+    /// [`Self::holds`] for a requirement: a description that is still its
+    /// type's Description template holds none, so requiring one asks for
+    /// what was written.
+    fn meets(&self, scheme: &Scheme, name: &str) -> bool {
+        let unfilled = || {
+            let template = (self.issue_type())
+                .and_then(|issue_type| scheme.issue_type(issue_type))
+                .and_then(|issue_type| issue_type.description_template.as_deref());
+            // Trailing newlines go, as text read from stdin loses them.
+            let text = self.fields.get(name).and_then(Value::as_str);
+            template.is_some() && text.map(str::trim_end) == template.map(str::trim_end)
+        };
+        self.holds(name) && !(name == "description" && unfilled())
+    }
+
     /// The fields its Status `status` requires that it holds no value for.
     #[must_use]
     pub fn lacking(&self, scheme: &Scheme, status: &str) -> Vec<String> {
         scheme
             .required_in(self.issue_type().unwrap_or_default(), status)
             .into_iter()
-            .filter(|field| !self.holds(&field.name))
+            .filter(|field| !self.meets(scheme, &field.name))
             .map(|field| field.name.clone())
             .collect()
     }
@@ -75,7 +90,7 @@ impl IssueView {
     pub fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
         let status = self.fields.get("status").and_then(Value::as_str);
         violation::violations(scheme, (self.issue_type(), status), |field| {
-            cleared != Some(field.name.as_str()) && self.holds(&field.name)
+            cleared != Some(field.name.as_str()) && self.meets(scheme, &field.name)
         })
     }
 

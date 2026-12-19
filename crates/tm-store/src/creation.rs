@@ -81,7 +81,8 @@ pub struct NewIssue {
 
 impl NewIssue {
     /// The changes that create it: the create, its type and that type's
-    /// starting Status when the Scheme knows the type, then what was asked.
+    /// starting Status when the Scheme knows the type, the type's Description
+    /// template unless a description was given, then what was asked.
     #[must_use]
     pub fn changes(&self, scheme: &Scheme) -> Vec<Change> {
         let mut changes = vec![Change::Create];
@@ -89,6 +90,13 @@ impl NewIssue {
             changes.push(set("type", json!(issue_type)));
             if let Some(workflow) = scheme.workflow(issue_type) {
                 changes.push(set("status", json!(workflow.start)));
+            }
+            let template = scheme
+                .issue_type(issue_type)
+                .and_then(|known| known.description_template.as_ref());
+            let described = self.fields.iter().any(|(field, _)| field == "description");
+            if let Some(template) = template.filter(|_| !described) {
+                changes.push(set("description", json!(template)));
             }
         }
         if let Some(title) = &self.title {
@@ -180,6 +188,45 @@ mod tests {
         assert_eq!(
             written(&unknown.changes(&scheme)),
             ["create", r#"type="gone""#]
+        );
+    }
+
+    #[test]
+    fn a_new_issue_starts_from_its_types_template_unless_given_a_description() {
+        let mut scheme = Scheme::built_in();
+        let bug = scheme.types.iter_mut().find(|t| t.id == "bug").unwrap();
+        bug.description_template = Some("Steps:\n".into());
+        let new = |fields| NewIssue {
+            issue_type: Some("bug".into()),
+            fields,
+            ..NewIssue::default()
+        };
+        assert_eq!(
+            written(&new(Vec::new()).changes(&scheme)),
+            [
+                "create",
+                r#"type="bug""#,
+                r#"status="todo""#,
+                r#"description="Steps:\n""#
+            ]
+        );
+        let given = new(vec![("description".into(), json!("mine"))]);
+        assert_eq!(
+            written(&given.changes(&scheme)),
+            [
+                "create",
+                r#"type="bug""#,
+                r#"status="todo""#,
+                r#"description="mine""#
+            ]
+        );
+        let task = NewIssue {
+            issue_type: Some("task".into()),
+            ..NewIssue::default()
+        };
+        assert_eq!(
+            written(&task.changes(&scheme)),
+            ["create", r#"type="task""#, r#"status="todo""#]
         );
     }
 }

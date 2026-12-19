@@ -79,6 +79,7 @@ struct TypeSpec {
     workflow: Spanned<String>,
     fields: Option<Vec<Spanned<String>>>,
     parents: Option<Vec<Spanned<String>>>,
+    description_template: Option<Spanned<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -522,6 +523,15 @@ fn merge(
                 SchemeError::InvalidId(name.clone()).to_string(),
             ));
         }
+        if let Some(template) = &spec.description_template
+            && template.get_ref().trim().is_empty()
+        {
+            // A blank description is refused, so every create would be.
+            return Err(source.error(
+                template.span().start,
+                format!("type {name} has a blank description_template; give text or leave it out"),
+            ));
+        }
         scheme.types.retain(|kept| kept.id != *name);
         scheme.types.push(IssueType {
             id: name.clone(),
@@ -534,6 +544,8 @@ fn merge(
                 .fields
                 .as_ref()
                 .map(|fields| fields.iter().map(|field| field.get_ref().clone()).collect()),
+            description_template: (spec.description_template.as_ref())
+                .map(|template| template.get_ref().clone()),
         });
         type_origins.insert(name.clone(), origin);
     }
@@ -1055,6 +1067,15 @@ type = "text"
 
     #[test]
     fn each_fault_names_its_file_and_line() {
+        assert_eq!(
+            fault(
+                "[types.bug]\nworkflow = \"default\"\ndescription_template = \"\\n\"\n",
+                ""
+            ),
+            format!(
+                "{WORKSPACE}:3: type bug has a blank description_template; give text or leave it out"
+            )
+        );
         assert_eq!(
             fault("[fields.area]\ntype = \"colour\"\n", ""),
             format!(

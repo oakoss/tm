@@ -972,10 +972,22 @@ fn scheme_brief(text: &mut String, scheme: &Scheme) -> Value {
         .map(|field| field.name.as_str())
         .collect();
     let _ = writeln!(text, "  required: {}", required.join(", "));
+    let templated: Vec<&str> = (scheme.types.iter())
+        .filter(|issue_type| issue_type.description_template.is_some())
+        .map(|issue_type| issue_type.id.as_str())
+        .collect();
+    if !templated.is_empty() {
+        let _ = writeln!(
+            text,
+            "  description templates: {} (a new Issue of these types starts from its template; --set description=- replaces it)",
+            templated.join(", ")
+        );
+    }
     json!({
         "name": scheme.name,
         "types": types,
         "workflows": workflows,
         "required": required,
+        "description_templates": templated,
     })
 }

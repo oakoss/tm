@@ -172,6 +172,10 @@ _Avoid_: Template, profile
 The named set of issue types, their fields, their Workflows and their allowed parents that a Project follows; child Projects inherit it unless they override it.
 _Avoid_: Template, schema, config
 
+**Description template**:
+The text an Issue type's new Issues start their description from, such as Steps, Expected and Actual for a Bug; set in the Scheme, and passed over when a description is given.
+_Avoid_: Template alone, boilerplate, stub
+
 **Replica**:
 One copy of a Workspace's store on one machine, identified separately from the Actors who write to it.
 _Avoid_: Device, node, machine, client
