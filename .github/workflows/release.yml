@@ -87,7 +87,7 @@ jobs:
           submodules: recursive
       # No cache, so no cache entry anyone can write reaches a release.
       - name: Install dist
-        uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install: true
           install_args: aqua:axodotdev/cargo-dist
@@ -163,7 +163,7 @@ jobs:
           submodules: recursive
       # No cache, so no cache entry anyone can write reaches a release.
       - name: Install dist and cargo-auditable
-        uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5.2.6
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install: true
           install_args: aqua:axodotdev/cargo-dist github:rust-secure-code/cargo-auditable
