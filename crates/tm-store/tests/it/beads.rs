@@ -40,8 +40,7 @@ fn labels(store: &Store, issue: Uuid) -> Vec<String> {
     let view = store.issue(issue).unwrap().unwrap();
     view.sets
         .get("labels")
-        .map(|labels| labels.values().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|labels| labels.values().cloned().collect())
 }
 
 #[test]

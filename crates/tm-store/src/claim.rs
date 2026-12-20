@@ -706,8 +706,7 @@ impl ClaimRow {
             branch: self.branch,
             paths: self
                 .paths
-                .map(|paths| paths.lines().map(str::to_owned).collect())
-                .unwrap_or_default(),
+                .map_or_default(|paths| paths.lines().map(str::to_owned).collect()),
         })
     }
 }

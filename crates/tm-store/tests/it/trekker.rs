@@ -100,8 +100,7 @@ fn shape(store: &Store, issue: Uuid) -> Value {
     let labels: Vec<&String> = view
         .sets
         .get("labels")
-        .map(|labels| labels.values().collect())
-        .unwrap_or_default();
+        .map_or_default(|labels| labels.values().collect());
     json!({
         "type": view.fields["type"],
         "status": view.fields["status"],

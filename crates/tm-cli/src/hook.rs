@@ -206,8 +206,7 @@ fn edit_notes(input: &Value) -> Result<Notes, CliError> {
     let Some(file) = file else {
         let keys: Vec<&str> = tool
             .and_then(Value::as_object)
-            .map(|tool| tool.keys().map(String::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|tool| tool.keys().map(String::as_str).collect());
         let held = if keys.is_empty() {
             "tool_input is missing or empty".to_owned()
         } else {
@@ -349,13 +348,11 @@ fn unreported(hook: &str, notes: Notes, error: Option<String>) -> Vec<String> {
         return notes.into_iter().map(|(_, text)| text).collect();
     };
     // One JSON string a line, so a note that spans lines is still one key.
-    let mut told: Vec<String> = fs::read_to_string(&path)
-        .map(|text| {
-            text.lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut told: Vec<String> = fs::read_to_string(&path).map_or_default(|text| {
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    });
     let before = told.len();
     let passed = |key: &String| {
         let gone = !notes.iter().any(|(now, _)| now == key);

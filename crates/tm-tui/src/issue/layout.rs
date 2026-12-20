@@ -104,8 +104,7 @@ fn claim(shown: &Shown, now_ms: i64) -> Option<String> {
         let on = claim
             .branch
             .as_deref()
-            .map(|branch| format!(" on {}", printable(branch)))
-            .unwrap_or_default();
+            .map_or_default(|branch| format!(" on {}", printable(branch)));
         return Some(format!("{holder}{on}, {left}"));
     }
     let lapsed = shown.lapsed_claim.as_ref()?;
@@ -117,8 +116,7 @@ fn claim(shown: &Shown, now_ms: i64) -> Option<String> {
     let holder = by(&agent, lapsed.on_behalf_of.as_deref());
     let when = lapsed
         .expires_ms
-        .map(|at| format!(" {}", ago(now_ms, at)))
-        .unwrap_or_default();
+        .map_or_default(|at| format!(" {}", ago(now_ms, at)));
     let archived = shown.fields.get("archived").and_then(Value::as_bool) == Some(true);
     let takeable = if archived {
         ""

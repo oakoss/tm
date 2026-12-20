@@ -321,10 +321,7 @@ impl Triage {
             Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)])
         };
         let [area, beside] = split.areas(whole);
-        let title = self
-            .selected_key()
-            .map(|key| printable(&key))
-            .unwrap_or_default();
+        let title = self.selected_key().map_or_default(|key| printable(&key));
         let block = Block::bordered().title(Line::from(format!(" {title} ")));
         let lines = match detail {
             Ok(issue) => body(issue, block.inner(beside).width, self.now_ms),

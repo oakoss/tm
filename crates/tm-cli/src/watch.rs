@@ -131,7 +131,7 @@ mod tests {
         let path = store();
         let calls = RefCell::new(Vec::new());
         let printed = RefCell::new(Vec::new());
-        watching(
+        let code = watching(
             true,
             || {
                 calls.borrow_mut().push("watch");
@@ -144,6 +144,7 @@ mod tests {
             first_print(&printed),
         );
         assert_eq!(*calls.borrow(), ["watch", "read"]);
+        assert_eq!(code, ExitCode::FAILURE);
     }
 
     /// Busy at the start, then on the first read, then read.
@@ -152,7 +153,7 @@ mod tests {
         let (made, read) = (RefCell::new(0), RefCell::new(0));
         let printed = RefCell::new(Vec::new());
         let busy = || CliError::new("busy", "busy");
-        watching(
+        let code = watching(
             json,
             || {
                 *made.borrow_mut() += 1;
@@ -170,6 +171,7 @@ mod tests {
             },
             first_print(&printed),
         );
+        assert_eq!(code, ExitCode::FAILURE);
         let counts = (*made.borrow(), *read.borrow());
         (counts, printed.into_inner())
     }

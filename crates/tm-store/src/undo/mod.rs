@@ -380,10 +380,7 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
         ),
         other => {
             let field = other.field().expect("every other kind names a field");
-            let elem = other
-                .elem()
-                .map(std::borrow::Cow::into_owned)
-                .unwrap_or_default();
+            let elem = other.elem().map_or_default(std::borrow::Cow::into_owned);
             (other.subject(), op.issue, field.to_owned(), elem)
         }
     }

@@ -149,8 +149,7 @@ pub(crate) fn start(
         } else {
             let lacking = to
                 .as_ref()
-                .map(|to| parent.lacking(scheme, &to.id))
-                .unwrap_or_default();
+                .map_or_default(|to| parent.lacking(scheme, &to.id));
             match to {
                 Ok(to) if !lacking.is_empty() => ParentOutcome::Lacking {
                     to: to.id.clone(),

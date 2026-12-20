@@ -393,16 +393,15 @@ pub(crate) fn described(scheme: &Scheme, fields: &[String]) -> Vec<Value> {
                     .map(|level| level.id.as_str())
                     .filter(|level| *level != "none")
                     .collect(),
-                Some(FieldType::SingleSelect | FieldType::MultiSelect) => scheme
-                    .field(name)
-                    .map(|field| {
+                Some(FieldType::SingleSelect | FieldType::MultiSelect) => {
+                    scheme.field(name).map_or_default(|field| {
                         field
                             .options
                             .iter()
                             .map(|choice| choice.id.as_str())
                             .collect()
                     })
-                    .unwrap_or_default(),
+                }
                 _ => Vec::new(),
             };
             if allowed.is_empty() {

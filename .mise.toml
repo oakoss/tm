@@ -9,7 +9,7 @@
 # channel are the same number: release builds install only dist and
 # cargo-auditable through mise, so their cargo resolves through the toolchain
 # file. Move all three together.
-rust = { version = "1.99.1", components = "clippy,rustfmt,rust-src,rust-analyzer" }
+rust = { version = "1.100.1", components = "clippy,rustfmt,rust-src,rust-analyzer" }
 lefthook = "2.3.3"
 dprint = "0.67.1"
 rumdl = "0.4.2"
