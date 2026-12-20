@@ -24,7 +24,7 @@ tm-tui = { path = "crates/tm-tui" }
 
 clap = { version = "4.6.7", features = ["derive"] }
 insta = { version = "1.49.0", features = ["json", "redactions"] }
-jiff = "0.2.38"
+jiff = "1.0.0"
 proptest = "1.12.0"
 # The parser alone; the TUI lays its events out itself (TM-160).
 pulldown-cmark = { version = "0.13.6", default-features = false }
