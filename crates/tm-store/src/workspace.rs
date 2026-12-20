@@ -150,8 +150,7 @@ impl Workspace {
     }
 }
 
-/// The contents of a repo file. It names a Workspace and Projects only, so
-/// it holds nothing that differs between machines.
+/// Shared repository settings with no machine-specific values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoFile {
@@ -162,6 +161,9 @@ pub struct RepoFile {
     /// [`DEFAULT_CLAIM_EXPIRY_MS`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_expiry: Option<ClaimExpiry>,
+    /// Infer the prefix convention from Git branches when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_prefix: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<View>,
 }

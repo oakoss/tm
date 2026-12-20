@@ -25,6 +25,7 @@ fn repo_file(workspace: Uuid, project: &str) -> String {
         project: project.into(),
         paths: Vec::new(),
         claim_expiry: None,
+        branch_prefix: None,
         views: Vec::new(),
     }
     .render()
@@ -96,6 +97,7 @@ fn a_repo_file_reads_back_what_it_renders() {
             project: "TUI".into(),
         }],
         claim_expiry: Some(String::from("30m").try_into().unwrap()),
+        branch_prefix: Some(true),
         views: Vec::new(),
     };
     assert_eq!(RepoFile::parse(&file.render()).unwrap(), file);
@@ -254,6 +256,7 @@ fn a_path_prefix_matches_whole_segments_and_the_longest_wins() {
             },
         ],
         claim_expiry: None,
+        branch_prefix: None,
         views: Vec::new(),
     };
     assert_eq!(file.project_for(Path::new("")), "TM");

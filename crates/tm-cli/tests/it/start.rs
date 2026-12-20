@@ -245,6 +245,27 @@ fn a_human_starts_without_a_claim() {
 }
 
 #[test]
+fn a_repository_can_pin_branch_prefixes_independently_of_existing_branches() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "Add filters")
+        .unwrap();
+    drop(store);
+    let file = repo.join(".config/tm.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    let branch = |enabled: bool| {
+        std::fs::write(&file, format!("{config}\nbranch_prefix = {enabled}\n")).unwrap();
+        let out = tm(&scratch, &repo, &["--json", "start", "TM-1"]);
+        assert!(out.status.success(), "{out:?}");
+        doc(&out)["data"]["branch"].clone()
+    };
+    assert_eq!(branch(true), "feat/tm-1-add-filters");
+    crate::support::git(&scratch, &repo, &["branch", "fix/b"]);
+    assert_eq!(branch(false), "tm-1-add-filters");
+}
+
+#[test]
 fn a_branch_keeps_words_whole_and_takes_the_repos_prefix_when_it_has_one() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);

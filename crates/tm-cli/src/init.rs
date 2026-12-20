@@ -77,6 +77,7 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
         project: key.clone(),
         paths: Vec::new(),
         claim_expiry: None,
+        branch_prefix: None,
         views: Vec::new(),
     };
     let text = file.render();

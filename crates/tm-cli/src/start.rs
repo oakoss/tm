@@ -177,7 +177,12 @@ pub(crate) fn report(
         let _ = writeln!(text, "{name}: nothing changed");
     }
     text.extend(release);
-    let branch = branch(&issue, prefixed(&here.found.dir));
+    let use_prefix = here
+        .found
+        .file
+        .branch_prefix
+        .unwrap_or_else(|| prefixed(&here.found.dir));
+    let branch = branch(&issue, use_prefix);
     if let Some(branch) = &branch {
         let _ = writeln!(text, "a branch for it: git switch -c {branch}");
     }
