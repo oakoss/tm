@@ -376,36 +376,45 @@ Built-in fields are listed with `builtin: true`, so the same JSON shape later ca
 1. **The glossary and design.md disagree on default types.**
    - design.md lists Epic, Story, Task, Bug, Sub-task, Spike and Design.
    - The glossary's "Default issue types" section defines only Epic, Story, Task, Bug and Sub-task.
+
 2. **The glossary's Scheme omits Workflows.**
    - Glossary: "The named set of issue types, their fields and their allowed parents".
    - design.md: "A Scheme defines issue types, their fields, their Workflows and which types may be parents of which".
+
 3. **Categories versus status names in shipped rules.** design.md says "Cross-type features … read categories, never status names". Yet its shipped automation rules name statuses:
    - "a PR opening moves the Issue to review"
    - "all done moves it to review"
    - "Issues in ready for testing"
 
    `review` and `ready for testing` are not categories. Either the rules take a configured target status, or a category is missing.
+
 4. **No cancelled category.**
    - tm's four categories put cancelled work in done.
    - Linear (`canceled`, plus `duplicate`) and Plane (`cancelled`) separate it, and Jira separates it through Resolution.
    - Release notes "generated per Release from the Issues it shipped" and "all Sub-tasks done notifies" would both count cancelled Issues as shipped or finished, unless a resolution-like field or a fifth category exists.
+
 5. **The projection-schema recommendation to store `status_category` on `issues`** conflicts with "replay consults nothing but the log", unless the Scheme is folded into the projection fingerprint. Probe (c) shows the stale result.
+
 6. **Reporter cannot be derived as design.md specifies.**
    - design.md: "Agent writes are recorded as "agent, on behalf of human"".
    - `Op` has one `actor: String`, and the envelope is pinned by `PINNED_OP_HASH`.
    - Recording on-behalf-of needs either an envelope change (a new `ENVELOPE_FORMAT`) or an encoding inside `actor`. Both must be settled before operations are written outside tests.
+
 7. **"Triage" says untyped, but every Issue has a type.** The glossary describes Triage Issues as "not yet been accepted, typed or placed". If the default Scheme always sets a type, "typed" never applies, so either `type` is nullable in triage or the definition drops "typed".
+
 8. **beads priority is inverted relative to tm and Linear.**
    - beads: "0=critical … 4=backlog", default 2.
    - Linear: 0 means no priority.
    - The beads importer (Phase 1) needs an explicit mapping. beads has no "none", so `0→urgent, 1→high, 2→medium, 3→low, 4→low or none` is a choice to make (**inferred**).
    - beads types `feature`, `chore`, `decision`, `message`, `molecule`, `gate` and `milestone` have no default tm type. The glossary lists Chore as a term to avoid for Task.
+
 9. **Built-in fields do not fit design.md's field types.**
    - design.md's types are "text, rich text, number, date, boolean, single select, multi select, person, version, URL, Issue reference, file paths and code anchor".
    - Status needs Workflow and category semantics, and priority needs fixed ranked levels. Neither is a plain single select.
    - Labels are free tags, not a multi select with allowed values.
    - Type is the Scheme's own type list.
    - Either built-ins get their own types (`status`, `priority`, `issue_type`, `labels`, as in the proposed JSON) or they are modelled as selects with extra rules.
+
 10. **The bead's description cites a stale path.** It refers to "docs/design.md"; the file is `docs/specs/design.md`. This was read from fragments of the beads Dolt backup with `strings`, since bead commands were not run, so the text may be incomplete.
 
 ## Conclusions
@@ -510,8 +519,11 @@ This is the full default. Fields marked `derived` are not set by `set_field`: th
 ```
 
 - `transitions` is `"any"` or a list of `{ "from": …, "to": [...] }`.
+
 - `parents` is `"any"` or a list of type ids.
+
 - Both shapes carry Phase 4 Schemes without a format change.
+
 - The shape is close to Jira's createmeta field entry, which requires `fieldId`, `key`, `name`, `operations`, `required` and `schema` **[spec]**:
 
   ```json

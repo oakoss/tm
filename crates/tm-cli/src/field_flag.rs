@@ -64,13 +64,10 @@ fn accepting_fields(mut sub: Command) -> Command {
 }
 
 fn occurrences(matches: &ArgMatches, id: &str) -> Vec<Vec<String>> {
-    matches
-        .get_raw_occurrences(id)
-        .map(|all| {
-            all.map(|values| values.map(|v| v.to_string_lossy().into_owned()).collect())
-                .collect()
-        })
-        .unwrap_or_default()
+    matches.get_raw_occurrences(id).map_or_default(|all| {
+        all.map(|values| values.map(|v| v.to_string_lossy().into_owned()).collect())
+            .collect()
+    })
 }
 
 /// The refused line as clap parsed it the second time.

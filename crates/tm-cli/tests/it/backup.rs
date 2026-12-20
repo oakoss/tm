@@ -26,14 +26,12 @@ fn exports(scratch: &Scratch) -> (PathBuf, Vec<String>) {
         .collect();
     assert_eq!(workspaces.len(), 1);
     let dir = scratch.home().join("exports").join(&workspaces[0]);
-    let mut names: Vec<String> = fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-                .filter(|name| name != ".lock")
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut names: Vec<String> = fs::read_dir(&dir).map_or_default(|entries| {
+        entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != ".lock")
+            .collect()
+    });
     names.sort();
     (dir, names)
 }

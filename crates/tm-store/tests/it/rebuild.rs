@@ -396,8 +396,7 @@ impl Model {
             model.labels.push(
                 view.sets
                     .get("labels")
-                    .map(|labels| labels.keys().cloned().collect())
-                    .unwrap_or_default(),
+                    .map_or_default(|labels| labels.keys().cloned().collect()),
             );
             let comments: i64 = store
                 .connection()

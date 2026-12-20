@@ -36,6 +36,7 @@ design.md records an Agent's writes as "agent, on behalf of human", and `tm undo
 **Identity.**
 
 - The human is `TM_ACTOR`, else the name set with `tm whoami`, else git `user.email`. `TM_ACTOR` names the human only; it never names an Agent.
+
 - An Agent is detected only from variables its harness sets, in this order, and recorded under a fixed name:
 
   | Variable | Name |
@@ -47,11 +48,17 @@ design.md records an Agent's writes as "agent, on behalf of human", and `tm undo
   | `CURSOR_AGENT` (unverified) | `cursor` |
 
 - `TM_AGENT=<name>` names an Agent detection misses, and overrides a detected name, so an orchestrator can give each sub-agent its own.
+
 - When variables from more than one harness are present, as when one Agent launches another, the first in the order wins, and a write carries a warning naming both and `TM_AGENT`. Variables are inherited, so only the inner Agent sees both sets, and no order is right for every nesting. Codex comes first because the expected nesting is Claude Code launching Codex, as a reviewer; Claude Code launched from a Codex shell is the case it misnames.
+
 - Sub-agents of one Claude Code session share its variables, so detection names them all `claude`. `tm setup claude` installs a PreToolUse hook that names each sub-agent from the `agent_type` and `agent_id` Claude Code passes to hooks, as `<agent_type>-<first 8 of agent_id>`: for a sub-agent's Bash command that runs tm, it prefixes `export TM_AGENT=<name>;`, and the heartbeat and SubagentStop hooks act for the sub-agent their input names. Measured on Claude Code 2.1.311: no agent id reaches a sub-agent's Bash environment, and permission rules match the `export …;` form but not a `TM_AGENT=… cmd` prefix. Only commands naming tm are rewritten, since two hooks rewriting one command do not merge and one is dropped; a tm a script runs, or a rewrite another hook wins, writes as `claude`. The hook runs tm once per Bash call, main thread included; a release build answered in about 0.01 s. A hook exiting 2 blocks the Bash call, or keeps a sub-agent from stopping, so the hooks a tm older than them would not know end in `|| exit 1`.
+
 - `CLAUDECODE` and `AI_AGENT` are not read. IDE extensions set `CLAUDECODE` in their integrated terminals, and Claude Code's own tools also see its session id; `AI_AGENT`'s values carry versions and are inherited from parent agents.
+
 - With an Agent, `actor` is the Agent's name and `on_behalf_of` is the human, unless the two are equal. Without one, `actor` is the human and `on_behalf_of` is empty. `on_behalf_of` is the human running the Agent, not the Issue's Assignee.
+
 - `@me` resolves to the human in both cases.
+
 - Only an Agent takes a Claim, and the take names the Agent writing it; a human's own work is tracked through the Assignee. Both are checked when written, so takes already in the log replay. The claims table records `on_behalf_of` in place of `actor`, so a Claim shows the Agent and the human it works for. A take with no `on_behalf_of` was written by an Agent named as its human, so the column falls back to the writer.
 
 **Undo.**

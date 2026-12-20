@@ -314,8 +314,7 @@ fn issue_record(
     as_sources(scheme, &mut fields);
     let labels = sets
         .remove("labels")
-        .map(|set| set.into_values().collect())
-        .unwrap_or_default();
+        .map_or_default(|set| set.into_values().collect());
     // A Scheme set field is carried as the list of its elements.
     for (name, set) in sets {
         fields.insert(name, Value::from(set.into_keys().collect::<Vec<_>>()));

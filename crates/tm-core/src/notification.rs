@@ -90,14 +90,12 @@ pub fn recipients(text: &str, before: Option<&str>, writer: &Mentioned) -> BTree
     if !text.contains("<@") {
         return BTreeSet::new();
     }
-    let had: BTreeSet<Mentioned> = before
-        .map(|before| {
-            mention::tokens(before)
-                .into_iter()
-                .map(|(_, actor)| actor)
-                .collect()
-        })
-        .unwrap_or_default();
+    let had: BTreeSet<Mentioned> = before.map_or_default(|before| {
+        mention::tokens(before)
+            .into_iter()
+            .map(|(_, actor)| actor)
+            .collect()
+    });
     mention::tokens(text)
         .into_iter()
         .map(|(_, actor)| actor)

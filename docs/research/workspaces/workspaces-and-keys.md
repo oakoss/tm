@@ -213,6 +213,7 @@ Reading the results:
 1. **Keep one root, `~/.tm`, with `TM_HOME` as the override.** Do not split the store across `XDG_DATA_HOME`, `XDG_STATE_HOME` and so on. A Workspace is "a self-contained store", and one directory is one thing to back up, copy, or allow in a sandbox profile. Cargo is the precedent for a single home with an environment override. Most CLI tools that honour XDG also do so on macOS (jj, gh, mise); the `directories` crate's Application Support mapping would put a space in the path and differ by OS.
    - Not using `~/.config/tm` also avoids that path being mistaken for a repo file in a dotfiles repo at `$HOME`.
    - Honouring XDG on Linux is a reasonable later option, but nothing measured here needs it.
+
 2. **Recommended layout**, with each Workspace directory named by its id:
 
    ```text
@@ -229,6 +230,7 @@ Reading the results:
    - Resolving an id is a path join, and listing `workspaces/` is the registry, so no separate registry file is needed.
    - The store records its own Workspace id in `meta`, beside `replica_id`. The Workspace id is shared by all Replicas; the Replica id is per store.
    - This follows jj's `repos/<config-id>/` split.
+
 3. **The repo file holds identity only.** Nothing in it varies between machines:
 
    ```toml
@@ -243,23 +245,28 @@ Reading the results:
    - Resolving it: if `$TM_HOME/workspaces/<workspace>/` exists, use that store; if not, fail with a structured error.
    - `.tm.toml` and `.config/tm.toml` both present: refuse, naming both.
    - Path prefixes match whole path segments, and the longest match wins, so `crates/tm` does not match `crates/tm-tui`.
+
 4. **Find the repo without git, and use git only for the remote fallback.** Walk up for the repo file and stop at `.git`. When no file is found, run `git remote get-url <remote>` with `GIT_OPTIONAL_LOCKS=0`. Never hand-parse `.git/config`: it missed an included remote and an `insteadOf` rewrite in the probe.
    - Normalise remotes to `host/path`: parse with git's scp rule (gix-url's behaviour), lowercase the host, drop the user, port, scheme, leading `/` and `~`, trailing `/` and `.git`.
    - Compare the path ignoring case only for hosts known to be case-insensitive (**inferred**).
    - `file://` and local-path remotes are per-machine and never map.
    - The remote mappings live in the Workspace's `config.toml` outside the repo; a URL is never written into the repo file.
+
 5. **Project keys:** `^[A-Z][A-Z0-9]{1,9}$`, accepted in any case and stored uppercase. This is Jira Cloud's rule with Jira's default length of 10.
    - It excludes `-`, which separates key from number and is the filter language's negation prefix, and `~`, which marks provisional Keys.
    - Keys are unique within the Workspace, retired keys included, so an old key keeps resolving and is never handed to another Project (Jira's rule).
+
 6. **Record Project identity in the store, keyed by a stable id.** A Project's identity is its id, key, retired keys and parent. Its settings (Scheme overrides, Components, rules) stay in config, as ADR 0007 does for the Scheme.
    - Uniqueness is then a `UNIQUE` constraint checked inside the same `BEGIN IMMEDIATE` as other writes. Two concurrent `tm init`s cannot both claim `TM`; a config file has no such check without its own locking (**inferred**).
    - `ops.project` should carry the Project id, so a key change never touches a hashed operation.
    - Whether Project records are operations (synced, with history, but a new kind beyond ADR 0006's list) or a permanent non-projection table is a decision for an ADR. This note leans toward operations, because sync must carry Projects anyway.
+
 7. **Key assignment:**
    - Within `append_all`'s `BEGIN IMMEDIATE`, a `create` takes `max(number) + 1` for its Project from `keys`, which the `UNIQUE (project, number)` index serves. It then writes `assigned_key` on the `create` row in `insert_op`.
    - `apply(create)` inserts the `keys` row from that column, `StoredOp` reads the column, and replay never recomputes a number.
    - Measured, max+1 is as safe as a counter row and needs no extra state. A counter row is only worth having as a permanent high-water mark, outside the projections, if purge is allowed to remove `create` rows.
    - A trigger should let `assigned_key` change only from `NULL`, so a local Key, once written, is as immutable as the hashed columns.
+
 8. **Provisional Keys (sketch only, inferred; sync is Phase 9):**
    - While a synced Replica is offline, `assigned_key` stays `NULL`. The provisional Key (`CPL-~k3f`) is derived deterministically from the Issue UUID, so a rebuild reproduces it without storing it.
    - The server's Key arrives as a server effect into `assigned_key` and the chain hash (ADR 0006), and the provisional form becomes an alias row.

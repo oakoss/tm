@@ -439,7 +439,7 @@ impl Board {
         } else if let Some(view) = view.filter(|view| !view.columns.is_empty()) {
             listed(store, view, actions)
         } else {
-            let typed = view.map(narrowed).unwrap_or_default();
+            let typed = view.map_or_default(narrowed);
             let filter = read::in_project(&open_unless_named(&typed, self.all), actions);
             cards(store, &filter, lane, actions).map(|cards| {
                 // A filter naming a state may admit done or cancelled
@@ -566,8 +566,7 @@ impl Board {
         self.statuses
             .iter()
             .find(|(listed, _)| listed == issue_type)
-            .map(|(_, choices)| choices.as_slice())
-            .unwrap_or_default()
+            .map_or_default(|(_, choices)| choices.as_slice())
     }
 
     /// Moves the selected Issue to the Status beside its own in its

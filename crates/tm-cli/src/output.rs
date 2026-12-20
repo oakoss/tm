@@ -30,8 +30,7 @@ pub(crate) fn warn_in_json(warnings: Vec<String>) {
 fn startup_warnings() -> Vec<String> {
     STARTUP_WARNINGS
         .lock()
-        .map(|mut held| std::mem::take(&mut *held))
-        .unwrap_or_default()
+        .map_or_default(|mut held| std::mem::take(&mut *held))
 }
 
 /// A command's result, in both forms.
