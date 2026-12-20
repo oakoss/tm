@@ -19,12 +19,19 @@ The most useful single data point: Backlog.md, the most popular Markdown-frontma
 **Backlog.md**
 
 - Each task is one Markdown file with YAML frontmatter, named `<prefix>-<n> - <Title>.md` under `backlog/tasks/` (or `.backlog/`, or a custom dir set in `backlog.config.yml`). Example frontmatter keys from a current task (BACK-769, 2026-10-16): `id, title, status, assignee[], created_date, updated_date, labels[], dependencies[], references[], modified_files[], priority, type, ordinal`. — [BACK-769 task file](https://github.com/MrLesk/Backlog.md/blob/main/backlog/tasks/back-769%20-%20Keep-generated-task-comments-as-plain-Markdown-text.md)
+
 - The body uses machine-delimited sections: `<!-- SECTION:DESCRIPTION:BEGIN -->`, `<!-- AC:BEGIN -->` with numbered checkboxes `- [x] #1 ...`, `<!-- DOD:BEGIN -->`, and `<!-- SECTION:PLAN:BEGIN -->`. The tool can therefore round-trip structured fields that sit inside free Markdown. — same source
+
 - IDs are sequential with a configurable prefix (`TASK-1` by default; this repo uses `BACK-`), with optional `zeroPaddedIds`. Subtasks use decimals (`task-4.1`). — [README](https://github.com/MrLesk/Backlog.md#readme); [ADVANCED-CONFIG.md](https://github.com/MrLesk/Backlog.md/blob/main/ADVANCED-CONFIG.md); [backlog/tasks/readme.md](https://github.com/MrLesk/Backlog.md/blob/main/backlog/tasks/readme.md)
+
 - ID collisions (issue #711): "Sequential ID allocation (`max + 1`) cannot be made safe in Backlog.md's own target topology ... two writers creating tasks between one another's pushes deterministically mint the same ID." `withCreateLock()` (a `proper-lockfile` mutex) "only serializes writers on the same filesystem." The reporter "hit this in production twice" and proposed `idGeneration: random` (`<prefix>-<8 hex>`). Maintainer's answer: "We are keeping stable, incremental numeric task IDs. PR #749 shipped collision diagnosis and recovery, not collision prevention. A random or collision-free ID mode is not planned." — [Issue #711](https://github.com/MrLesk/Backlog.md/issues/711)
+
 - A user pushed back on random IDs: "much more convenient to reference a few digits in a task than 8 hex digits." — [Issue #711 comments](https://github.com/MrLesk/Backlog.md/issues/711)
+
 - Issue #997 (open): "task create reuses an id already claimed by an archived task." In v1.54.0, archive keeps the ID reserved, and `task delete` releases it only "once no other branch or worktree still holds the task." — [Issue #997](https://github.com/MrLesk/Backlog.md/issues/997); [v1.54.0 release](https://github.com/MrLesk/Backlog.md/releases/tag/v1.54.0)
+
 - Ambiguous IDs "fail closed everywhere" (v1.50.0). Dependency graphs show "missing references, ambiguous IDs, and cycles ... as such rather than resolved to a guess" (v1.51.0). — [Releases](https://github.com/MrLesk/Backlog.md/releases)
+
 - Design task BACK-760 (status To Do, created 2026-10-11) lists measured git facts that any design has to respect:
   - "Writing shared values into the task files of two branches at different times produces merge conflicts, also when the two branches changed different adjacent frontmatter lines."
   - "`git update-ref` with an expected old value lets exactly one of 20 parallel writers win. A push with an expected old value does the same between clones, with one trap: two writers that push byte-identical objects are both told they succeeded, so every write needs something unique to its operation."
@@ -32,7 +39,9 @@ The most useful single data point: Backlog.md, the most popular Markdown-frontma
   - "With five writers sharing one assignee name, treating 'already has the requested value' as success reported 40 winners for 8 tasks."
 
   The planned design records "only task IDs and assignment" in "a Git ref outside the branches". Other metadata resolves last-writer-wins, and task files are never rewritten by sync. — [BACK-760](https://github.com/MrLesk/Backlog.md/blob/main/backlog/tasks/back-760%20-%20Share-task-IDs-assignment-and-status-across-branches-and-worktrees.md)
+
 - Community fork with claims (issue #1063, open): a worker "acquires a claim: one atomic conditional write to `refs/claims/<ticket>`. It doesn't commit and leaves the task file alone." — [Issue #1063](https://github.com/MrLesk/Backlog.md/issues/1063)
+
 - Bug: an uncommitted edit to a task file made it 409 "ambiguous" when `check_active_branches` was enabled (closed). — [Issue #818](https://github.com/MrLesk/Backlog.md/issues/818)
 
 **git-bug**
@@ -312,12 +321,19 @@ The patterns below are synthesized from the evidence above:
 ### Cited Findings (patterns with evidence)
 
 - Atomic ref CAS for claims and IDs: "`git update-ref` with an expected old value lets exactly one of 20 parallel writers win". Pushes with an expected old value arbitrate across clones, but each write must be unique to its operation, or identical pushes both "succeed". — [BACK-760](https://github.com/MrLesk/Backlog.md/blob/main/backlog/tasks/back-760%20-%20Share-task-IDs-assignment-and-status-across-branches-and-worktrees.md)
+
 - Take succeeds only on unassigned: idempotent "already has value = success" produced 40 winners for 8 tasks. — same source
+
 - Never rewrite task files during sync, to avoid frontmatter merge conflicts. — same source
+
 - Operation packs in commits, a Lamport clock in tree entry names, hash-of-first-op IDs, and DAG-respecting clock validation as an anti-abuse measure. — [git-bug data-model.md](https://github.com/git-bug/git-bug/blob/master/doc/design/data-model.md)
+
 - Derived query tables rebuilt from an append-only artifact log (Fossil TICKET/TICKETCHNG), which is the same idea as an index or cache over git objects (git-bug cache). — [Fossil tickets.wiki](https://fossil-scm.org/home/doc/trunk/www/tickets.wiki)
+
 - One-JSON-line-per-item git notes merged with `cat_sort_uniq`. — [git-appraise README](https://github.com/google/git-appraise#readme)
+
 - E2E-encrypted op sync through a dumb server with a linear version chain and OT. — [TaskChampion sync model](https://gothenburgbitfactory.org/taskchampion/sync-model.html); [encryption](https://gothenburgbitfactory.org/taskchampion/encryption.html)
+
 - Agent-facing affordances:
   - Acceptance criteria and Definition of Done checklists.
   - A plan section approved before coding.

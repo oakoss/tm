@@ -281,14 +281,18 @@ What this means for tm:
 ### 5. Arguments, output and start-up
 
 - **Input.** Accept a Key, matched without case, through `issue_by_key`, which resolves retired prefixes. Also accept a full UUID. A UUID prefix is a later convenience; design.md says "Ambiguous Key references are refused, never guessed". Output carries both `key` and `id`. A provisional or missing Key prints `null`, as `IssueView.key` already allows.
+
 - **`--json` everywhere.**
   - Today `--json` is a per-subcommand flag on `scheme show` only. clap can declare the flag once as a global argument (`global = true`, per clap's docs; not exercised here).
   - Reading `TM_JSON=1` through clap needs clap's `env` feature, which the workspace does not enable (`Cargo.toml`: `features = ["derive"]`). A manual `std::env::var` check works without it.
   - clap fails before the flag is parsed, so the CLI must check the raw arguments and `TM_JSON` for JSON mode before calling `Cli::try_parse()`. The scan stops at `--`, so a literal `--json` after it (in a comment body, say) is not read as the flag.
   - clap's `Error` (its `ErrorKind`, say `MissingRequiredArgument`) is rendered as a `usage` error document.
   - Scheme-required inputs (`--type`, `--title`) should not be clap-required. Otherwise clap reports them as usage text and `missing_fields` with allowed values can never be returned.
+
 - **Text output.** Text is for humans, uses Keys rather than UUIDs, and adds no colour without a terminal (**inferred** convention; the compact array gh printed into a pipe is the measured analogue). design.md: "In a terminal, humans are prompted for the missing values instead". Prompts should happen only when stdin and stdout are both terminals and `--json` is off. `init.rs`'s `confirm()` checks only that stdin is a terminal (`io::stdin().is_terminal()`), so that is the pattern to tighten, not copy.
+
 - **Exit codes.** 0 for success, 1 for a refusal or failure with a document, 2 for usage (clap's default, already tested). `busy` has no exit code of its own: under `--json` the `error` code says it, and finer exit codes add little once errors are documents. Linear CLI's finer classes exist because its errors are text.
+
 - **Stream.** Under `--json`:
   - Exactly one JSON document per invocation goes to stdout, success or failure.
   - Nothing goes to stderr, so `2>&1` still yields one parseable document. Warnings ride inside the document, on failure too.
@@ -296,10 +300,13 @@ What this means for tm:
   - Flattened error details never use the reserved keys `error`, `message`, `fix`, `schema_version`, `data` or `warnings`.
 
   This is the opposite of gh and of most of beads' paths, but design.md's error example only works if the agent receives it. The cost is that `tm … --json | jq .data` prints `null` on failure, and the exit code carries the failure.
+
 - **Writes.** `main.rs` already treats a reader that goes away (`BrokenPipe`) as success, and every command should go through that path.
+
 - **Read commands take the write lock today.** Every `Store::open` runs `init()` inside `BEGIN IMMEDIATE` (`lib.rs:407`), so `tm show` or `tm list` waits on, or blocks, any writer (read from code; the contention itself was not measured). `init()` also runs `SELECT coalesce(max(hlc), 0) FROM ops WHERE replica_id = …` on every open. `ops` has no index on `replica_id` (only `ops_target` and `ops_server_position`), and `EXPLAIN QUERY PLAN` shows `SEARCH ops` with no index.
   - Measured: that statement alone took 0.34 ms at 4,534 operations and 5.43 ms at 45,334. Whole opens were 1.5 ms and 6.9 ms, so the scan accounts for nearly all of the growth. `PRAGMA user_version` took about 2 µs.
   - Recommendation: give read commands an open path that skips the write transaction and the scan. A writer can keep `last_hlc` current as it appends, as `append_all` already does, or an index on `ops (replica_id, hlc)` can make the repair a seek. This belongs in the envelope and identity PR, which is the first to open stores from many commands, and tm-u8g.13 should measure it in its cold-start budget.
+
 - **Cold start.** A release `tm --version`, `tm scheme show` and `tm scheme show --json` each took 3.8 to 5.8 ms per run, including Python's process-spawn overhead, and were noisy between runs. The build plan leaves the budget "to be set in this phase" (tm-u8g.13). `show` and `ready` fit a budget in the low tens of milliseconds at 10,000 Issues. `list` at 10,000 Issues (157 ms) does not, until it has a batch read.
 
 ### 6. Conflicts and open decisions
