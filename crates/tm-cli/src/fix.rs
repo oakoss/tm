@@ -381,14 +381,13 @@ fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Re
 fn allowed(scheme: &Scheme, field: &str) -> Vec<String> {
     fields::described(scheme, &[field.to_owned()])[0]["allowed"]
         .as_array()
-        .map(|allowed| {
+        .map_or_default(|allowed| {
             allowed
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn choices(scheme: &Scheme, field: &str) -> String {
@@ -473,8 +472,7 @@ fn mend(scheme: &Scheme, view: &IssueView, violation: &Violation, answer: &str) 
 fn elements(view: &IssueView, field: &str) -> Vec<String> {
     view.sets
         .get(field)
-        .map(|held| held.keys().cloned().collect())
-        .unwrap_or_default()
+        .map_or_default(|held| held.keys().cloned().collect())
 }
 
 /// Each Violation with the command that mends it, for whoever tm does not

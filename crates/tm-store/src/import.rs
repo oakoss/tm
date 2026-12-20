@@ -751,13 +751,12 @@ fn wanted_set(
             .fields
             .get(field)
             .and_then(Value::as_array)
-            .map(|elems| {
+            .map_or_default(|elems| {
                 elems
                     .iter()
                     .filter_map(|elem| elem.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     };
     let labels = field == "labels"
         || scheme
@@ -1014,8 +1013,7 @@ fn update_plan(
         let tm: BTreeSet<&String> = current
             .sets
             .get(&field)
-            .map(|set| set.keys().collect())
-            .unwrap_or_default();
+            .map_or_default(|set| set.keys().collect());
         // tm's own members too, so an adopted Issue reports what tm added.
         let keys: BTreeSet<String> = wanted
             .keys()

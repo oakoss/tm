@@ -167,8 +167,7 @@ fn grouped_help(command: &clap::Command) -> String {
             let about = command
                 .find_subcommand(name)
                 .and_then(clap::Command::get_about)
-                .map(ToString::to_string)
-                .unwrap_or_default();
+                .map_or_default(ToString::to_string);
             let pad = " ".repeat(width - name.len() + 2);
             let _ = writeln!(out, "  {literal}{name}{literal:#}{pad}{about}");
         }

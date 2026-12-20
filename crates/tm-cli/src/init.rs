@@ -379,8 +379,7 @@ fn with_restored(err: CliError, restored: Output) -> CliError {
 fn project(root: &Path, init: &Init, asks: bool) -> Result<(String, String), String> {
     let dir_name = root
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|name| name.to_string_lossy().into_owned());
     named(
         dir_name,
         init.key.clone(),

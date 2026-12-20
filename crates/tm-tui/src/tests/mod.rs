@@ -246,8 +246,7 @@ fn reported(store: &Store, id: Uuid) -> Result<serde_json::Value, String> {
     let issue_type = view.fields.get("type").and_then(|value| value.as_str());
     let moves_to: Vec<_> = issue_type
         .and_then(|issue_type| store.schemes().of(view.project).workflow(issue_type))
-        .map(|workflow| workflow.statuses.clone())
-        .unwrap_or_default()
+        .map_or_default(|workflow| workflow.statuses.clone())
         .into_iter()
         .filter(|other| Some(other.id.as_str()) != status)
         .map(|other| serde_json::json!({ "id": other.id, "label": other.label }))
