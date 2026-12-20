@@ -82,7 +82,8 @@ pub struct NewIssue {
 impl NewIssue {
     /// The changes that create it: the create, its type and that type's
     /// starting Status when the Scheme knows the type, the type's Description
-    /// template unless a description was given, then what was asked.
+    /// template unless a description was given, what was asked, then a Check
+    /// for each item of the Scheme's Definition of Done.
     #[must_use]
     pub fn changes(&self, scheme: &Scheme) -> Vec<Change> {
         let mut changes = vec![Change::Create];
@@ -131,6 +132,9 @@ impl NewIssue {
                 elem_label: None,
             });
         }
+        changes.extend(
+            (scheme.definition_of_done.iter()).map(|text| Change::AddCheck { text: text.clone() }),
+        );
         changes
     }
 }
@@ -227,6 +231,31 @@ mod tests {
         assert_eq!(
             written(&task.changes(&scheme)),
             ["create", r#"type="task""#, r#"status="todo""#]
+        );
+    }
+
+    #[test]
+    fn a_new_issue_gets_the_definition_of_done_after_its_template_and_what_was_asked() {
+        let mut scheme = Scheme::built_in();
+        let bug = scheme.types.iter_mut().find(|t| t.id == "bug").unwrap();
+        bug.description_template = Some("Steps:\n".into());
+        scheme.definition_of_done = vec!["Tests pass".into(), "Docs updated".into()];
+        let new = NewIssue {
+            issue_type: Some("bug".into()),
+            title: Some("Crash".into()),
+            ..NewIssue::default()
+        };
+        assert_eq!(
+            written(&new.changes(&scheme)),
+            [
+                "create",
+                r#"type="bug""#,
+                r#"status="todo""#,
+                r#"description="Steps:\n""#,
+                r#"title="Crash""#,
+                r#"AddCheck { text: "Tests pass" }"#,
+                r#"AddCheck { text: "Docs updated" }"#,
+            ]
         );
     }
 }

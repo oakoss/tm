@@ -78,7 +78,8 @@ Keep it current
     tm comment KEY -                     (reads the text from stdin)
     tm comment KEY --edit COMMENT TEXT   (corrects one you wrote, by the
                                           id tm show prints)
-  Checks show when the work is done, ticked by hand:
+  Checks show when the work is done, ticked by hand; a Project's
+  Definition of Done starts each new Issue with its own:
     tm check KEY TEXT                    (adds one; tm show lists them)
     tm check KEY --tick CHECK            (by the id tm show prints;
                                           --untick, --remove and

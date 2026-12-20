@@ -176,6 +176,10 @@ _Avoid_: Template, schema, config
 The text an Issue type's new Issues start their description from, such as Steps, Expected and Actual for a Bug; set in the Scheme, and passed over when a description is given.
 _Avoid_: Template alone, boilerplate, stub
 
+**Definition of Done**:
+The Checks every new Issue in a Project starts with, after its type's Description template; set in the Scheme, where a Project's replaces its Workspace's.
+_Avoid_: DoD alone, done criteria, acceptance criteria
+
 **Replica**:
 One copy of a Workspace's store on one machine, identified separately from the Actors who write to it.
 _Avoid_: Device, node, machine, client

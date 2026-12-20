@@ -479,6 +479,10 @@ pub struct Scheme {
     pub fields: Vec<Field>,
     pub workflows: Vec<Workflow>,
     pub types: Vec<IssueType>,
+    /// The Checks every new Issue starts with, after its type's Description
+    /// template.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub definition_of_done: Vec<String>,
 }
 
 impl Scheme {
@@ -561,6 +565,7 @@ impl Scheme {
             fields,
             workflows: vec![workflow],
             types,
+            definition_of_done: Vec::new(),
         }
     }
 
