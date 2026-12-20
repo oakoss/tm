@@ -59,6 +59,8 @@ struct Layer {
     #[serde(default)]
     workflows: BTreeMap<Spanned<String>, WorkflowSpec>,
     link_types: Option<Spanned<toml::Value>>,
+    /// Replaces the layer below's, `[]` included.
+    definition_of_done: Option<Vec<Spanned<String>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -463,6 +465,31 @@ fn text(base: &Path, path: &Path) -> Result<Option<String>, SchemeFileError> {
     Err(refused(err))
 }
 
+/// A layer's Definition of Done, each Check trimmed as `tm check` trims one.
+fn definition_of_done(
+    source: Source<'_>,
+    checks: &[Spanned<String>],
+) -> Result<Vec<String>, SchemeFileError> {
+    let mut kept: Vec<String> = Vec::new();
+    for check in checks {
+        let text = check.get_ref().trim();
+        if text.is_empty() {
+            return Err(source.error(
+                check.span().start,
+                "definition_of_done holds a blank Check; give text or leave it out",
+            ));
+        }
+        if kept.iter().any(|earlier| earlier == text) {
+            return Err(source.error(
+                check.span().start,
+                format!("definition_of_done lists {text:?} twice"),
+            ));
+        }
+        kept.push(text.to_owned());
+    }
+    Ok(kept)
+}
+
 /// `layer` over `layered`: its removals, then its fields, each replacing an
 /// inherited one of its id whole and coming from `origin`.
 fn merge(
@@ -473,6 +500,9 @@ fn merge(
 ) -> Result<(), SchemeFileError> {
     if let Some(value) = &layer.link_types {
         return Err(source.error(value.span().start, "link_types is not read by this tm yet"));
+    }
+    if let Some(checks) = &layer.definition_of_done {
+        layered.scheme.definition_of_done = definition_of_done(source, checks)?;
     }
     let Layered {
         scheme,
@@ -1063,6 +1093,44 @@ type = "text"
         );
         assert!(tier.options.is_empty(), "replaced whole");
         assert_eq!(scheme.field("due").unwrap().label, "due");
+    }
+
+    #[test]
+    fn a_projects_definition_of_done_replaces_the_workspaces() {
+        let workspace = "definition_of_done = [\" Tests pass \", \"Docs updated\"]\n";
+        let done = |repo: &str, project: &str| {
+            layered(
+                Some(at(WORKSPACE, workspace)),
+                Some(at(REPO, repo)),
+                &["TM", "OPS"],
+                project,
+            )
+            .unwrap()
+            .scheme
+            .definition_of_done
+        };
+        let repo = "[projects.tm]\ndefinition_of_done = [\"Reviewed\"]\n\n[projects.OPS]\ndefinition_of_done = []\n";
+        assert_eq!(done("", "TM"), ["Tests pass", "Docs updated"]);
+        assert_eq!(
+            done("[projects.tm.fields.due]\ntype = \"date\"\n", "TM"),
+            ["Tests pass", "Docs updated"],
+            "a layer without the key keeps the list below"
+        );
+        assert_eq!(done(repo, "TM"), ["Reviewed"]);
+        assert!(done(repo, "OPS").is_empty(), "[] clears the Workspace's");
+        assert_eq!(
+            fault("definition_of_done = [\"Tests pass\", \"  \"]\n", ""),
+            format!(
+                "{WORKSPACE}:1: definition_of_done holds a blank Check; give text or leave it out"
+            )
+        );
+        assert_eq!(
+            fault(
+                "definition_of_done = [\n  \"Tests pass\",\n  \"Tests pass \",\n]\n",
+                ""
+            ),
+            format!("{WORKSPACE}:3: definition_of_done lists \"Tests pass\" twice")
+        );
     }
 
     #[test]

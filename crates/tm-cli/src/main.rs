@@ -1184,6 +1184,15 @@ fn scheme_text(layered: &Layered) -> String {
     for field in &scheme.fields {
         line(&mut out, field_line(layered, field, true));
     }
+    if !scheme.definition_of_done.is_empty() {
+        line(
+            &mut out,
+            "Definition of Done, a Check on each new Issue:".into(),
+        );
+        for check in &scheme.definition_of_done {
+            line(&mut out, format!("  {}", output::printable(check)));
+        }
+    }
     out
 }
 

@@ -1284,6 +1284,58 @@ fn a_new_issue_starts_from_its_types_description_template() {
 }
 
 #[test]
+fn a_new_issue_starts_with_the_definition_of_done_as_checks_in_its_create() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "definition_of_done = [\"Tests pass\", \"Docs updated\"]\n",
+    )
+    .unwrap();
+    let shown = tm(&scratch, &repo, &["scheme", "show"]);
+    let text = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        text.ends_with(
+            "Definition of Done, a Check on each new Issue:\n  Tests pass\n  Docs updated\n"
+        ),
+        "{text}"
+    );
+    let shown = tm(&scratch, &repo, &["--json", "scheme", "show"]);
+    assert_eq!(
+        data(&shown)["definition_of_done"],
+        json!(["Tests pass", "Docs updated"])
+    );
+
+    let made = tm(
+        &scratch,
+        &repo,
+        &["--json", "create", "--title", "t", "--type", "task"],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let checks = |key: &str| {
+        let shown = tm(&scratch, &repo, &["--json", "show", key]);
+        let texts: Vec<serde_json::Value> = (data(&shown)["checks"].as_array().unwrap().iter())
+            .map(|check| check["text"].clone())
+            .collect();
+        texts
+    };
+    assert_eq!(checks("TM-1"), [json!("Tests pass"), json!("Docs updated")]);
+    let history = tm(&scratch, &repo, &["history", "TM-1"]);
+    let logged = String::from_utf8_lossy(&history.stdout);
+    assert!(
+        logged.contains(": Tests pass") && logged.contains(": Docs updated"),
+        "{logged}"
+    );
+
+    let batch = data(&made)["batch"].as_str().unwrap().to_owned();
+    let undone = tm(&scratch, &repo, &["undo", &batch]);
+    assert!(undone.status.success(), "{undone:?}");
+    let undone = tm(&scratch, &repo, &["--json", "show", "TM-1"]);
+    assert_eq!(data(&undone)["fields"]["archived"], true, "{undone:?}");
+}
+
+#[test]
 fn an_unfilled_template_does_not_meet_a_required_description() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
