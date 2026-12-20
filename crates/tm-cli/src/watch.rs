@@ -131,7 +131,7 @@ mod tests {
         let path = store();
         let calls = RefCell::new(Vec::new());
         let printed = RefCell::new(Vec::new());
-        watching(
+        let _ = watching(
             true,
             || {
                 calls.borrow_mut().push("watch");
@@ -152,7 +152,7 @@ mod tests {
         let (made, read) = (RefCell::new(0), RefCell::new(0));
         let printed = RefCell::new(Vec::new());
         let busy = || CliError::new("busy", "busy");
-        watching(
+        let _ = watching(
             json,
             || {
                 *made.borrow_mut() += 1;
