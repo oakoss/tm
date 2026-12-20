@@ -51,14 +51,14 @@ Read on 2026-10-21. Where a detail rests only on third-party sources, or on none
   - Claude Code agent teams: teammates claim the next "unassigned, unblocked" task, or a lead assigns one [11].
 - **A human dispatches each task.**
   - Codex starts each task from a human [14].
-  - Conductor and Claude Squad start a session per workspace with a human's prompt [17][18].
+  - Conductor and Claude Squad start a session per workspace with a human's prompt [17], [18].
   - Linear takes an assigned issue or an @mention [9]. Copilot starts from the agents panel, a conversation, or an issue or pull request [16].
   - Devin starts from a label, a mention or an assigned ticket [19].
   - Backlog.md has the human name the task ("Work on BACK-10 only") [6].
 
 ### Keeping two agents off one task
 
-- beads: `bd update <id> --claim` sets the assignee and `in_progress` in one atomic step; the first claim wins [1][2].
+- beads: `bd update <id> --claim` sets the assignee and `in_progress` in one atomic step; the first claim wins [1], [2].
 - Claude Code agent teams: claiming uses file locking [11].
 - Task Master, Backlog.md: nothing locks a task. Backlog.md agents set themselves as assignee by convention [7].
 - Linear: the human stays the assignee and the agent is tracked separately [10].
@@ -68,7 +68,7 @@ Read on 2026-10-21. Where a detail rests only on third-party sources, or on none
 
 - Every surveyed session runner gives each session its own git worktree or environment:
   - Claude Code: `--worktree` under `.claude/worktrees/<name>`, and `isolation: worktree` for subagents [12];
-  - Codex: a detached HEAD under `$CODEX_HOME/worktrees`, or a cloud workspace per task [14][15];
+  - Codex: a detached HEAD under `$CODEX_HOME/worktrees`, or a cloud workspace per task [14], [15];
   - Conductor: one workspace per branch [17];
   - Claude Squad: tmux plus a worktree [18];
   - Copilot: an ephemeral cloud environment, one branch and one PR per task [16].
