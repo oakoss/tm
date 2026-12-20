@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use tm_store::workspace::{self, RepoFile, Workspace, WorkspaceError};
+use tm_store::workspace::{self, BranchPrefix, RepoFile, Workspace, WorkspaceError};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -77,7 +77,7 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
         project: key.clone(),
         paths: Vec::new(),
         claim_expiry: None,
-        branch_prefix: None,
+        branch_prefix: BranchPrefix::Auto,
         views: Vec::new(),
     };
     let text = file.render();

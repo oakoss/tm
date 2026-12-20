@@ -161,11 +161,28 @@ pub struct RepoFile {
     /// [`DEFAULT_CLAIM_EXPIRY_MS`] when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim_expiry: Option<ClaimExpiry>,
-    /// Infer the prefix convention from Git branches when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch_prefix: Option<bool>,
+    #[serde(default, skip_serializing_if = "BranchPrefix::is_auto")]
+    pub branch_prefix: BranchPrefix,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<View>,
+}
+
+/// Whether `tm start` suggests branches as `fix/…` and `feat/…`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BranchPrefix {
+    /// As most of the repo's local and remote branches are named.
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+impl BranchPrefix {
+    #[must_use]
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
 }
 
 /// How long a Claim lasts when neither the take nor the repo file says: 2h.
@@ -227,7 +244,7 @@ impl RepoFile {
     ///
     /// # Panics
     ///
-    /// Never: every field is a string, a UUID or a table of strings.
+    /// Never: every field serializes to TOML.
     #[must_use]
     pub fn render(&self) -> String {
         toml::to_string(self).expect("a repo file always serializes")
