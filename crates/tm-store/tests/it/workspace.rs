@@ -8,7 +8,7 @@ use std::process::Command;
 use tm_store::StoreError;
 use tm_store::view::{self, Column, Layout, Swimlanes, View};
 use tm_store::workspace::{
-    self, PathProject, RepoFile, Workspace, WorkspaceError, discover, repo_root,
+    self, BranchPrefix, PathProject, RepoFile, Workspace, WorkspaceError, discover, repo_root,
 };
 use uuid::Uuid;
 
@@ -25,6 +25,7 @@ fn repo_file(workspace: Uuid, project: &str) -> String {
         project: project.into(),
         paths: Vec::new(),
         claim_expiry: None,
+        branch_prefix: BranchPrefix::Auto,
         views: Vec::new(),
     }
     .render()
@@ -96,6 +97,7 @@ fn a_repo_file_reads_back_what_it_renders() {
             project: "TUI".into(),
         }],
         claim_expiry: Some(String::from("30m").try_into().unwrap()),
+        branch_prefix: BranchPrefix::Always,
         views: Vec::new(),
     };
     assert_eq!(RepoFile::parse(&file.render()).unwrap(), file);
@@ -104,6 +106,34 @@ fn a_repo_file_reads_back_what_it_renders() {
     assert_eq!(
         plain,
         format!("workspace = \"{}\"\nproject = \"TM\"\n", file.workspace)
+    );
+}
+
+#[test]
+fn branch_prefix_is_one_of_three_words_and_auto_is_never_written() {
+    let workspace = Uuid::now_v7();
+    let with = |word: &str| {
+        format!("workspace = \"{workspace}\"\nproject = \"TM\"\nbranch_prefix = \"{word}\"\n")
+    };
+    for (word, prefix) in [
+        ("auto", BranchPrefix::Auto),
+        ("always", BranchPrefix::Always),
+        ("never", BranchPrefix::Never),
+    ] {
+        let file = RepoFile::parse(&with(word)).unwrap();
+        assert_eq!(file.branch_prefix, prefix);
+        let rendered = file.render();
+        assert_eq!(
+            rendered.contains("branch_prefix"),
+            word != "auto",
+            "{rendered}"
+        );
+        assert_eq!(RepoFile::parse(&rendered).unwrap(), file);
+    }
+    let err = RepoFile::parse(&with("yes")).unwrap_err();
+    assert!(
+        err.contains("auto") && err.contains("always") && err.contains("never"),
+        "{err}"
     );
 }
 
@@ -254,6 +284,7 @@ fn a_path_prefix_matches_whole_segments_and_the_longest_wins() {
             },
         ],
         claim_expiry: None,
+        branch_prefix: BranchPrefix::Auto,
         views: Vec::new(),
     };
     assert_eq!(file.project_for(Path::new("")), "TM");

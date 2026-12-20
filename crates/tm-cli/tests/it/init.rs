@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use tm_store::Store;
-use tm_store::workspace::{RepoFile, Workspace};
+use tm_store::workspace::{BranchPrefix, RepoFile, Workspace};
 use uuid::Uuid;
 
 use crate::support::{Scratch, fixture, git, text, tm, tm_command};
@@ -541,6 +541,7 @@ fn a_repo_file_naming_a_missing_workspace_is_reported() {
         project: "TM".into(),
         paths: Vec::new(),
         claim_expiry: None,
+        branch_prefix: BranchPrefix::Auto,
         views: Vec::new(),
     };
     fs::create_dir_all(repo.join(".config")).unwrap();

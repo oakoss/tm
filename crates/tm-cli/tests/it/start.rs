@@ -245,6 +245,58 @@ fn a_human_starts_without_a_claim() {
 }
 
 #[test]
+fn a_repository_can_pin_branch_prefixes_independently_of_existing_branches() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let jace = Actor::human("jace");
+    store
+        .create_issue(&jace, project, "task", "Add filters")
+        .unwrap();
+    store
+        .create_issue(&jace, project, "bug", "Crash on save")
+        .unwrap();
+    drop(store);
+    let file = repo.join(".config/tm.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    let branch = |word: &str, key: &str| {
+        let pinned = config.replace(
+            "project = \"TM\"\n",
+            &format!("project = \"TM\"\nbranch_prefix = \"{word}\"\n"),
+        );
+        std::fs::write(&file, pinned).unwrap();
+        let out = tm(&scratch, &repo, &["--json", "start", key]);
+        assert!(out.status.success(), "{out:?}");
+        doc(&out)["data"]["branch"].clone()
+    };
+    assert_eq!(branch("always", "TM-1"), "feat/tm-1-add-filters");
+    assert_eq!(branch("always", "TM-2"), "fix/tm-2-crash-on-save");
+    crate::support::git(&scratch, &repo, &["branch", "fix/b"]);
+    assert_eq!(branch("never", "TM-1"), "tm-1-add-filters");
+}
+
+#[test]
+fn a_guess_git_cannot_answer_warns_and_names_the_setting() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "Add filters")
+        .unwrap();
+    drop(store);
+    let out = crate::support::jace(&scratch, &repo, &["--json", "start", "TM-1"])
+        .env("GIT_DIR", scratch.home().join("no-such-git-dir"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let doc = doc(&out);
+    assert_eq!(doc["data"]["branch"], "tm-1-add-filters");
+    let warned = doc["warnings"].to_string();
+    assert!(
+        warned.contains(r#"set branch_prefix = \"always\" or \"never\""#),
+        "{warned}"
+    );
+}
+
+#[test]
 fn a_branch_keeps_words_whole_and_takes_the_repos_prefix_when_it_has_one() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);

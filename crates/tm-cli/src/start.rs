@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::scheme::Category;
 use tm_core::{Actor, Change, Op, Scheme};
+use tm_store::workspace::BranchPrefix;
 use tm_store::{Claim, Draft, IssueView, Lineage, ParentStart, WriteOptions};
 use uuid::Uuid;
 
@@ -177,7 +178,21 @@ pub(crate) fn report(
         let _ = writeln!(text, "{name}: nothing changed");
     }
     text.extend(release);
-    let branch = branch(&issue, prefixed(&here.found.dir));
+    let (use_prefix, guess_failed) = match here.found.file.branch_prefix {
+        BranchPrefix::Always => (true, None),
+        BranchPrefix::Never => (false, None),
+        BranchPrefix::Auto => match prefixed(&here.found.dir) {
+            Ok(prefixed) => (prefixed, None),
+            Err(err) => (
+                false,
+                Some(format!(
+                    "could not read the repo's branches to guess a prefix ({}); set branch_prefix = \"always\" or \"never\" in .config/tm.toml",
+                    err.message
+                )),
+            ),
+        },
+    };
+    let branch = branch(&issue, use_prefix);
     if let Some(branch) = &branch {
         let _ = writeln!(text, "a branch for it: git switch -c {branch}");
     }
@@ -185,6 +200,7 @@ pub(crate) fn report(
     shown.text = text;
     shown.data["branch"] = json!(branch);
     shown.warnings.extend(begun.warnings);
+    shown.warnings.extend(guess_failed);
     let shown = follow::report(&here.store, shown, begun.starts, id)?;
     match ops.first() {
         Some(op) => here.undoable(shown, op.op_id, actor),
@@ -325,9 +341,8 @@ fn branch(issue: &IssueView, prefixed: bool) -> Option<String> {
 }
 
 /// Whether most of the repository's branches at `dir`, local and remote,
-/// other than `main`, `master` and `HEAD`, are named `word/…`; false when git
-/// cannot say.
-fn prefixed(dir: &std::path::Path) -> bool {
+/// other than `main`, `master` and `HEAD`, are named `word/…`.
+fn prefixed(dir: &std::path::Path) -> Result<bool, CliError> {
     // One for-each-ref cannot name the remotes, and a remote's name may hold a slash.
     let (refs, remotes) = std::thread::scope(|scope| {
         let remotes = scope.spawn(|| crate::scan::git(dir, &["remote"]));
@@ -345,9 +360,7 @@ fn prefixed(dir: &std::path::Path) -> bool {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (refs, remotes)
     });
-    let (Ok(refs), Ok(remotes)) = (refs, remotes) else {
-        return false;
-    };
+    let (refs, remotes) = (refs?, remotes?);
     let names: Vec<&str> = refs
         .lines()
         .filter_map(|full| {
@@ -362,7 +375,7 @@ fn prefixed(dir: &std::path::Path) -> bool {
         .filter(|name| !["main", "master", "HEAD"].contains(name))
         .collect();
     let slashed = names.iter().filter(|name| name.contains('/')).count();
-    slashed * 2 > names.len()
+    Ok(slashed * 2 > names.len())
 }
 
 #[cfg(test)]

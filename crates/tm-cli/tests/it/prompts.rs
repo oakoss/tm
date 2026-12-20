@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rexpect::process::WaitStatus;
 use rexpect::session::PtySession;
 use tm_store::Store;
-use tm_store::workspace::{RepoFile, Workspace};
+use tm_store::workspace::{BranchPrefix, RepoFile, Workspace};
 use uuid::Uuid;
 
 use crate::support::{Scratch, fixture, initialized, jace, tm, tm_pty};
@@ -141,6 +141,7 @@ fn a_repo_file_that_appears_while_tm_asks_is_kept() {
         project: "OTHER".into(),
         paths: Vec::new(),
         claim_expiry: None,
+        branch_prefix: BranchPrefix::Auto,
         views: Vec::new(),
     }
     .render();
