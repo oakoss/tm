@@ -758,7 +758,8 @@ impl Store {
         const DBMOVED: std::ffi::c_int = 1032;
         let read_only = |err: StoreError| match err {
             StoreError::Sqlite(rusqlite::Error::SqliteFailure(ref failure, _))
-                if failure.code == ErrorCode::ReadOnly && failure.extended_code != DBMOVED =>
+                if failure.code == ErrorCode::ReadOnly
+                    && failure.extended_code.get() != DBMOVED =>
             {
                 StoreError::ReadOnly
             }
