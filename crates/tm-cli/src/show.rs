@@ -134,6 +134,7 @@ pub(crate) fn render_with(
         "shortlist": membership.as_ref().map(Membership::json),
         "sets": view.sets,
         "parent": referred.get("parent"),
+        "references": referred.iter().filter(|(field, _)| *field != "parent").collect::<BTreeMap<_, _>>(),
         "claim": claim.as_ref().and_then(ClaimState::held).map(|held| claim_json(held, now_ms)),
         "lapsed_claim": claim
             .as_ref()
@@ -405,9 +406,7 @@ fn write_field(
         .filter(|def| def.field_type == FieldType::Datetime)
         .and(value.as_i64());
     let shown = match (referred, instant) {
-        (Some(referred), _) => referred["key"]
-            .as_str()
-            .map_or_else(|| plain(&referred["id"]), str::to_owned),
+        (Some(referred), _) => fields::referred_text(referred),
         (_, Some(utc_ms)) => local_time(utc_ms),
         _ => plain(value),
     };
@@ -628,7 +627,7 @@ fn referred(store: &Store, view: &IssueView) -> Result<BTreeMap<String, Value>, 
     let mut referred = BTreeMap::new();
     for (field, value) in &view.fields {
         if let Some(id) = value.as_str()
-            && fields::is_reference(store.schemes().of(view.project), field)
+            && store.schemes().of(view.project).is_reference(field)
         {
             referred.insert(field.clone(), fields::referred(store, id)?);
         }

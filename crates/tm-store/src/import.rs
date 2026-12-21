@@ -625,8 +625,21 @@ fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError>
                 "holds several values, written as a list of strings",
             ));
         }
-        if is_reference(scheme, name) && !value.is_null() && !value.is_string() {
+        if scheme.is_reference(name) && !value.is_null() && !value.is_string() {
             return Err(invalid("names an Issue, written as its source, Key or id"));
+        }
+        // A tm export writes every reference as its target's source, so
+        // anything else is text the field held before it became one.
+        if let Some(text) = value.as_str()
+            && scheme.is_reference(name)
+            && let Some(id) = record.source.strip_prefix(TM_SOURCE)
+            && !text.starts_with(TM_SOURCE)
+        {
+            let issue = record.key.as_deref().unwrap_or(id);
+            return Err(invalid(&format!(
+                "holds {text} as text, not as an Issue reference; clear it in the \
+                 Workspace it came from with tm edit {issue} --unset {name} and export again"
+            )));
         }
     }
     for field in set_fields(scheme, record) {
@@ -762,17 +775,11 @@ fn is_set(scheme: &Scheme, field: &str) -> bool {
             .is_some_and(|def| def.field_type.is_multi())
 }
 
-fn is_reference(scheme: &Scheme, field: &str) -> bool {
-    scheme
-        .field(field)
-        .is_some_and(|def| !def.builtin && def.field_type == FieldType::IssueReference)
-}
-
 /// A reference the record gives a target, written in pass two since the
 /// target may not exist yet; clearing one stays in pass one, beside a type
 /// change that may require it gone.
 fn in_pass_two(scheme: &Scheme, record: &IssueRecord, field: &str) -> bool {
-    is_reference(scheme, field)
+    scheme.is_reference(field)
         && record
             .fields
             .get(field)

@@ -272,7 +272,7 @@ pub(crate) fn write(
         "give the text to add"
     };
     let scheme = here.store.schemes().of(view.project).clone();
-    let mut values = fields::read_resolved(here, &scheme, &given, blank)?;
+    let mut values = fields::read_resolved(here, &scheme, &given, (blank, Some(&edit.issue)))?;
     for (field, value) in &mut values {
         if field == "description" {
             *value = mention::resolve(here, value)?;
@@ -335,7 +335,7 @@ fn check_before_reading(
     (based_on, reparents): (i64, bool),
 ) -> Result<(), CliError> {
     let scheme = here.store.schemes().of(view.project);
-    let set = fields::resolved(here, scheme, &edit.set)?;
+    let set = fields::resolved(here, scheme, &edit.set, Some(&edit.issue))?;
     let mut written = fields::written(scheme, view, &set, &edit.unset);
     written.extend(edit.append.iter().map(|(field, _)| field.as_str()));
     if reparents {
@@ -601,11 +601,7 @@ pub(crate) fn shown(value: &Value) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
-        Value::Object(parent) => parent["key"]
-            .as_str()
-            .or_else(|| parent["id"].as_str())
-            .unwrap_or_default()
-            .to_owned(),
+        Value::Object(_) => fields::referred_text(value),
         other => other.to_string(),
     }
 }

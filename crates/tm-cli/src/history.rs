@@ -298,10 +298,8 @@ fn describe(
             value_label,
         } => {
             let after = match value {
-                Value::String(id)
-                    if fields::is_reference(names.store.scheme_of(issue)?.as_ref(), field) =>
-                {
-                    names.referred(id)?
+                Value::String(id) if names.store.scheme_of(issue)?.is_reference(field) => {
+                    fields::referred(names.store, id)?
                 }
                 _ => match value_label {
                     Some(label) => Value::String(label.clone()),
@@ -584,14 +582,6 @@ impl<'a> Names<'a> {
         let key = tm_store::shown_key(key.as_deref(), issue);
         self.keys.insert(issue, key.clone());
         Ok(key)
-    }
-
-    /// An Issue reference as `edit::summary` shows one, by Key where it has one.
-    fn referred(&mut self, id: &str) -> Result<Value, CliError> {
-        Ok(match Uuid::parse_str(id) {
-            Ok(issue) => json!({ "id": id, "key": self.key(issue)? }),
-            Err(_) => Value::String(id.to_owned()),
-        })
     }
 }
 

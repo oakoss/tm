@@ -153,7 +153,8 @@ pub(crate) fn write(here: &mut Here, args: &Move) -> Result<(Output, Vec<String>
         refuse_early(here, &identity.actor, &view, to, args, based_on)?;
     }
     // Read once all else is checked, so a mistake keeps the piped text.
-    let fields = crate::fields::read_resolved(here, &scheme, fields, "leave the field out")?;
+    let fields =
+        crate::fields::read_resolved(here, &scheme, fields, ("leave the field out", None))?;
 
     let mut changes = vec![set("status", json!(status))];
     for (field, value) in &fields {
@@ -334,7 +335,7 @@ fn refuse_early(
     based_on: i64,
 ) -> Result<(), CliError> {
     let scheme = here.store.schemes().of(view.project);
-    let set = crate::fields::resolved(here, scheme, &args.set)?;
+    let set = crate::fields::resolved(here, scheme, &args.set, None)?;
     let mut written = crate::fields::written(scheme, view, &set, &[]);
     let moves = !view
         .fields

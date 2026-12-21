@@ -649,6 +649,13 @@ impl Scheme {
         self.fields.iter().find(|field| field.name == name)
     }
 
+    /// Whether `name` holds an Issue's id: `parent`, or a Scheme field of that type.
+    #[must_use]
+    pub fn is_reference(&self, name: &str) -> bool {
+        self.field(name)
+            .is_some_and(|field| field.field_type == FieldType::IssueReference)
+    }
+
     /// Every Issue type's id, in the Scheme's order.
     #[must_use]
     pub fn type_ids(&self) -> Vec<String> {

@@ -14,6 +14,7 @@ mod guide;
 mod handoff;
 mod history;
 mod init;
+mod issue_reference;
 mod json;
 mod link;
 mod list;

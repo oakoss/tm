@@ -54,7 +54,7 @@ use rusqlite::{
 };
 use tm_core::filter::{
     Context, FilterError, IssueField, Query, Term, Value as FilterValue, parse, same_field,
-    takes_issue,
+    takes_issue, takes_reference,
 };
 use tm_core::hlc::MAX_MS;
 use tm_core::link::BLOCKS;
@@ -1683,15 +1683,19 @@ impl Store {
     /// Rewrites each Issue named in a term whose field takes one as its id,
     /// returning the first name that matches none. An id that children or a
     /// `blocks` Link point at counts, since `tm show` prints it even when a
-    /// merge left its Issue out.
+    /// merge left its Issue out. A Scheme reference field's id is matched as
+    /// stored, whether or not its Issue is held.
     fn issues_by_id(&self, query: &mut Query) -> Result<Option<FilterError>, StoreError> {
         let mut missing = None;
         for term in &mut query.terms {
             let Term::Match { field, values, .. } = term else {
                 continue;
             };
-            let Some(issue_field) = takes_issue(&field.0) else {
-                continue;
+            let issue_field = takes_issue(&field.0);
+            let name = match issue_field {
+                Some(issue_field) => issue_field.name().to_owned(),
+                None if takes_reference(self.schemes.here(), &field.0) => field.0.clone(),
+                None => continue,
             };
             for (value, span) in values {
                 let FilterValue::Text(text) = value else {
@@ -1699,11 +1703,18 @@ impl Store {
                 };
                 let reference = text.trim();
                 let found = if let Ok(id) = Uuid::parse_str(reference) {
-                    let known = self.issue(id)?.is_some()
-                        || match issue_field {
-                            IssueField::Parent => !self.children(id)?.is_empty(),
-                            IssueField::BlockedBy | IssueField::Blocking => self.blocks_at(id)?,
-                        };
+                    let known = match issue_field {
+                        None => true,
+                        Some(issue_field) => {
+                            self.issue(id)?.is_some()
+                                || match issue_field {
+                                    IssueField::Parent => !self.children(id)?.is_empty(),
+                                    IssueField::BlockedBy | IssueField::Blocking => {
+                                        self.blocks_at(id)?
+                                    }
+                                }
+                        }
+                    };
                     known.then_some(id)
                 } else if tm_core::project::parse_issue_key(&reference.to_ascii_uppercase())
                     .is_some()
@@ -1714,7 +1725,7 @@ impl Store {
                 };
                 if found.is_none() {
                     missing.get_or_insert(FilterError::NoIssue {
-                        field: issue_field.name().to_owned(),
+                        field: name.clone(),
                         value: reference.to_owned(),
                         span: *span,
                     });

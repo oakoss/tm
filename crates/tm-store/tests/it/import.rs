@@ -260,6 +260,36 @@ fn an_issue_reference_names_an_issue_as_a_string() {
     }
 }
 
+#[test]
+fn a_tm_record_refuses_a_reference_that_is_not_a_source() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let id = Uuid::now_v7();
+    let stale = |issue: &str| {
+        format!(
+            "holds TM-1 as text, not as an Issue reference; clear it in the Workspace it \
+             came from with tm edit {issue} --unset found_in and export again"
+        )
+    };
+    for (source, key, refused) in [
+        (format!("tm:{id}"), Some("OLD-7"), stale("OLD-7")),
+        (format!("tm:{id}"), None, stale(&id.to_string())),
+        // Read as a Key instead, which names no Issue in this store.
+        (
+            "beads:x".into(),
+            Some("OLD-7"),
+            "found_in TM-1 names no Issue".into(),
+        ),
+    ] {
+        let mut lines = records();
+        lines[0]["source"] = json!(source);
+        lines[0]["key"] = json!(key);
+        lines[0]["fields"] = json!({ "found_in": "TM-1" });
+        let err = import(&mut store, &lines).unwrap_err().to_string();
+        assert!(err.contains(&refused), "{source}: {err}");
+    }
+}
+
 /// `err` refuses a record because `issue` changed while it was imported.
 fn assert_changed(err: &StoreError, issue: Uuid) {
     let StoreError::RecordRefused { cause, .. } = err else {

@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tm_core::{Actor, Change, ProjectId};
-use tm_store::workspace::Workspace;
+use tm_store::workspace::{RepoFile, Workspace};
 use tm_store::{Draft, Store};
 use uuid::Uuid;
 
@@ -272,6 +272,12 @@ pub(crate) fn ops(store: &Store) -> i64 {
         .connection()
         .query_row("SELECT count(*) FROM ops", [], |row| row.get(0))
         .unwrap()
+}
+
+/// The Workspace directory the repo file at `repo` names.
+pub(crate) fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
+    let file = RepoFile::parse(&fs::read_to_string(repo.join(".config/tm.toml")).unwrap()).unwrap();
+    Workspace::at(&scratch.home(), file.workspace).dir
 }
 
 /// A repo mapped to a new Workspace with the Project TM, and its store.

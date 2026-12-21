@@ -103,19 +103,35 @@ pub(crate) fn typed(scheme: &Scheme, field: &str, value: &str) -> Value {
 }
 
 /// `set` with each value given to an Issue reference field, by Key or id, as
-/// the id the field stores; a `-` still to be read is left.
+/// the id the field stores; a `-` still to be read is left. A blank one is
+/// refused, pointing `tm edit` of the Issue `edited` names at `--unset`.
 pub(crate) fn resolved(
     here: &Here,
     scheme: &Scheme,
     set: &[(String, String)],
+    edited: Option<&str>,
 ) -> Result<Vec<(String, String)>, CliError> {
     let mut set = set.to_vec();
     for (field, value) in &mut set {
-        if value != "-" && is_reference(scheme, field) {
+        if value != "-" && scheme.is_reference(field) {
+            if value.trim().is_empty() {
+                return Err(blank_reference(field, edited));
+            }
             *value = here.issue(value.trim())?.to_string();
         }
     }
     Ok(set)
+}
+
+fn blank_reference(field: &str, edited: Option<&str>) -> CliError {
+    let err = |advice: &str| {
+        CliError::new("invalid_value", format!("{field} is blank; {advice}")).with("field", field)
+    };
+    match edited {
+        Some(issue) => err(&format!("clear it with --unset {field}"))
+            .fix(format!("tm edit {issue} --unset {field}")),
+        None => err("leave the field out"),
+    }
 }
 
 /// [`read_stdin`] then [`resolved`]. Inline values are looked up before
@@ -124,26 +140,36 @@ pub(crate) fn read_resolved(
     here: &Here,
     scheme: &Scheme,
     set: &[(String, String)],
-    blank: &str,
+    (blank, edited): (&str, Option<&str>),
 ) -> Result<Vec<(String, String)>, CliError> {
-    let set = resolved(here, scheme, set)?;
-    resolved(here, scheme, &read_stdin(&set, blank)?)
+    let set = resolved(here, scheme, set, edited)?;
+    resolved(here, scheme, &read_stdin(&set, blank)?, edited)
 }
 
-/// Whether `field` holds an Issue's id: `parent`, or a Scheme field of that type.
-pub(crate) fn is_reference(scheme: &Scheme, field: &str) -> bool {
-    scheme
-        .field(field)
-        .is_some_and(|def| def.field_type == FieldType::IssueReference)
-}
-
-/// The Issue `id` names, by id and, where it has one, Key.
+/// The Issue `id` names, by id and, where it has one, Key, marked `missing`
+/// when it names no Issue held here, such as text kept from before a field
+/// became a reference. Every JSON view of an Issue reference takes this shape.
 pub(crate) fn referred(store: &Store, id: &str) -> Result<Value, CliError> {
-    let key = match Uuid::parse_str(id) {
-        Ok(uuid) => store.issue(uuid)?.and_then(|view| view.key),
-        Err(_) => None,
+    // Only the spelling a write stores, so a filter by the same Issue finds it.
+    let found = match Uuid::parse_str(id) {
+        Ok(uuid) if uuid.to_string() == id => store.issue(uuid)?,
+        _ => None,
     };
-    Ok(json!({ "id": id, "key": key }))
+    Ok(match found {
+        Some(view) => json!({ "id": id, "key": view.key }),
+        None => json!({ "id": id, "key": null, "missing": true }),
+    })
+}
+
+/// A [`referred`] value as text: its Key, else its id, saying when it names
+/// no Issue.
+pub(crate) fn referred_text(referred: &Value) -> String {
+    let id = referred["id"].as_str().unwrap_or_default();
+    match referred["key"].as_str() {
+        Some(key) => key.to_owned(),
+        None if referred["missing"] == true => format!("{id} (names no Issue)"),
+        None => id.to_owned(),
+    }
 }
 
 /// A value of `field` as a change line shows it: an Issue reference as
@@ -155,7 +181,7 @@ pub(crate) fn shown_value(
     value: Value,
 ) -> Result<Value, CliError> {
     match value {
-        Value::String(id) if is_reference(scheme, field) => referred(store, &id),
+        Value::String(id) if scheme.is_reference(field) => referred(store, &id),
         other => Ok(other),
     }
 }
