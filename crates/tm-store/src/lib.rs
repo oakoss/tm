@@ -57,7 +57,6 @@ use tm_core::filter::{
     takes_issue, takes_reference,
 };
 use tm_core::hlc::MAX_MS;
-use tm_core::link::BLOCKS;
 use tm_core::op::CURRENT_VERSION;
 use tm_core::violation::{self, Violation};
 use tm_core::{Actor, Change, Hlc, Op, OpError, ProjectId, Scheme};
@@ -1672,7 +1671,7 @@ impl Store {
         if let Some(missing) = missing {
             return Err(missing.into());
         }
-        let (sql, params) = query::compile(&resolved);
+        let (sql, params) = query::compile(&resolved, self.schemes.holding_link_types());
         let mut stmt = self.conn.prepare(&sql)?;
         let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| {
             row.get::<_, Vec<u8>>(0)
@@ -1737,10 +1736,9 @@ impl Store {
     }
 
     fn blocks_at(&self, id: Uuid) -> Result<bool, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM links WHERE type = ?1 AND (src = ?2 OR dst = ?2))",
-        )?;
-        Ok(stmt.query_row((BLOCKS, id.as_bytes().to_vec()), |row| row.get(0))?)
+        let (sql, params) = query::holding_at(self.schemes.holding_link_types(), id);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row(rusqlite::params_from_iter(params), |row| row.get(0))?)
     }
 
     /// Rewrites each list a `shortlist:` term names as the ids of the live

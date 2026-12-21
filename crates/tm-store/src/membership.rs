@@ -6,7 +6,6 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::filter::{Context, OPEN, parse};
-use tm_core::link::BLOCKS;
 use tm_core::scheme::{Category, MoveGap, Scheme, WAITING_ON};
 use tm_core::{Actor, Change, Op, ProjectId, rank};
 use uuid::Uuid;
@@ -485,14 +484,14 @@ pub(crate) fn cannot_start_as(
         })
 }
 
-/// `(blocker, blocked)` for each `blocks` Link whose blocker is open,
-/// whatever the Issue it blocks.
+/// `(blocker, blocked)` for each Link of a holding type whose blocker is
+/// open, whatever the Issue it blocks.
 pub(crate) fn open_blocks(
     conn: &Connection,
     schemes: &Schemes,
 ) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
     let open = schemes.resolve(&parse(OPEN)?, Context { me: None })?;
-    let (sql, params) = query::blocks_from_open(&open, BLOCKS);
+    let (sql, params) = query::blocks_from_open(&open, schemes.holding_link_types());
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))

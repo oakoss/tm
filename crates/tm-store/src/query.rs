@@ -4,8 +4,8 @@
 
 use rusqlite::types::Value as Sql;
 use tm_core::filter::{CategoryScope, Condition, Literal, Resolved, Sort, SortTarget, Target};
-use tm_core::link::BLOCKS;
 use tm_core::scheme::WAITING_ON;
+use uuid::Uuid;
 
 /// The collation every store connection registers for comparing people.
 pub(crate) const FOLD: &str = "tm_fold";
@@ -15,6 +15,8 @@ pub(crate) const FOLD: &str = "tm_fold";
 struct Builder {
     sql: String,
     params: Vec<Sql>,
+    /// The Link types that hold their target back, for terms that read them.
+    holding: Vec<String>,
 }
 
 impl Builder {
@@ -25,6 +27,18 @@ impl Builder {
     fn param(&mut self, value: Sql) {
         self.params.push(value);
         self.sql.push('?');
+    }
+
+    /// `IN (?, …)` for the holding Link types.
+    fn holding_types(&mut self) {
+        self.push("IN (");
+        for (i, link_type) in self.holding.clone().into_iter().enumerate() {
+            if i > 0 {
+                self.push(", ");
+            }
+            self.param(Sql::Text(link_type));
+        }
+        self.push(")");
     }
 
     /// `(?, ?, …)` for `values`.
@@ -68,9 +82,13 @@ fn sql_value(value: &Literal) -> Sql {
 }
 
 /// The query for `resolved`: matching Issue ids in the requested order, with
-/// creation and id breaking ties so pages are stable.
-pub(crate) fn compile(resolved: &Resolved) -> (String, Vec<Sql>) {
-    let mut b = Builder::default();
+/// creation and id breaking ties so pages are stable. `holding` are the Link
+/// types that hold their target back.
+pub(crate) fn compile(resolved: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+    let mut b = Builder {
+        holding,
+        ..Builder::default()
+    };
     b.push("SELECT id FROM issues WHERE ");
     if resolved.archived_named {
         b.push("1");
@@ -95,14 +113,18 @@ pub(crate) fn compile(resolved: &Resolved) -> (String, Vec<Sql>) {
 
 /// The ready queue's ids: `todo`'s Issues, unarchived, held by no Claim
 /// unlapsed at `now_ms` and waiting on no one, that no Issue matching `open`
-/// blocks, most urgent first and then oldest.
+/// holds back through a `holding` Link type, most urgent first and then
+/// oldest.
 pub(crate) fn ready(
     todo: &Resolved,
     open: &Resolved,
-    blocks: &str,
+    holding: Vec<String>,
     now_ms: i64,
 ) -> (String, Vec<Sql>) {
-    let mut b = Builder::default();
+    let mut b = Builder {
+        holding,
+        ..Builder::default()
+    };
     b.push("SELECT id, project, type, status FROM issues WHERE archived = 0");
     for condition in &todo.conditions {
         b.push(" AND ");
@@ -118,8 +140,8 @@ pub(crate) fn ready(
     // listing every open Issue first cost most of the query at 10,000 Issues.
     // The innermost `issues` is its own scope, so the conditions' bare column
     // names read the blocker.
-    b.push(" AND NOT EXISTS (SELECT 1 FROM links WHERE links.dst = issues.id AND links.type = ");
-    b.param(Sql::Text(blocks.to_owned()));
+    b.push(" AND NOT EXISTS (SELECT 1 FROM links WHERE links.dst = issues.id AND links.type ");
+    b.holding_types();
     b.push(" AND EXISTS (SELECT 1 FROM issues WHERE id = links.src AND archived = 0");
     for condition in &open.conditions {
         b.push(" AND ");
@@ -129,14 +151,33 @@ pub(crate) fn ready(
     (b.sql, b.params)
 }
 
-/// `blocks` Links whose both ends match `open`, as (src, dst). The unary `+`
-/// keeps the ends out of index lookups, so the `blocks` Links are scanned
+/// Links of a `holding` type whose both ends match `open`, as (src, dst). The
+/// unary `+` keeps the ends out of index lookups, so those Links are scanned
 /// once; otherwise the planner probes every pair of open Issues.
-pub(crate) fn open_blocks(open: &Resolved, blocks: &str) -> (String, Vec<Sql>) {
-    let mut b = Builder::default();
-    b.push("SELECT src, dst FROM links WHERE type = ");
-    b.param(Sql::Text(blocks.to_owned()));
+pub(crate) fn open_blocks(open: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+    let mut b = Builder {
+        holding,
+        ..Builder::default()
+    };
+    b.push("SELECT src, dst FROM links WHERE type ");
+    b.holding_types();
     between_open(&mut b, &open.conditions);
+    (b.sql, b.params)
+}
+
+/// Whether any Link of a `holding` type joins `id` at either end.
+pub(crate) fn holding_at(holding: Vec<String>, id: Uuid) -> (String, Vec<Sql>) {
+    let mut b = Builder {
+        holding,
+        ..Builder::default()
+    };
+    b.push("SELECT EXISTS (SELECT 1 FROM links WHERE type ");
+    b.holding_types();
+    b.push(" AND (src = ");
+    b.param(Sql::Blob(id.as_bytes().to_vec()));
+    b.push(" OR dst = ");
+    b.param(Sql::Blob(id.as_bytes().to_vec()));
+    b.push("))");
     (b.sql, b.params)
 }
 
@@ -147,11 +188,15 @@ fn between_open(b: &mut Builder, open: &[Condition]) {
     open_ids(b, open);
 }
 
-/// `blocks` Links whose blocker is open, whatever the Issue it blocks.
-pub(crate) fn blocks_from_open(open: &Resolved, blocks: &str) -> (String, Vec<Sql>) {
-    let mut b = Builder::default();
-    b.push("SELECT src, dst FROM links WHERE type = ");
-    b.param(Sql::Text(blocks.to_owned()));
+/// Links of a `holding` type whose source is open, whatever the Issue it
+/// holds back.
+pub(crate) fn blocks_from_open(open: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+    let mut b = Builder {
+        holding,
+        ..Builder::default()
+    };
+    b.push("SELECT src, dst FROM links WHERE type ");
+    b.holding_types();
     b.push(" AND +src IN ");
     open_ids(&mut b, &open.conditions);
     (b.sql, b.params)
@@ -431,14 +476,14 @@ fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition]
     b.push(")");
 }
 
-/// `id [NOT] IN (SELECT end FROM links WHERE type = 'blocks' …)`. Both ends
+/// `id [NOT] IN (SELECT end FROM links WHERE type IN (holding) …)`. Both ends
 /// are `NOT NULL`, which `NOT IN` needs to be correct.
 fn linked(b: &mut Builder, end: &str, negated: bool, rest: impl FnOnce(&mut Builder)) {
     b.push(&format!(
-        "id {}IN (SELECT {end} FROM links WHERE type = ",
+        "id {}IN (SELECT {end} FROM links WHERE type ",
         if negated { "NOT " } else { "" }
     ));
-    b.param(Sql::Text(BLOCKS.to_owned()));
+    b.holding_types();
     rest(b);
     b.push(")");
 }

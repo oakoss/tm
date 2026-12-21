@@ -644,6 +644,13 @@ impl Scheme {
         Ok(())
     }
 
+    /// The ids of the Link types that hold their target back while their
+    /// source is open.
+    #[must_use]
+    pub fn holding_link_types(&self) -> Vec<String> {
+        vec![crate::link::BLOCKS.to_owned()]
+    }
+
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.name == name)

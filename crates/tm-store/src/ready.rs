@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 
 use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
-use tm_core::link::BLOCKS;
 use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
@@ -88,7 +87,8 @@ impl Store {
                 });
             }
             let open = category(OPEN)?;
-            let (sql, params) = query::ready(&todo, &open, BLOCKS, now_ms);
+            let holding = store.schemes.holding_link_types();
+            let (sql, params) = query::ready(&todo, &open, holding, now_ms);
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut ready = Vec::new();
@@ -141,7 +141,7 @@ impl Store {
     /// `(blocker, blocked)` for each `blocks` Link whose both ends are open.
     fn blocks_between_open(&self) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
         let open = self.schemes.resolve(&parse(OPEN)?, Context { me: None })?;
-        let (sql, params) = query::open_blocks(&open, BLOCKS);
+        let (sql, params) = query::open_blocks(&open, self.schemes.holding_link_types());
         let mut stmt = self.conn.prepare(&sql)?;
         let mut blocks = Vec::new();
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
@@ -157,6 +157,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use tm_core::link::BLOCKS;
+
     use super::*;
 
     /// Probing every pair of open Issues took 10.9 s on 10,000 Issues and
@@ -170,7 +172,7 @@ mod tests {
             .schemes
             .resolve(&parse(OPEN).unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::open_blocks(&open, BLOCKS);
+        let (sql, params) = query::open_blocks(&open, vec![BLOCKS.to_owned()]);
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -197,7 +199,7 @@ mod tests {
             .schemes
             .resolve(&parse("is:blocked").unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::compile(&resolved);
+        let (sql, params) = query::compile(&resolved, vec![BLOCKS.to_owned()]);
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -229,7 +231,12 @@ mod tests {
                 .resolve(&parse(filter).unwrap(), Context { me: None })
                 .unwrap()
         };
-        let (sql, params) = query::ready(&resolve("category:todo"), &resolve(OPEN), BLOCKS, 0);
+        let (sql, params) = query::ready(
+            &resolve("category:todo"),
+            &resolve(OPEN),
+            vec![BLOCKS.to_owned()],
+            0,
+        );
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

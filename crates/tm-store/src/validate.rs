@@ -202,7 +202,7 @@ pub(crate) fn check(
             target,
             present,
         } => {
-            check_link(tx, issue_id, &link_type, target, present)?;
+            check_link(tx, scheme, (issue_id, &link_type, target), present)?;
             Ok(Change::Link {
                 link_type,
                 target,
@@ -405,13 +405,12 @@ fn check_comment_author(
 }
 
 /// A held Link can be removed whatever its type; any other Link must have a
-/// built-in type, join two existing Issues and, for `blocks`, not close a
-/// cycle. Applying it checks that it is filed under its canonical source.
+/// built-in type, join two existing Issues and, if it holds its target back,
+/// close no cycle. Apply checks its canonical source.
 fn check_link(
     tx: &Transaction<'_>,
-    source: Uuid,
-    link_type: &str,
-    target: Uuid,
+    scheme: &Scheme,
+    (source, link_type, target): (Uuid, &str, Uuid),
     present: bool,
 ) -> Result<(), StoreError> {
     if !present && has_link(tx, link_type, source, target)? {
@@ -422,9 +421,10 @@ fn check_link(
     if !exists(tx, target)? {
         return Err(StoreError::UnknownIssue(target));
     }
+    let holding = scheme.holding_link_types();
     if present
-        && link_type == link::BLOCKS
-        && let Some(path) = blocking_path(tx, target, source)?
+        && holding.iter().any(|held| held == link_type)
+        && let Some(path) = blocking_path(tx, &holding, target, source)?
     {
         return Err(StoreError::Cycle {
             relation: link::BLOCKS,
@@ -469,26 +469,45 @@ pub(crate) fn has_link(
         .is_some())
 }
 
-/// The `blocks` path from `start` to `goal`, both included, if `goal` is
-/// reachable. Detection is one recursive query; `UNION` on the id alone keeps
-/// it finite on a merged cycle, and `CROSS JOIN` pins the join order, without
-/// which the planner scanned every Link per step (ADR 0009). The path is
-/// walked only after the query finds one.
+/// The path through `holding` Links from `start` to `goal`, both included, if
+/// `goal` is reachable. Detection is one recursive query; `UNION` on the id
+/// alone keeps it finite on a merged cycle, and `CROSS JOIN` pins the join
+/// order, without which the planner scanned every Link per step (ADR 0009).
+/// The path is walked only after the query finds one.
 fn blocking_path(
     tx: &Transaction<'_>,
+    holding: &[String],
     start: Uuid,
     goal: Uuid,
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let types = |first: usize| {
+        (first..first + holding.len())
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let ends = [start.as_bytes().to_vec(), goal.as_bytes().to_vec()];
     let reaches = tx
         .query_row(
-            "WITH RECURSIVE reach(id) AS (
-               SELECT ?1
-               UNION
-               SELECT l.dst FROM reach r CROSS JOIN links l
-               WHERE l.type = ?3 AND l.src = r.id
-             )
-             SELECT 1 FROM reach WHERE id = ?2",
-            params![start.as_bytes(), goal.as_bytes(), link::BLOCKS],
+            &format!(
+                "WITH RECURSIVE reach(id) AS (
+                   SELECT ?1
+                   UNION
+                   SELECT l.dst FROM reach r CROSS JOIN links l
+                   WHERE l.type IN ({}) AND l.src = r.id
+                 )
+                 SELECT 1 FROM reach WHERE id = ?2",
+                types(3)
+            ),
+            rusqlite::params_from_iter(
+                ends.iter()
+                    .map(|end| rusqlite::types::Value::Blob(end.clone()))
+                    .chain(
+                        holding
+                            .iter()
+                            .map(|t| rusqlite::types::Value::Text(t.clone())),
+                    ),
+            ),
             |_| Ok(()),
         )
         .optional()?
@@ -497,10 +516,10 @@ fn blocking_path(
         return Ok(None);
     }
     let next = format!(
-        "SELECT dst FROM links WHERE type = '{}' AND src = ?1",
-        link::BLOCKS
+        "SELECT dst FROM links WHERE src = ?1 AND type IN ({})",
+        types(2)
     );
-    shortest_path(tx, &next, start, goal)?
+    shortest_path(tx, (&next, holding), start, goal)?
         .ok_or_else(|| {
             StoreError::Corrupt("a blocks path the recursive query found is missing".into())
         })
@@ -508,11 +527,11 @@ fn blocking_path(
 }
 
 /// The shortest path from `start` to `goal`, both included, following the
-/// Issues `next` selects for `?1`. Visiting each Issue once keeps it finite
-/// on a cycle a merge left.
+/// Issues `next` selects for `?1`, with `texts` bound from `?2`. Visiting
+/// each Issue once keeps it finite on a cycle a merge left.
 fn shortest_path(
     tx: &Connection,
-    next: &str,
+    (next, texts): (&str, &[String]),
     start: Uuid,
     goal: Uuid,
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
@@ -530,8 +549,15 @@ fn shortest_path(
             path.reverse();
             return Ok(Some(path));
         }
+        let params = std::iter::once(rusqlite::types::Value::Blob(at.as_bytes().to_vec())).chain(
+            texts
+                .iter()
+                .map(|t| rusqlite::types::Value::Text(t.clone())),
+        );
         let ids = stmt
-            .query_map([at.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, Vec<u8>>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         for bytes in ids {
             let id = uuid_from(&bytes)?;
@@ -864,7 +890,10 @@ fn ancestry_reaches(
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
     shortest_path(
         tx,
-        "SELECT parent_id FROM issues WHERE id = ?1 AND parent_id IS NOT NULL",
+        (
+            "SELECT parent_id FROM issues WHERE id = ?1 AND parent_id IS NOT NULL",
+            &[],
+        ),
         start,
         goal,
     )

@@ -135,6 +135,12 @@ impl Schemes {
         }
     }
 
+    /// The Link types that hold their target back. Link types are the
+    /// Workspace's, so every Project's Scheme holds the same ones.
+    pub(crate) fn holding_link_types(&self) -> Vec<String> {
+        self.rest.holding_link_types()
+    }
+
     /// Checks `query`'s names against the directory's Scheme, and places
     /// each Issue in a category by its own Project's.
     pub(crate) fn resolve(
