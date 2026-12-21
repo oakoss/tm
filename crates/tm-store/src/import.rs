@@ -522,6 +522,9 @@ fn parse(input: &mut dyn BufRead) -> Result<Parsed, StoreError> {
                 if let Some(id) = repeated_check(&record) {
                     return Err(invalid(line, format!("Check id {id} appears twice")));
                 }
+                if record.checks.iter().any(|check| check.id.trim().is_empty()) {
+                    return Err(invalid(line, "a Check's id is blank".into()));
+                }
                 if let Some(check) = record
                     .checks
                     .iter()
@@ -1251,6 +1254,7 @@ struct HeldCheck {
     id: Uuid,
     text: String,
     done: bool,
+    /// A removal keeps the text and done, which a restore compares.
     removed: bool,
     /// The text it was added with, when this import added it: the base its
     /// text, and its done as unticked, compare against.

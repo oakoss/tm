@@ -87,7 +87,11 @@
         "required": ["id", "text"],
         "additionalProperties": false,
         "properties": {
-          "id": { "description": "Stable at the source.", "type": "string" },
+          "id": {
+            "description": "Stable at the source; not blank.",
+            "type": "string",
+            "pattern": "\\S"
+          },
           "text": {
             "description": "Not blank.",
             "type": "string",

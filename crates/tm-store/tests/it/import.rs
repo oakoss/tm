@@ -1272,6 +1272,38 @@ fn a_check_back_at_the_source_is_restored_as_it_now_reads() {
     let before = ops(&store);
     import(&mut store, &back).unwrap();
     assert_eq!(ops(&store), before, "settled in one import");
+
+    // Reworded in tm while removed, it is restored with tm's words, and the
+    // source's other words are a conflict.
+    let k2 = store.checks(child).unwrap()[1].id;
+    import(
+        &mut store,
+        &with_checks(json!([{"id": "k1", "text": "write it"}])),
+    )
+    .unwrap();
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::EditCheck {
+                    check: k2,
+                    text: "tm words".into(),
+                },
+            ))
+            .unwrap(),
+    );
+    let theirs = with_checks(json!([
+        {"id": "k1", "text": "write it"},
+        {"id": "k2", "text": "source words"},
+    ]));
+    let restored = import(&mut store, &theirs).unwrap();
+    let conflicts: Vec<&str> = restored.records[0]
+        .conflicts
+        .iter()
+        .map(|conflict| conflict.field.as_str())
+        .collect();
+    assert_eq!(conflicts, ["checks/k2/text"]);
+    assert_eq!(checks(&store, child)[1], ("tm words".to_owned(), false));
 }
 
 #[test]
@@ -1287,6 +1319,10 @@ fn a_repeated_or_blank_check_is_refused_before_anything_is_written() {
         (
             with_checks(json!([{"id": "k1", "text": "  "}])),
             "Check k1's text is blank",
+        ),
+        (
+            with_checks(json!([{"id": " ", "text": "a"}])),
+            "a Check's id is blank",
         ),
     ] {
         let err = import(&mut store, &lines).unwrap_err();
