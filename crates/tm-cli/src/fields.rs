@@ -103,19 +103,35 @@ pub(crate) fn typed(scheme: &Scheme, field: &str, value: &str) -> Value {
 }
 
 /// `set` with each value given to an Issue reference field, by Key or id, as
-/// the id the field stores; a `-` still to be read is left.
+/// the id the field stores; a `-` still to be read is left. A blank one is
+/// refused, pointing `tm edit` of the Issue `edited` names at `--unset`.
 pub(crate) fn resolved(
     here: &Here,
     scheme: &Scheme,
     set: &[(String, String)],
+    edited: Option<&str>,
 ) -> Result<Vec<(String, String)>, CliError> {
     let mut set = set.to_vec();
     for (field, value) in &mut set {
         if value != "-" && scheme.is_reference(field) {
+            if value.trim().is_empty() {
+                return Err(blank_reference(field, edited));
+            }
             *value = here.issue(value.trim())?.to_string();
         }
     }
     Ok(set)
+}
+
+fn blank_reference(field: &str, edited: Option<&str>) -> CliError {
+    let err = |advice: &str| {
+        CliError::new("invalid_value", format!("{field} is blank; {advice}")).with("field", field)
+    };
+    match edited {
+        Some(issue) => err(&format!("clear it with --unset {field}"))
+            .fix(format!("tm edit {issue} --unset {field}")),
+        None => err("leave the field out"),
+    }
 }
 
 /// [`read_stdin`] then [`resolved`]. Inline values are looked up before
@@ -124,10 +140,10 @@ pub(crate) fn read_resolved(
     here: &Here,
     scheme: &Scheme,
     set: &[(String, String)],
-    blank: &str,
+    (blank, edited): (&str, Option<&str>),
 ) -> Result<Vec<(String, String)>, CliError> {
-    let set = resolved(here, scheme, set)?;
-    resolved(here, scheme, &read_stdin(&set, blank)?)
+    let set = resolved(here, scheme, set, edited)?;
+    resolved(here, scheme, &read_stdin(&set, blank)?, edited)
 }
 
 /// The Issue `id` names, by id and, where it has one, Key. Every JSON view of

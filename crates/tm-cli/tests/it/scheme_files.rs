@@ -2693,6 +2693,33 @@ fn an_issue_reference_field_is_given_and_shown_by_key() {
 }
 
 #[test]
+fn a_blank_issue_reference_points_at_unset() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[fields.found_in]\ntype = \"issue_reference\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| doc(&tm(&scratch, &repo, &[&["--json"], args].concat()));
+    let create = ["create", "--type", "task", "--title", "one", "--set"];
+    let refused = run(&[&create[..], &["found_in= "]].concat());
+    assert_eq!(
+        refused["message"], "found_in is blank; leave the field out",
+        "{refused}"
+    );
+    run(&create[..5]);
+    let refused = run(&["edit", "tm-1", "--set", "found_in="]);
+    assert_eq!(refused["error"], "invalid_value", "{refused}");
+    assert_eq!(
+        refused["message"], "found_in is blank; clear it with --unset found_in",
+        "{refused}"
+    );
+    assert_eq!(refused["fix"], "tm edit tm-1 --unset found_in", "{refused}");
+}
+
+#[test]
 fn an_issue_reference_field_filters_by_key_or_id() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
