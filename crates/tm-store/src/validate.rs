@@ -466,10 +466,11 @@ fn holding_path(
     start: Uuid,
     goals: &HashSet<Uuid>,
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let direct = holding.direct();
     if holding.children.is_empty()
         && let [goal] = goals.iter().copied().collect::<Vec<_>>()[..]
     {
-        return blocking_path(tx, &holding.blocks, start, goal);
+        return blocking_path(tx, &direct, start, goal);
     }
     let marks = |first: usize, count: usize| {
         (first..first + count)
@@ -477,7 +478,7 @@ fn holding_path(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let (blocks, children) = (holding.blocks.len(), holding.children.len());
+    let (blocks, children) = (direct.len(), holding.children.len());
     let mut next = format!(
         "SELECT dst FROM links WHERE src = ?1 AND type IN ({})",
         marks(2, blocks)
@@ -494,7 +495,8 @@ fn holding_path(
             marks(2 + blocks, children)
         );
     }
-    shortest_path(tx, (&next, &holding.all()), start, goals)
+    let texts: Vec<String> = direct.into_iter().chain(holding.children.clone()).collect();
+    shortest_path(tx, (&next, &texts), start, goals)
 }
 
 /// Refuses `parent` for `issue` when it would close a cycle of parents, or

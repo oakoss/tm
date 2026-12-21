@@ -100,6 +100,36 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
 }
 
 #[test]
+fn show_says_a_fallback_is_no_longer_needed_once_its_source_succeeds() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    for title in ["plan", "fallback"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[link_types.falls_back]\noutward = \"falls back to\"\ninward = \"is the fallback for\"\nreadiness = \"on_failure\"\n",
+    )
+    .unwrap();
+    let run_text = |args: &[&str]| text(&tm(&scratch, &repo, args).stdout);
+    run_text(&["link", "TM-1", "falls", "back", "to", "TM-2"]);
+    let fallback = "succeeded, so this fallback is no longer needed";
+    assert!(!run_text(&["show", "TM-2"]).contains(fallback));
+    run_text(&["move", "TM-1", "done"]);
+    let shown = run_text(&["show", "TM-2"]);
+    assert!(
+        shown.contains(&format!("is the fallback for TM-1 (done, {fallback})")),
+        "{shown}"
+    );
+    assert!(
+        !run_text(&["show", "TM-1"]).contains(fallback),
+        "only the fallback's end says it"
+    );
+}
+
+#[test]
 fn a_link_written_from_either_end_is_one_link() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);

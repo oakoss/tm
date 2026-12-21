@@ -491,7 +491,7 @@ pub(crate) fn open_blocks(
     schemes: &Schemes,
 ) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
     let open = schemes.resolve(&parse(OPEN)?, Context { me: None })?;
-    let (sql, params) = query::blocks_from_open(&open, schemes.holding());
+    let (sql, params) = query::blocks_from_open(&open, schemes.holding()?);
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))

@@ -19,19 +19,38 @@ pub(crate) struct Holding {
     pub(crate) blocks: Vec<String>,
     /// While the source or any Issue below it is open.
     pub(crate) children: Vec<String>,
+    /// Until the source is cancelled: the target is a fallback.
+    pub(crate) failure: Vec<String>,
+    /// What a fallback's source matches while it holds the fallback back:
+    /// not cancelled, as [`crate::Schemes`] places each Issue's category.
+    pub(crate) unfailed: Vec<Condition>,
 }
 
 impl Holding {
+    /// `scheme`'s holding types, with no `unfailed` conditions placed yet.
     pub(crate) fn of(scheme: &Scheme) -> Self {
         Self {
             blocks: scheme.link_type_ids(Readiness::Blocks),
             children: scheme.link_type_ids(Readiness::WaitsForChildren),
+            failure: scheme.link_type_ids(Readiness::OnFailure),
+            unfailed: Vec::new(),
         }
     }
 
     /// Every holding type, as a Link of it is stored.
     pub(crate) fn all(&self) -> Vec<String> {
-        self.blocks.iter().chain(&self.children).cloned().collect()
+        (self
+            .blocks
+            .iter()
+            .chain(&self.children)
+            .chain(&self.failure))
+        .cloned()
+        .collect()
+    }
+
+    /// The types whose Link's source alone holds its target back.
+    pub(crate) fn direct(&self) -> Vec<String> {
+        self.blocks.iter().chain(&self.failure).cloned().collect()
     }
 }
 
@@ -70,6 +89,21 @@ impl Builder {
     /// source is open.
     fn holding_types(&mut self) {
         self.types_in(&self.holding.blocks.clone());
+    }
+
+    /// ` UNION SELECT src, dst FROM links …` for each fallback Link whose
+    /// source still holds its target back, with `ends` placing the pair, or
+    /// nothing without a fallback type.
+    fn failure_pairs(&mut self, ends: impl FnOnce(&mut Self)) {
+        if self.holding.failure.is_empty() {
+            return;
+        }
+        let (failure, unfailed) = (self.holding.failure.clone(), self.holding.unfailed.clone());
+        self.push(" UNION SELECT src, dst FROM links WHERE type ");
+        self.types_in(&failure);
+        self.push(" AND +src IN ");
+        open_ids(self, &unfailed);
+        ends(self);
     }
 
     /// `(src, dst)` for each Issue a `waits_for_children` Link's source, or
@@ -201,6 +235,14 @@ pub(crate) fn ready(
         open_ids(&mut b, &open.conditions);
         b.push(")");
     }
+    if !b.holding.failure.is_empty() {
+        let (failure, unfailed) = (b.holding.failure.clone(), b.holding.unfailed.clone());
+        b.push(" AND id NOT IN (SELECT dst FROM links WHERE type ");
+        b.types_in(&failure);
+        b.push(" AND +src IN ");
+        open_ids(&mut b, &unfailed);
+        b.push(")");
+    }
     b.push(" ORDER BY priority DESC, created_ms, id");
     (b.sql, b.params)
 }
@@ -223,6 +265,10 @@ pub(crate) fn open_blocks(open: &Resolved, holding: Holding) -> (String, Vec<Sql
         b.push(" WHERE 1");
         between_open(&mut b, &open.conditions);
     }
+    b.failure_pairs(|b| {
+        b.push(" AND +dst IN ");
+        open_ids(b, &open.conditions);
+    });
     (b.sql, b.params)
 }
 
@@ -266,6 +312,7 @@ pub(crate) fn blocks_from_open(open: &Resolved, holding: Holding) -> (String, Ve
         b.push(" WHERE +src IN ");
         open_ids(&mut b, &open.conditions);
     }
+    b.failure_pairs(|_| {});
     (b.sql, b.params)
 }
 
@@ -544,6 +591,16 @@ fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition]
                 b.below_pairs();
                 b.push(" WHERE 1");
                 between_open(b, open);
+                b.push(")");
+            }
+            if !b.holding.failure.is_empty() {
+                let (failure, unfailed) = (b.holding.failure.clone(), b.holding.unfailed.clone());
+                b.push(&format!(" OR id IN (SELECT {end} FROM links WHERE type "));
+                b.types_in(&failure);
+                b.push(" AND +src IN ");
+                open_ids(b, &unfailed);
+                b.push(" AND +dst IN ");
+                open_ids(b, open);
                 b.push(")");
             }
         }

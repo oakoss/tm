@@ -6,9 +6,11 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::Scheme;
+use tm_core::link::Readiness;
 use tm_core::scheme::{Category, FieldType, PLAN, Status, WAITING_ON};
 use tm_store::{
-    ClaimState, CommentRole, CommentView, IssueView, LinkView, Schemes, Store, StoreError,
+    ClaimState, CommentRole, CommentView, Direction, IssueView, LinkView, Schemes, Store,
+    StoreError,
 };
 use uuid::Uuid;
 
@@ -385,6 +387,12 @@ fn link_line(link: &LinkView, other: Option<&IssueView>) -> String {
     }
     if other.is_some_and(follow::archived) {
         marks.push("archived".to_owned());
+    }
+    if link.readiness == Readiness::OnFailure
+        && link.direction == Direction::Inward
+        && other.is_some_and(|other| other.category == Some(Category::Done))
+    {
+        marks.push("succeeded, so this fallback is no longer needed".to_owned());
     }
     if marks.is_empty() {
         format!("{} {name}", link.name)

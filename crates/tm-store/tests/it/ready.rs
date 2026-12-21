@@ -299,6 +299,34 @@ fn a_cycle_through_a_subtree_is_refused_from_a_link_or_a_parent() {
 }
 
 #[test]
+fn a_fallback_waits_until_its_source_is_cancelled() {
+    let dir = TempDir::new();
+    let mut store =
+        open(&dir.db(), &ManualClock::at(1_000)).with_scheme(with_waits_for(Readiness::OnFailure));
+    let (plan, fallback) = (new_issue(&mut store), new_issue(&mut store));
+    store.link(&jace(), "waits_for", plan, fallback).unwrap();
+    let find = |store: &Store, filter: &str| store.find(filter, Context { me: None }).unwrap();
+    for (status, ready) in [
+        ("todo", false),
+        ("in_progress", false),
+        ("done", false),
+        ("cancelled", true),
+    ] {
+        set(&mut store, plan, "status", json!(status));
+        assert_eq!(queue(&store).contains(&fallback), ready, "{status}");
+        assert_eq!(find(&store, "is:blocked").is_empty(), ready, "{status}");
+    }
+    set(&mut store, plan, "status", json!("done"));
+    assert_eq!(
+        store.open_blockers(&[fallback]).unwrap()[&fallback],
+        [plan],
+        "a source that succeeded still holds its fallback"
+    );
+    let err = store.link(&jace(), "blocks", fallback, plan).unwrap_err();
+    assert!(matches!(err, StoreError::Cycle { .. }), "{err}");
+}
+
+#[test]
 fn a_scheme_that_makes_held_links_a_cycle_leaves_the_queue_finite() {
     let dir = TempDir::new();
     let clock = ManualClock::at(1_000);

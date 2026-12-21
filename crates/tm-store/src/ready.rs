@@ -87,7 +87,7 @@ impl Store {
                 });
             }
             let open = category(OPEN)?;
-            let holding = store.schemes.holding();
+            let holding = store.schemes.holding()?;
             let (sql, params) = query::ready(&todo, &open, holding, now_ms);
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
@@ -141,7 +141,7 @@ impl Store {
     /// `(blocker, blocked)` for each `blocks` Link whose both ends are open.
     fn blocks_between_open(&self) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
         let open = self.schemes.resolve(&parse(OPEN)?, Context { me: None })?;
-        let (sql, params) = query::open_blocks(&open, self.schemes.holding());
+        let (sql, params) = query::open_blocks(&open, self.schemes.holding()?);
         let mut stmt = self.conn.prepare(&sql)?;
         let mut blocks = Vec::new();
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
@@ -170,7 +170,7 @@ mod tests {
             .schemes
             .resolve(&parse(OPEN).unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::open_blocks(&open, store.schemes.holding());
+        let (sql, params) = query::open_blocks(&open, store.schemes.holding().unwrap());
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -197,7 +197,7 @@ mod tests {
             .schemes
             .resolve(&parse("is:blocked").unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::compile(&resolved, store.schemes.holding());
+        let (sql, params) = query::compile(&resolved, store.schemes.holding().unwrap());
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -232,7 +232,7 @@ mod tests {
         let (sql, params) = query::ready(
             &resolve("category:todo"),
             &resolve(OPEN),
-            store.schemes.holding(),
+            store.schemes.holding().unwrap(),
             0,
         );
         let plan: Vec<String> = store
