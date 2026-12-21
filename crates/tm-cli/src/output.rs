@@ -153,7 +153,7 @@ pub(crate) fn local_time(utc_ms: i64) -> String {
     jiff::Timestamp::from_millisecond(utc_ms).map_or_else(
         |_| utc_ms.to_string(),
         |at| {
-            at.to_zoned(jiff::tz::TimeZone::system())
+            at.to_zoned_datetime(jiff::tz::TimeZone::system())
                 .strftime("%Y-%m-%d %H:%M %Z")
                 .to_string()
         },
@@ -177,7 +177,7 @@ pub(crate) fn time_at(utc_ms: i64, offset_min: i64) -> String {
     jiff::Timestamp::from_millisecond(utc_ms).map_or_else(
         |_| utc_ms.to_string(),
         |at| {
-            at.to_zoned(jiff::tz::TimeZone::fixed(offset))
+            at.to_zoned_datetime(jiff::tz::TimeZone::fixed(offset))
                 .strftime("%Y-%m-%d %H:%M %:z")
                 .to_string()
         },
