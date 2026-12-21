@@ -180,6 +180,10 @@ _Avoid_: Template alone, boilerplate, stub
 The Checks every new Issue in a Project starts with, after its type's Description template; set in the Scheme, where a Project's replaces its Workspace's.
 _Avoid_: DoD alone, done criteria, acceptance criteria
 
+**Plan**:
+A snapshot of a plan file an Agent wrote, recorded on an Issue with `tm plan` so it outlives the file, each snapshot kept in the Issue's history; the current plan itself stays in the description, edited in place.
+_Avoid_: Spec, design doc, plan field alone
+
 **Replica**:
 One copy of a Workspace's store on one machine, identified separately from the Actors who write to it.
 _Avoid_: Device, node, machine, client

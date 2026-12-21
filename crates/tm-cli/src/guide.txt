@@ -42,8 +42,8 @@ Claims
   A Claim tells other Agents an Issue is taken. It lasts 2 hours unless
   .config/tm.toml sets claim_expiry, and every write from the session that
   took it renews it. Once it lapses, any other Agent may take it over.
-  While it holds, other sessions cannot change the Issue's status or
-  description; comment on it instead.
+  While it holds, other sessions cannot change the Issue's status,
+  description or plan; comment on it instead.
   tm heartbeat               renews this session's Claims through quiet
                              work, such as a long test run
   tm claims                  who holds which Issue, and for how long
@@ -73,6 +73,9 @@ Keep it current
   A type whose Scheme gives a Description template starts new Issues'
   descriptions from it (prime lists them); fill it in with --set, which
   replaces it, since --append leaves its empty headings above.
+  A plan file you wrote, such as a plan mode's, is kept as a snapshot
+  that outlives the file; each one stays in tm history:
+    tm plan KEY --from - < plan.md       (tm plan KEY prints it)
   Progress, what was learned and changes of plan go in comments, which
   keep a dated trail an edit would overwrite:
     tm comment KEY -                     (reads the text from stdin)

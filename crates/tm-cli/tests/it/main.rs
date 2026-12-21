@@ -23,6 +23,7 @@ mod names;
 mod next;
 mod notifications;
 mod path_claims;
+mod plan;
 mod prime;
 mod prompts;
 mod protected;

@@ -34,6 +34,7 @@ mod moves;
 mod next;
 mod notifications;
 mod output;
+mod plan;
 mod prime;
 mod prompt;
 mod ready;
@@ -90,6 +91,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "move",
             "comment",
             "check",
+            "plan",
             "notifications",
             "link",
             "unlink",
@@ -278,6 +280,10 @@ enum Command {
     /// A Check is an item that shows the work is done, ticked by hand.
     /// `tm show` lists them with the end of each one's id, which names it here.
     Check(check::Check),
+    /// Record a plan file on an Issue, or print the one it holds.
+    ///
+    /// A snapshot outlives the file, and each one stays in `tm history`.
+    Plan(plan::Plan),
     /// Link two Issues, such as `tm link TM-1 blocks TM-2`.
     ///
     /// A Link reads from either end: `tm link TM-2 is blocked by TM-1` makes
@@ -781,6 +787,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
             comment::run(&issue, &body, edit.as_deref())
         }
         Some(Command::Check(args)) => check::run(args),
+        Some(Command::Plan(args)) => plan::run(&args),
         Some(Command::Doctor) => doctor::run(),
         Some(Command::Fix(args)) => fix::run(&args),
         Some(Command::Create {

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tm_core::actor::{SessionId, is_session_id};
 use tm_core::op::{CHECKS_FIELD, CLAIM_FIELD, ClaimAction};
+use tm_core::scheme::PLAN;
 use tm_core::{Actor, Change, Op, paths};
 use uuid::Uuid;
 
@@ -872,7 +873,7 @@ pub(crate) fn renewing(drafts: &[(Draft, Option<Provenance>)]) -> Option<Actor> 
 }
 
 /// The fields a live Claim keeps another session from writing (ADR 0009).
-pub const PROTECTED_FIELDS: [&str; 3] = ["status", "description", CHECKS_FIELD];
+pub const PROTECTED_FIELDS: [&str; 4] = ["status", "description", PLAN, CHECKS_FIELD];
 
 /// A live Claim a batch writes past, with who wrote past it and the
 /// protected fields they set.
