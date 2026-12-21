@@ -87,7 +87,8 @@ fn a_gate_holds_an_issue_back_until_lifted() {
         "{refused}"
     );
 
-    json(&["gate", "TM-1", "--lift", end]);
+    let lift = json(&["gate", "TM-1", "--lift", end]);
+    assert_eq!(lift["data"]["gate"]["holds"], false, "{lift}");
     assert!(run(&["ready"]).contains("TM-1"));
     let history = run(&["history", "TM-1"]);
     assert!(
@@ -95,6 +96,31 @@ fn a_gate_holds_an_issue_back_until_lifted() {
             && history.contains(&format!("lifted Gate {end}")),
         "{history}"
     );
+    let undone = run(&["undo", lift["data"]["batch"].as_str().unwrap()]);
+    assert!(
+        undone.contains(&format!("Gate {end}: put back")),
+        "{undone}"
+    );
+}
+
+#[test]
+fn a_short_list_passes_over_a_timer_gated_issue_as_gated() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "t")
+        .unwrap();
+    drop(store);
+    for args in [
+        &["shortlist", "create", "next", "--actor", "@me"][..],
+        &["shortlist", "add", "next", "TM-1"],
+        &["gate", "TM-1", "--until", "1d"],
+    ] {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    let shown = text(&tm(&scratch, &repo, &["shortlist"]).stdout);
+    assert!(shown.contains("gated"), "{shown}");
 }
 
 #[test]

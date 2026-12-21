@@ -75,7 +75,15 @@ fn write(here: &mut Here, args: &GateArgs) -> Result<(Output, Vec<String>), CliE
     let shown = tm_store::shown_key(key.as_deref(), id);
     let before = gates;
     let gates = here.store.gates(id)?;
-    let view = gates.iter().chain(&before).find(|held| held.id == gate);
+    // `gates` leaves a lifted Gate out, so its view comes from `before`.
+    let lifted_view = (before.iter().find(|held| held.id == gate)).map(|held| GateView {
+        holds: false,
+        ..held.clone()
+    });
+    let view = match lifted {
+        Some(_) => lifted_view.as_ref(),
+        None => gates.iter().find(|held| held.id == gate),
+    };
     let text = match (lifted, view) {
         (Some(_), _) => format!("lifted Gate {} on {shown}\n", short(gate)),
         (None, Some(view)) => format!(
@@ -114,7 +122,10 @@ fn until_ms(when: &str, now_ms: i64) -> Result<i64, CliError> {
     } else if tm_core::scheme::is_date(when) {
         let date: jiff::civil::Date = when.parse().map_err(|_| refused("is no date"))?;
         date.at(0, 0, 0, 0)
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(
+                jiff::tz::TimeZone::try_system()
+                    .map_err(|_| refused("needs a readable local time zone; set TZ"))?,
+            )
             .map_err(|_| refused("has no start in the local time zone"))?
             .timestamp()
             .as_millisecond()

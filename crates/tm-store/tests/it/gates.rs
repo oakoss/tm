@@ -325,6 +325,32 @@ fn waiting_on(store: &Store, issue: Uuid) -> Option<String> {
 }
 
 #[test]
+fn a_question_names_its_person_trimmed_and_a_timer_needs_a_real_time() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    write(
+        &mut store,
+        issue,
+        Change::AddGate {
+            gate: Gate::Human { of: " kim ".into() },
+        },
+    );
+    assert_eq!(waiting_on(&store, issue).as_deref(), Some("kim"));
+    for until_ms in [0, -5] {
+        let err = store
+            .append(draft(
+                issue,
+                Change::AddGate {
+                    gate: Gate::Timer { until_ms },
+                },
+            ))
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Invalid { .. }), "{err:?}");
+    }
+}
+
+#[test]
 fn a_winning_wait_missing_from_the_log_is_corrupt_not_no_wait() {
     let dir = TempDir::new();
     let mut store = open(&dir.db(), &ManualClock::at(1_000));
