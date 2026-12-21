@@ -194,7 +194,7 @@ pub(crate) fn finished(issue: &IssueView) -> bool {
 }
 
 /// Open as the ready queue counts it: not finished and not archived.
-fn open(issue: &IssueView) -> bool {
+pub(crate) fn open(issue: &IssueView) -> bool {
     !finished(issue) && !archived(issue)
 }
 

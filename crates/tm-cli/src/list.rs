@@ -81,9 +81,10 @@ fn list(
         // A question asked before Gates waits through `waiting_on` alone.
         let asked = (view.waiting_on())
             .filter(|_| {
-                !held
-                    .iter()
-                    .any(|gate| matches!(gate.gate, Gate::Human { .. }))
+                crate::follow::open(view)
+                    && !held
+                        .iter()
+                        .any(|gate| matches!(gate.gate, Gate::Human { .. }))
             })
             .map(|of| format!("a Gate {}", gate_wait(&Gate::Human { of: of.to_owned() })));
         let holders: Vec<String> = (blockers.get(&view.id).map(|found| joined(found)))

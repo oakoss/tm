@@ -33,6 +33,14 @@ fn a_question_asked_before_gates_still_waits_and_is_answered() {
         "a wait from before Gates counts as blocked"
     );
     assert!(run(&["list", "waiting_on:kim"]).starts_with("TM-1"));
+    for value in ["true", "false"] {
+        let set = format!("archived={value}");
+        let edited = tm(&scratch, &repo, &["edit", "TM-1", "--set", &set]);
+        assert!(edited.status.success(), "{edited:?}");
+        let listed = run(&["list", "archived:true,false", "waiting_on:kim"]);
+        assert!(listed.starts_with("TM-1"), "{listed}");
+        assert_eq!(listed.contains("[blocked by"), value == "false", "{listed}");
+    }
     let answered = tm(&scratch, &repo, &["answer", "TM-1", "SQLite"]);
     assert!(answered.status.success(), "{answered:?}");
     assert_eq!(run(&["list", "is:blocked"]), "no Issues match\n");
