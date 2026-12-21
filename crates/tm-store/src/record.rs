@@ -2,7 +2,7 @@
 //! adapters write it for `tm import --records` (ADR 0013). Its JSON Schema is
 //! `docs/specs/issue-record.schema.json`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -223,12 +223,14 @@ pub(crate) fn issue_records(
             .collect::<Result<Vec<_>, _>>()?
     };
     let keys = project_keys(conn)?;
+    let held: BTreeSet<Uuid> = ids.iter().copied().collect();
     let mut places = places(conn)?;
     read::issues(conn, schemes, &ids)?
         .into_iter()
         .map(|view| {
             let place = places.remove(&view.id);
-            issue_record(conn, schemes.of_in(conn, view.project)?, &keys, view, place)
+            let scheme = schemes.of_in(conn, view.project)?;
+            issue_record(conn, scheme, &keys, &held, view, place)
         })
         .collect()
 }
@@ -267,27 +269,17 @@ fn project_keys(conn: &Connection) -> Result<BTreeMap<String, String>, StoreErro
 /// import elsewhere resolves as it does `parent`. Only the id of an Issue
 /// held here counts: other text, such as a value kept from before the field
 /// became a reference, stays as it is, for the import to refuse.
-fn as_sources(
-    conn: &Connection,
-    scheme: &Scheme,
-    fields: &mut BTreeMap<String, Value>,
-) -> Result<(), StoreError> {
-    let mut held = conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM issues WHERE id = ?1)")?;
+fn as_sources(held: &BTreeSet<Uuid>, scheme: &Scheme, fields: &mut BTreeMap<String, Value>) {
     for (name, value) in fields {
-        let Some(text) = value.as_str() else {
-            continue;
-        };
-        let Ok(target) = Uuid::parse_str(text) else {
-            continue;
-        };
-        if scheme.is_reference(name)
+        if let Some(text) = value.as_str()
+            && scheme.is_reference(name)
+            && let Ok(target) = Uuid::parse_str(text)
             && target.to_string() == text
-            && held.query_row([target.as_bytes().to_vec()], |row| row.get::<_, bool>(0))?
+            && held.contains(&target)
         {
             *value = Value::String(tm_source(target));
         }
     }
-    Ok(())
 }
 
 fn check_records(conn: &Connection, issue: Uuid) -> Result<Vec<CheckRecord>, StoreError> {
@@ -305,6 +297,7 @@ fn issue_record(
     conn: &Connection,
     scheme: &Scheme,
     keys: &BTreeMap<String, String>,
+    held: &BTreeSet<Uuid>,
     view: IssueView,
     shortlist: Option<MemberRecord>,
 ) -> Result<IssueRecord, StoreError> {
@@ -347,7 +340,7 @@ fn issue_record(
     // A record carries no question, so it carries no wait on one either.
     fields.remove(WAITING_ON);
     // What is left are the Scheme fields.
-    as_sources(conn, scheme, &mut fields)?;
+    as_sources(held, scheme, &mut fields);
     let labels = sets
         .remove("labels")
         .map_or_default(|set| set.into_values().collect());
@@ -411,11 +404,36 @@ fn issue_record(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_a_held_issues_id_becomes_a_source() {
+        let held = Uuid::now_v7();
+        let id = held.to_string();
+        let cases = [
+            (json!(id), json!(tm_source(held))),
+            (json!(Uuid::now_v7().to_string()), Value::Null),
+            (json!(id.replace('-', "")), Value::Null),
+            (json!(id.to_uppercase()), Value::Null),
+            (json!("TM-1"), Value::Null),
+        ];
+        for (value, source) in cases {
+            let mut fields = BTreeMap::from([
+                ("parent".to_owned(), value.clone()),
+                ("title".to_owned(), json!(id)),
+            ]);
+            as_sources(&BTreeSet::from([held]), &Scheme::built_in(), &mut fields);
+            let kept = if source.is_null() {
+                value.clone()
+            } else {
+                source
+            };
+            assert_eq!(fields["parent"], kept, "{value}");
+            assert_eq!(fields["title"], json!(id), "not a reference field");
+        }
+    }
 
     const SCHEMA: &str = include_str!("../../../docs/specs/issue-record.schema.json");
 
