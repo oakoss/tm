@@ -2626,6 +2626,11 @@ fn an_issue_reference_field_is_given_and_shown_by_key() {
         json!(first),
         "{shown:?}"
     );
+    assert_eq!(
+        data(&shown)["references"],
+        json!({"found_in": {"id": first, "key": "TM-1"}}),
+        "{shown:?}"
+    );
     let shown = String::from_utf8_lossy(&run(&["show", "TM-2"]).stdout).into_owned();
     assert!(shown.contains("found_in: TM-1\n"), "{shown}");
 

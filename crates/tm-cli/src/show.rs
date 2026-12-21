@@ -134,6 +134,7 @@ pub(crate) fn render_with(
         "shortlist": membership.as_ref().map(Membership::json),
         "sets": view.sets,
         "parent": referred.get("parent"),
+        "references": referred.iter().filter(|(field, _)| *field != "parent").collect::<BTreeMap<_, _>>(),
         "claim": claim.as_ref().and_then(ClaimState::held).map(|held| claim_json(held, now_ms)),
         "lapsed_claim": claim
             .as_ref()

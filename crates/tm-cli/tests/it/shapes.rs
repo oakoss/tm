@@ -110,6 +110,7 @@ fn create_answers_in_a_fixed_shape() {
           "key": "TM-1"
         },
         "project": "TM",
+        "references": {},
         "sessions": [],
         "sets": {
           "labels": {
@@ -213,6 +214,7 @@ fn move_answers_in_a_fixed_shape() {
         "next": [],
         "parent": null,
         "project": "TM",
+        "references": {},
         "sessions": [],
         "sets": {},
         "shortlist": null,
@@ -505,6 +507,7 @@ fn undo_answers_in_a_fixed_shape() {
             "moves_to": "[statuses]",
             "parent": null,
             "project": "TM",
+            "references": {},
             "sessions": [],
             "sets": {},
             "shortlist": null,
