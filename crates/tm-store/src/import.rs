@@ -1134,10 +1134,10 @@ fn checks_plan(
     for check in &record.checks {
         let source = check_source(record, check);
         let name = format!("checks/{}", check.id);
+        // Trimmed as tm check trims, so whitespace alone is no change.
+        let text = check.text.trim().to_owned();
         let Some(here) = held_check(conn, record, issue, check, &source)? else {
-            let change = Change::AddCheck {
-                text: check.text.clone(),
-            };
+            let change = Change::AddCheck { text };
             plan.push(draft(change), &source, writer.at);
             plan.written.push(name);
             continue;
@@ -1164,12 +1164,12 @@ fn checks_plan(
             Some(Change::EditCheck { text, .. }) => Some(text),
             _ => here.added_text.clone(),
         };
-        match decide(&check.text, text_base.as_ref(), &here.text) {
+        match decide(&text, text_base.as_ref(), &here.text) {
             Decision::Keep => {}
             Decision::Write => {
                 let change = Change::EditCheck {
                     check: here.id,
-                    text: check.text.clone(),
+                    text: text.clone(),
                 };
                 plan.push(draft(change), &source, writer.at);
                 plan.written.push(format!("{name}/text"));
@@ -1177,7 +1177,7 @@ fn checks_plan(
             Decision::Conflict => plan.conflicts.push(Conflict {
                 field: format!("{name}/text"),
                 tm: json!(here.text),
-                source: json!(check.text),
+                source: json!(text),
                 reason: None,
             }),
         }

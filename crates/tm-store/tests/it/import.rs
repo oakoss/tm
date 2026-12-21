@@ -1394,7 +1394,7 @@ fn this_workspaces_export_names_only_checks_its_issue_holds() {
     for (lines, said) in [
         (
             own(json!([{"id": "not-a-uuid", "text": "x"}])),
-            "Check not-a-uuid is not a Check id".to_owned(),
+            "Check not-a-uuid is not a Check id; this Workspace's export names its Checks by id, so add a new one with tm check".to_owned(),
         ),
         (
             record(
@@ -1455,4 +1455,68 @@ fn a_later_record_refused_leaves_an_earlier_done_check_ticked() {
     assert!(err.to_string().contains("nowhere"), "{err}");
     let child = store.issues_by_import_id("a.1").unwrap()[0];
     assert_eq!(checks(&store, child), [("write it".to_owned(), true)]);
+}
+
+#[test]
+fn a_checks_text_is_trimmed_and_whitespace_alone_is_no_change() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let padded = |text: &str| with_checks(json!([{"id": "k1", "text": text}]));
+    let child = import(&mut store, &padded("  write it\n")).unwrap().records[0].issue;
+    assert_eq!(checks(&store, child), [("write it".to_owned(), false)]);
+    let before = ops(&store);
+    let again = import(&mut store, &padded("write it  ")).unwrap();
+    assert_eq!(ops(&store), before, "{:?}", again.records[0]);
+    let reworded = import(&mut store, &padded(" write it well ")).unwrap();
+    assert_eq!(reworded.records[0].written, ["checks/k1/text"]);
+    assert_eq!(checks(&store, child), [("write it well".to_owned(), false)]);
+}
+
+#[test]
+fn a_refused_tick_names_its_records_batch_as_written() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    store
+        .connection()
+        .execute_batch(
+            "CREATE TRIGGER no_ticks BEFORE INSERT ON ops WHEN NEW.kind = 'tick_check'
+             BEGIN SELECT RAISE(ABORT, 'no ticks'); END;",
+        )
+        .unwrap();
+    let lines = with_checks(json!([{"id": "k1", "text": "write it", "done": true}]));
+    let err = import(&mut store, &lines).unwrap_err();
+    let StoreError::RecordRefused { line, written, .. } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(line, 1);
+    let added: Uuid = store
+        .connection()
+        .query_row(
+            "SELECT b.batch FROM ops o JOIN op_batches b ON b.op_id = o.op_id
+             WHERE o.kind = 'add_check'",
+            [],
+            |row| {
+                row.get::<_, Vec<u8>>(0)
+                    .map(|id| Uuid::from_slice(&id).unwrap())
+            },
+        )
+        .unwrap();
+    assert_eq!(written, [added]);
+}
+
+#[test]
+fn this_workspaces_export_finds_its_comments_however_its_source_is_spelled() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let child = issue(&import(&mut store, &records()).unwrap(), "beads:a.1");
+    let comment = store.comments(child).unwrap()[0].id;
+    let before = ops(&store);
+    let upper = vec![json!({
+        "_type": "issue", "source": format!("tm:{}", child.to_string().to_uppercase()),
+        "project": "CPL", "type": "task", "title": "child", "status": "in_progress",
+        "comments": [{"id": comment.to_string(), "actor": "claude", "on_behalf_of": "ana",
+                      "body": "first"}],
+    })];
+    import(&mut store, &upper).unwrap();
+    assert_eq!(ops(&store), before, "the comment is not added again");
 }
