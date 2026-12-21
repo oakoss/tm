@@ -408,6 +408,7 @@ fn link_line(link: &LinkView, other: Option<&IssueView>) -> String {
         Some("not_needed") => {
             marks.push("succeeded, so this fallback is no longer needed".to_owned());
         }
+        Some("released") => marks.push("failed, so this fallback can start".to_owned()),
         _ => {}
     }
     if marks.is_empty() {

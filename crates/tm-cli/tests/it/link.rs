@@ -81,6 +81,11 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
         doc["data"]["links"][0]["name"], "is the target of waits_for from",
         "and from its target, not as if it were the source"
     );
+    let history = text(&tm(&scratch, &repo, &["history", "TM-1"]).stdout);
+    assert!(
+        history.contains("linked: is the target of waits_for from TM-2"),
+        "{history}"
+    );
     let (code, doc) = run(
         &scratch,
         &repo,
@@ -180,6 +185,11 @@ fn show_says_a_fallback_is_no_longer_needed_once_its_source_succeeds() {
     assert_eq!(state("TM-1"), json!(null));
     run_text(&["move", "TM-1", "cancelled"]);
     assert_eq!(state("TM-2"), "released");
+    let shown = run_text(&["show", "TM-2"]);
+    assert!(
+        shown.contains("(cancelled, failed, so this fallback can start)"),
+        "{shown}"
+    );
 }
 
 #[test]
