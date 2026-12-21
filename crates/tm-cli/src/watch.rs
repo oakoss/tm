@@ -78,7 +78,7 @@ fn watching(
         match watch.changed() {
             Ok(false) => {}
             Ok(true) => {
-                let at = jiff::Zoned::now().strftime("%H:%M:%S");
+                let at = jiff::ZonedDateTime::now().strftime("%H:%M:%S");
                 before = format!("\n-- changed, read at {at} --\n");
                 due = true;
             }

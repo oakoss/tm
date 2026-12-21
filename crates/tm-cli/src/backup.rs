@@ -312,7 +312,7 @@ fn dated_in(here: Here) -> Result<Output, CliError> {
     // read an older log cannot land after a newer one.
     let exports = Exports::lock(&here.home, here.workspace.id)?;
     let checked = export::stage(&here, &exports.dir)?;
-    let today = jiff::Zoned::now().date();
+    let today = jiff::ZonedDateTime::now().date();
     let newest = newest_export(&exports.dir, today)?;
     let ops = checked.ops();
     let mut warnings = Vec::new();

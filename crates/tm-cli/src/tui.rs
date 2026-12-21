@@ -105,7 +105,7 @@ fn shown(at: &Place, here: here::Here) -> Result<Result<tm_tui::Ended, CliError>
     };
     let ended = tm_tui::run(place, store, &actions, |store| {
         let (opened, seen) = refresh(watch.changed(), &mut pending, open, || {
-            jiff::Zoned::now().strftime("%H:%M:%S").to_string()
+            jiff::ZonedDateTime::now().strftime("%H:%M:%S").to_string()
         })?;
         if let Some(opened) = opened {
             *store = opened;
