@@ -45,20 +45,21 @@ pub(crate) fn report(
                     printable(&from)
                 )
             }
-            ParentOutcome::Lacking { to, fields } => {
+            ParentOutcome::Lacking {
+                to,
+                fields,
+                unfilled,
+            } => {
                 let scheme = store.scheme_of(start.id)?;
+                let short = crate::fields::Lacking::with(&scheme, &fields, unfilled);
                 let fix = ["tm", "edit", name.as_str()]
                     .map(crate::fields::quoted)
                     .into_iter()
-                    .chain(
-                        fields
-                            .iter()
-                            .map(|field| crate::fields::placeholder(&scheme, field)),
-                    );
+                    .chain(short.placeholders());
                 format!(
                     "{} requires {}; {}",
                     printable(&to),
-                    fields.join(", "),
+                    short.named(),
                     fix.collect::<Vec<_>>().join(" ")
                 )
             }

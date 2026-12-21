@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::scheme::{Category, FieldType, PRIORITY_RANKS, Scheme, WAITING_ON, Workflow};
-use tm_core::violation::{self, Violation};
+use tm_core::violation::{self, Held, Violation};
 use uuid::Uuid;
 
 use crate::apply::uuid_from;
@@ -60,9 +60,10 @@ impl IssueView {
     }
 
     /// [`Self::holds`] for a requirement: a description that is still its
-    /// type's Description template holds none, so requiring one asks for
+    /// type's Description template meets none, so requiring one asks for
     /// what was written.
-    fn meets(&self, scheme: &Scheme, name: &str) -> bool {
+    #[must_use]
+    pub fn held(&self, scheme: &Scheme, name: &str) -> Held {
         let unfilled = || {
             let template = (self.issue_type())
                 .and_then(|issue_type| scheme.issue_type(issue_type))
@@ -71,7 +72,13 @@ impl IssueView {
             let text = self.fields.get(name).and_then(Value::as_str);
             template.is_some() && text.map(str::trim_end) == template.map(str::trim_end)
         };
-        self.holds(name) && !(name == "description" && unfilled())
+        if !self.holds(name) {
+            Held::Nothing
+        } else if name == "description" && unfilled() {
+            Held::Template
+        } else {
+            Held::Value
+        }
     }
 
     /// The fields its Status `status` requires that it holds no value for.
@@ -80,7 +87,7 @@ impl IssueView {
         scheme
             .required_in(self.issue_type().unwrap_or_default(), status)
             .into_iter()
-            .filter(|field| !self.meets(scheme, &field.name))
+            .filter(|field| self.held(scheme, &field.name) != Held::Value)
             .map(|field| field.name.clone())
             .collect()
     }
@@ -90,7 +97,11 @@ impl IssueView {
     pub fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
         let status = self.fields.get("status").and_then(Value::as_str);
         violation::violations(scheme, (self.issue_type(), status), |field| {
-            cleared != Some(field.name.as_str()) && self.meets(scheme, &field.name)
+            if cleared == Some(field.name.as_str()) {
+                Held::Nothing
+            } else {
+                self.held(scheme, &field.name)
+            }
         })
     }
 

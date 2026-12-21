@@ -107,8 +107,14 @@ pub enum ParentOutcome {
     NoActiveStatus(String),
     /// Its Status, from which its Workflow allows no active one.
     NoActiveMove(String),
-    /// The active Status `to`, which requires `fields` it holds no value for.
-    Lacking { to: String, fields: Vec<String> },
+    /// The active Status `to`, which requires `fields` it holds no value for;
+    /// `unfilled` says its description holds only its type's Description
+    /// template, which matters only when `fields` names it.
+    Lacking {
+        to: String,
+        fields: Vec<String>,
+        unfilled: bool,
+    },
 }
 
 /// The moves starting each of `parents` still in triage or todo, as a child
@@ -153,6 +159,8 @@ pub(crate) fn start(
             match to {
                 Ok(to) if !lacking.is_empty() => ParentOutcome::Lacking {
                     to: to.id.clone(),
+                    unfilled: parent.held(scheme, "description")
+                        == tm_core::violation::Held::Template,
                     fields: lacking,
                 },
                 Ok(to) => {

@@ -8,7 +8,7 @@ use serde_json::json;
 use tm_core::Actor;
 use tm_store::workspace::{PathProject, RepoFile, Workspace};
 
-use crate::support::{Scratch, data, doc, initialized, tm, tm_piped};
+use crate::support::{Scratch, data, doc, initialized, tm, tm_piped, tm_pty};
 
 /// The Workspace directory the repo file at `repo` names.
 fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
@@ -1383,13 +1383,80 @@ description_template = "Steps:\n"
 }
 
 #[test]
-fn an_unfilled_template_keeps_an_issue_out_of_a_status_requiring_a_description() {
+fn an_unfilled_template_breaks_a_requirement_as_its_own_rule() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);
     drop(store);
-    fs::write(
-        workspace_dir(&scratch, &repo).join("scheme.toml"),
-        r#"
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let gated = |todo: &str| {
+        format!(
+            "[workflows.gated]\nstart = \"todo\"\nstatuses = [\n  {{ id = \"todo\", category = \"todo\"{todo} }},\n  {{ id = \"done\", category = \"done\" }},\n]\n\n[types.bug]\nworkflow = \"gated\"\ndescription_template = \"Steps:\\n\"\n"
+        )
+    };
+    fs::write(&scheme, gated("")).unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out
+    };
+    run(&["create", "--type", "bug", "--title", "t"]);
+    fs::write(&scheme, gated(", requires = [\"description\"]")).unwrap();
+
+    let rule = |rule: &str| json!([{"field": "description", "rule": rule, "status": "todo"}]);
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-1"]))["violations"],
+        rule("unfilled_template")
+    );
+    let fixes = String::from_utf8(run(&["fix"]).stdout).unwrap();
+    assert!(
+        fixes.contains(
+            "which is still its type's Description template: tm edit TM-1 --set description=-"
+        ),
+        "{fixes}"
+    );
+    let shown = String::from_utf8(run(&["show", "TM-1"]).stdout).unwrap();
+    assert!(
+        shown.contains(
+            "breaks the Scheme: todo requires description, which is still its type's Description template"
+        ),
+        "{shown}"
+    );
+    // Emptying it, or writing the template back, breaks no new requirement.
+    run(&["edit", "TM-1", "--unset", "description"]);
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-1"]))["violations"],
+        rule("missing_for_status")
+    );
+    let piped = tm_piped(
+        &scratch,
+        &repo,
+        &["edit", "TM-1", "--set", "description=-"],
+        "Steps:\n",
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    let filled = run(&[
+        "--json",
+        "edit",
+        "TM-1",
+        "--set",
+        "description=Steps: run it",
+    ]);
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-1"]))["violations"],
+        json!([])
+    );
+    // An undo is a recorded write, so putting the template back is not refused.
+    let batch = data(&filled)["batch"].as_str().unwrap().to_owned();
+    run(&["undo", &batch]);
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-1"]))["violations"],
+        rule("unfilled_template")
+    );
+}
+
+/// `doing` requires a description, which a bug starts as its template and a
+/// chore starts without.
+const TEMPLATED: &str = r#"
 [workflows.flow]
 start = "todo"
 statuses = [
@@ -1401,27 +1468,241 @@ statuses = [
 [types.bug]
 workflow = "flow"
 description_template = "Steps:\n"
-"#,
-    )
-    .unwrap();
+
+[types.chore]
+workflow = "flow"
+"#;
+
+/// A Workspace using [`TEMPLATED`] whose TM-1 is a bug still holding its
+/// template.
+fn templated(scratch: &Scratch) -> PathBuf {
+    let (repo, store, _) = initialized(scratch);
+    drop(store);
+    fs::write(workspace_dir(scratch, &repo).join("scheme.toml"), TEMPLATED).unwrap();
+    let made = tm(scratch, &repo, &["create", "--type", "bug", "--title", "t"]);
+    assert!(made.status.success(), "{made:?}");
+    repo
+}
+
+#[test]
+fn an_unfilled_templates_fix_works_for_a_create_and_names_a_parent() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let plain = tm(
+        &scratch,
+        &repo,
+        &[
+            "--json",
+            "create",
+            "--type",
+            "chore",
+            "--title",
+            "c",
+            "--set",
+            "status=doing",
+        ],
+    );
+    assert_eq!(
+        doc(&plain)["message"],
+        "a new Issue needs description",
+        "{plain:?}"
+    );
+    assert_eq!(doc(&plain)["fields"], json!([{ "name": "description" }]));
+    // The template given as the description is asked for again, not twice.
+    let given = [
+        "create",
+        "--type",
+        "bug",
+        "--title",
+        "g",
+        "--set",
+        "status=doing",
+    ];
+    let refused = tm_piped(
+        &scratch,
+        &repo,
+        &[&given[..], &["--set", "description=-"]].concat(),
+        "Steps:\n",
+    );
+    let fix = doc(&tm(
+        &scratch,
+        &repo,
+        &[&["--json"], &given[..], &["--set", "description=Steps:"]].concat(),
+    ))["fix"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(
+        fix,
+        "tm create --type=bug --title=g --set=status=doing --set description=-"
+    );
+    let followed = tm_piped(
+        &scratch,
+        &repo,
+        &[&given[..], &["--set", "description=-"]].concat(),
+        "Steps: run it\n",
+    );
+    assert!(followed.status.success(), "{followed:?}");
+    let child = tm(
+        &scratch,
+        &repo,
+        &[
+            "create",
+            "--type",
+            "bug",
+            "--title",
+            "child",
+            "--parent",
+            "TM-1",
+            "--set",
+            "description=real",
+        ],
+    );
+    assert!(child.status.success(), "{child:?}");
+    let moved = doc(&tm(&scratch, &repo, &["--json", "move", "TM-3", "doing"]));
+    assert!(
+        moved["warnings"].to_string().contains(
+            "TM-1 was not started: doing requires description (still its type's Description template); tm edit TM-1 --set description=-"
+        ),
+        "{moved}"
+    );
+}
+
+#[test]
+fn a_scan_names_an_unfilled_template_and_pipes_its_fix() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let scheme = TEMPLATED.replace(
+        r#"{ id = "done", category = "done" }"#,
+        r#"{ id = "done", category = "done", requires = ["description"] }"#,
+    );
+    fs::write(workspace_dir(&scratch, &repo).join("scheme.toml"), scheme).unwrap();
+    let message = "fix: t\n\nCloses TM-1";
+    crate::support::git(
+        &scratch,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", message],
+    );
+    let scanned = doc(&tm(&scratch, &repo, &["--json", "git", "scan"]));
+    let failed = &scanned["data"]["failed"][0];
+    assert_eq!(
+        failed["fix"], "tm edit TM-1 --set description=-",
+        "{scanned}"
+    );
+    assert_eq!(
+        failed["fields"],
+        json!([{ "name": "description", "unfilled": true }])
+    );
+    assert!(
+        scanned["warnings"]
+            .to_string()
+            .contains("done requires description (still its type's Description template)"),
+        "{scanned}"
+    );
+}
+
+#[test]
+fn another_field_equal_to_the_template_holds_a_value() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let scheme = format!(
+        "[fields.steps]\ntype = \"text\"\n{}",
+        TEMPLATED.replace(r#"requires = ["description"]"#, r#"requires = ["steps"]"#)
+    );
+    fs::write(workspace_dir(&scratch, &repo).join("scheme.toml"), scheme).unwrap();
     let made = tm(
         &scratch,
         &repo,
-        &["create", "--type", "bug", "--title", "t"],
+        &[
+            "create",
+            "--type",
+            "bug",
+            "--title",
+            "s",
+            "--set",
+            "steps=Steps:",
+            "--set",
+            "status=doing",
+        ],
     );
     assert!(made.status.success(), "{made:?}");
+}
+
+#[test]
+fn a_template_fix_run_at_a_terminal_says_how_to_pipe() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let said = tm_pty(&scratch, &repo, &["edit", "TM-1", "--set", "description=-"])
+        .exp_eof()
+        .unwrap();
+    assert!(said.contains("pipe the value in, as with < FILE"), "{said}");
+}
+
+#[test]
+fn only_the_description_is_named_as_its_template() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let scheme = TEMPLATED.replace(
+        r#"requires = ["description"]"#,
+        r#"requires = ["description", "priority"]"#,
+    );
+    fs::write(workspace_dir(&scratch, &repo).join("scheme.toml"), scheme).unwrap();
+    let refused = doc(&tm(&scratch, &repo, &["--json", "move", "TM-1", "doing"]));
+    assert_eq!(
+        refused["message"],
+        "TM-1 cannot enter doing without description (still its type's Description template), priority; give them",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["fix"],
+        "tm move TM-1 doing --set description=- --set 'priority=<value>'"
+    );
+    assert_eq!(refused["fields"][0]["unfilled"], true);
+    assert_eq!(refused["fields"][1].get("unfilled"), None, "{refused}");
+}
+
+#[test]
+fn an_unfilled_template_keeps_an_issue_out_of_a_status_requiring_a_description() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
     let refusals = [
         (
             &["move", "TM-1", "doing"][..],
-            "cannot enter doing without description",
+            "cannot enter doing without description (still its type's Description template)",
+            "fix: tm move TM-1 doing --set description=-\n",
         ),
-        (&["start", "TM-1"], "then start it again"),
+        (
+            &["start", "TM-1"],
+            "doing requires description (still its type's Description template)",
+            "fix: tm edit TM-1 --set description=-\n",
+        ),
+        (
+            &[
+                "create",
+                "--type",
+                "bug",
+                "--title",
+                "two",
+                "--set",
+                "status=doing",
+            ],
+            "a new Issue needs description (still its type's Description template)",
+            " --set description=-\n",
+        ),
     ];
-    for (args, said) in refusals {
+    for (args, said, fix) in refusals {
         let refused = tm(&scratch, &repo, args);
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success(), "{args:?}: {refused:?}");
         assert!(stderr.contains(said), "{args:?}: {stderr}");
+        assert!(stderr.contains(fix), "{args:?}: {stderr}");
+        let refused = tm(&scratch, &repo, &[&["--json"], args].concat());
+        assert_eq!(
+            doc(&refused)["fields"],
+            json!([{ "name": "description", "unfilled": true }]),
+            "{args:?}: {refused:?}"
+        );
     }
     let piped = tm_piped(
         &scratch,
@@ -1435,6 +1716,13 @@ description_template = "Steps:\n"
         !still.status.success(),
         "the template piped back is still unfilled: {still:?}"
     );
+    let followed = tm_piped(
+        &scratch,
+        &repo,
+        &["move", "TM-1", "doing", "--set", "description=-"],
+        "Steps: run it\n",
+    );
+    assert!(followed.status.success(), "{followed:?}");
 }
 
 #[test]

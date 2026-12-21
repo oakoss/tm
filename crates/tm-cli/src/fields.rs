@@ -6,6 +6,7 @@ use std::io::{self, IsTerminal as _, Read as _};
 use serde_json::{Value, json};
 use tm_core::Change;
 use tm_core::scheme::{FieldType, Scheme, WAITING_ON};
+use tm_core::violation::Held;
 use tm_store::{IssueView, Store, StoreError};
 use uuid::Uuid;
 
@@ -359,7 +360,10 @@ fn stdin(field: &str, blank: &str) -> Result<String, CliError> {
 pub(crate) fn read_stdin_text(field: &str) -> Result<String, CliError> {
     let mut stdin = io::stdin();
     if stdin.is_terminal() {
-        return Err(refused(field, "is a terminal; pipe the value in"));
+        return Err(refused(
+            field,
+            "is a terminal; pipe the value in, as with < FILE",
+        ));
     }
     let mut read = String::new();
     match stdin.read_to_string(&mut read) {
@@ -373,6 +377,72 @@ pub(crate) fn refused(field: &str, reason: &str) -> CliError {
     CliError::new("invalid_value", format!("{field} from stdin {reason}"))
         .with("field", field)
         .with("reason", reason)
+}
+
+/// The fields a requirement refuses an Issue for, as a refusal names them.
+/// One that holds only its type's Description template says so, since
+/// `tm show` prints it, and its fix pipes the text in, as a template is
+/// written.
+pub(crate) struct Lacking<'a> {
+    scheme: &'a Scheme,
+    names: &'a [String],
+    /// The description holds only its type's Description template.
+    unfilled: bool,
+}
+
+impl<'a> Lacking<'a> {
+    pub(crate) fn of(scheme: &'a Scheme, view: &IssueView, names: &'a [String]) -> Self {
+        let unfilled = view.held(scheme, "description") == Held::Template;
+        Self::with(scheme, names, unfilled)
+    }
+
+    /// For a refusal judged without the Issue at hand: `unfilled` says its
+    /// description holds only the template.
+    pub(crate) fn with(scheme: &'a Scheme, names: &'a [String], unfilled: bool) -> Self {
+        Self {
+            scheme,
+            names,
+            unfilled,
+        }
+    }
+
+    fn is_unfilled(&self, name: &str) -> bool {
+        self.unfilled && name == "description"
+    }
+
+    pub(crate) fn named(&self) -> String {
+        (self.names.iter())
+            .map(|name| {
+                if self.is_unfilled(name) {
+                    format!("{name} (still its type's Description template)")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// [`described`], with `"unfilled": true` on a field holding the template.
+    pub(crate) fn described(&self) -> Vec<Value> {
+        let mut described = described(self.scheme, self.names);
+        for (entry, name) in described.iter_mut().zip(self.names) {
+            if self.is_unfilled(name) {
+                entry["unfilled"] = json!(true);
+            }
+        }
+        described
+    }
+
+    pub(crate) fn placeholders(&self) -> impl Iterator<Item = String> + '_ {
+        (self.names.iter()).map(|name| {
+            if self.is_unfilled(name) {
+                format!("--set {}", quoted(&format!("{name}=-")))
+            } else {
+                placeholder(self.scheme, name)
+            }
+        })
+    }
 }
 
 /// Each field as `missing_fields` names it, with the values the Scheme allows

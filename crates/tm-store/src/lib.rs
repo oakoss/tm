@@ -2258,12 +2258,10 @@ fn no_worse(
         let refused: Vec<Violation> = after
             .into_iter()
             .filter(|violation| {
-                !had.contains(violation)
+                !violation::had(&had, violation)
                     || matches!(violation, Violation::UncarriedField { field } if wrote.contains(field))
             })
-            .filter(|violation| {
-                !(recorded && matches!(violation, Violation::MissingForStatus { .. }))
-            })
+            .filter(|violation| !(recorded && violation.unmet().is_some()))
             .collect();
         refuse_missing(issue, &refused)?;
         let uncarried: Vec<&String> = refused
@@ -2272,6 +2270,7 @@ fn no_worse(
                 Violation::UncarriedField { field } => Some(field),
                 Violation::MissingField { .. }
                 | Violation::MissingForStatus { .. }
+                | Violation::UnfilledTemplate { .. }
                 | Violation::StatusOutsideWorkflow => None,
             })
             .collect();
@@ -2301,12 +2300,10 @@ fn refuse_missing(issue: Uuid, added: &[Violation]) -> Result<(), StoreError> {
     let mut target = None;
     let for_status: Vec<String> = added
         .iter()
-        .filter_map(|violation| match violation {
-            Violation::MissingForStatus { status, field } => {
-                target = Some(status.clone());
-                Some(field.clone())
-            }
-            _ => None,
+        .filter_map(Violation::unmet)
+        .map(|(status, field)| {
+            target = Some(status.to_owned());
+            field.to_owned()
         })
         .collect();
     let (fields, target) = if required.is_empty() {

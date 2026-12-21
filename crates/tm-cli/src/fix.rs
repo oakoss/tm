@@ -296,7 +296,7 @@ fn walk_issue(
         let Some(violation) = view
             .violations
             .iter()
-            .find(|violation| !passed.contains(violation))
+            .find(|violation| !tm_core::violation::had(&passed, violation))
             .cloned()
         else {
             break;
@@ -326,7 +326,9 @@ fn walk_issue(
                 // Fixed only once gone; a write that changed what it needs,
                 // as a known type does, is asked again rather than skipped.
                 let after = here.store.issue(id)?;
-                if let Some(after) = after.filter(|after| after.violations.contains(&violation)) {
+                if let Some(after) =
+                    after.filter(|after| tm_core::violation::had(&after.violations, &violation))
+                {
                     tally.fixed -= 1;
                     if std::mem::discriminant(&remedy(&scheme, &after, &violation)) == before {
                         eprintln!("tm: {key} still {}", list::broken(&violation));
@@ -360,7 +362,9 @@ enum Remedy<'a> {
 fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Remedy<'a> {
     match violation {
         Violation::MissingField { field } if field != "status" => Remedy::Give(field),
-        Violation::MissingForStatus { field, .. } => Remedy::Give(field),
+        Violation::MissingForStatus { field, .. } | Violation::UnfilledTemplate { field, .. } => {
+            Remedy::Give(field)
+        }
         Violation::UncarriedField { field } => Remedy::Clear(field),
         Violation::MissingField { .. } | Violation::StatusOutsideWorkflow => {
             match known_type(scheme, view).and_then(|issue_type| scheme.workflow(issue_type)) {
@@ -422,6 +426,10 @@ fn question(scheme: &Scheme, view: &IssueView, violation: &Violation) -> String 
             "{key} is in {}, which requires {field}{}: ",
             printable(status),
             choices(scheme, field)
+        ),
+        (Remedy::Give(field), Violation::UnfilledTemplate { status, .. }) => format!(
+            "{key} is in {}, which requires {field}, and it is still its type's Description template: ",
+            printable(status),
         ),
         (Remedy::Give(field), _) => format!(
             "{key} has no {field}, which every Issue needs{}: ",
@@ -521,7 +529,13 @@ fn command(scheme: &Scheme, view: &IssueView, violation: &Violation) -> (String,
             // tm edit gives a type and a title by --set, not create's flags.
             let flag = match field {
                 "type" | "title" => format!("--set {}", quoted(&format!("{field}=<value>"))),
-                _ => fields::placeholder(scheme, field),
+                _ => {
+                    let names = [field.to_owned()];
+                    let unfilled = matches!(violation, Violation::UnfilledTemplate { .. });
+                    fields::Lacking::with(scheme, &names, unfilled)
+                        .placeholders()
+                        .collect()
+                }
             };
             (format!("tm edit {key} {flag}"), allowed(scheme, field))
         }
@@ -684,6 +698,37 @@ mod tests {
         let (output, _) = walk(&mut here, scripted(&[Some("none")], &mut asked)).unwrap();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert_eq!(output.text, "fixed 0, skipped 1; tm doctor lists them\n");
+    }
+
+    #[test]
+    fn a_description_answered_with_its_template_counts_as_skipped() {
+        let at = here::fixture();
+        let todo = |requires: &str| {
+            format!(
+                "  {{ id = \"todo\", category = \"todo\"{requires} }},\n  {{ id = \"done\", category = \"done\" }},\n"
+            )
+        };
+        scheme(&at, &todo(""), "");
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (tm_core::Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        let template = "description_template = \"Steps:\"\n";
+        scheme(&at, &todo(", requires = [\"description\"]"), template);
+        let mut here = here::open_at(&at).unwrap();
+        let mut asked = Vec::new();
+        let (output, _) = walk(&mut here, scripted(&[Some("Steps:")], &mut asked)).unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(output.text, "fixed 0, skipped 1; tm doctor lists them\n");
+        let mut asked = Vec::new();
+        walk(&mut here, scripted(&[None], &mut asked)).unwrap();
+        assert_eq!(
+            asked,
+            [
+                "TM-1 is in todo, which requires description, and it is still its type's Description template: "
+            ]
+        );
     }
 
     #[test]

@@ -396,6 +396,10 @@ pub(crate) fn broken(violation: &Violation) -> String {
         Violation::MissingForStatus { status, field } => {
             format!("{} requires {field}", printable(status))
         }
+        Violation::UnfilledTemplate { status, field } => format!(
+            "{} requires {field}, which is still its type's Description template",
+            printable(status)
+        ),
         Violation::UncarriedField { field } => {
             format!("holds {field}, which its type does not carry")
         }
