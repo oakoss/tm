@@ -270,6 +270,7 @@ fn link_json(link: &LinkView, other: Option<&IssueView>) -> Value {
         "type": link.link_type,
         "direction": link.direction,
         "name": link.name,
+        "readiness": link.readiness,
         "other": {
             "id": link.other,
             "key": other.and_then(|other| other.key.clone()),

@@ -180,6 +180,7 @@ fn move_answers_in_a_fixed_shape() {
               "key": "TM-2",
               "status": "todo"
             },
+            "readiness": "blocks",
             "type": "blocks"
           }
         ],
@@ -500,6 +501,7 @@ fn undo_answers_in_a_fixed_shape() {
                   "key": "TM-2",
                   "status": "todo"
                 },
+                "readiness": "blocks",
                 "type": "blocks"
               }
             ],

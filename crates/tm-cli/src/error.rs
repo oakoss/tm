@@ -256,7 +256,7 @@ impl CliError {
         Self::new(code, message).issue(issue).fix("retry")
     }
 
-    fn cycle(message: String, relation: &'static str, path: Vec<Named>) -> Self {
+    fn cycle(message: String, relation: String, path: Vec<Named>) -> Self {
         let (path, (keys, sources)): (Vec<_>, (Vec<_>, Vec<_>)) = path
             .into_iter()
             .map(|issue| (issue.id.to_string(), (issue.key, issue.source)))

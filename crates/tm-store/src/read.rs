@@ -334,6 +334,9 @@ pub struct LinkView {
     /// The name read from this end, such as `is blocked by`; a type this
     /// build does not know reads as its id.
     pub name: String,
+    /// How the type holds back the Link's target; `none` for a type the
+    /// Scheme does not know.
+    pub readiness: tm_core::link::Readiness,
     pub other: Uuid,
 }
 
@@ -453,6 +456,7 @@ pub(crate) fn links(
         };
         links.push(LinkView {
             name: name.to_owned(),
+            readiness: known.map_or(tm_core::link::Readiness::None, |def| def.readiness),
             direction: if inward {
                 Direction::Inward
             } else {

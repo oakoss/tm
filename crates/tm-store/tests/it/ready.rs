@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 
 use serde_json::json;
-use tm_store::{Ready, Store};
+use tm_core::Scheme;
+use tm_core::filter::Context;
+use tm_core::link::{Defined, Readiness};
+use tm_store::{Ready, Store, StoreError};
 use uuid::Uuid;
 
 use crate::support::{
@@ -138,6 +141,91 @@ fn each_issue_names_what_it_alone_holds_back() {
             },
         ]
     );
+}
+
+/// The built-in Scheme with `waits_for`, a defined type of `readiness`.
+fn with_waits_for(readiness: Readiness) -> Scheme {
+    let mut scheme = Scheme::built_in();
+    scheme.link_types.push(Defined {
+        id: "waits_for".into(),
+        outward: "is waited for by".into(),
+        inward: "waits for".into(),
+        readiness,
+    });
+    scheme
+}
+
+#[test]
+fn a_defined_blocks_type_holds_an_issue_back_wherever_blocks_does() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock).with_scheme(with_waits_for(Readiness::Blocks));
+    let held = new_issue(&mut store);
+    let blocker = new_issue(&mut store);
+    store.link(&jace(), "waits_for", blocker, held).unwrap();
+    assert_eq!(queue(&store), [blocker]);
+    assert_eq!(
+        store.ready().unwrap()[0].unblocks,
+        [held],
+        "what it unblocks counts the type"
+    );
+    let find = |store: &Store, filter: &str| store.find(filter, Context { me: None }).unwrap();
+    assert_eq!(find(&store, "is:blocked"), [held]);
+    assert_eq!(find(&store, &format!("blocked_by:{blocker}")), [held]);
+    assert_eq!(find(&store, &format!("blocking:{held}")), [blocker]);
+    assert_eq!(
+        store.open_blockers(&[held]).unwrap(),
+        [(held, vec![blocker])].into_iter().collect()
+    );
+
+    let store = open(&dir.db(), &clock).with_scheme(with_waits_for(Readiness::None));
+    assert_eq!(
+        queue(&store),
+        [held, blocker],
+        "readiness is read, not stored"
+    );
+    assert_eq!(find(&store, "is:blocked"), Vec::<Uuid>::new());
+}
+
+#[test]
+fn a_cycle_through_any_mix_of_holding_types_is_refused() {
+    let dir = TempDir::new();
+    let mut store =
+        open(&dir.db(), &ManualClock::at(1_000)).with_scheme(with_waits_for(Readiness::Blocks));
+    let (a, b, c) = (
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+    );
+    blocks(&mut store, a, b);
+    store.link(&jace(), "waits_for", b, c).unwrap();
+    let err = store.link(&jace(), "blocks", c, a).unwrap_err();
+    let StoreError::Cycle { relation, path } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(relation, "blocks");
+    assert!(path.iter().map(|issue| issue.id).eq([c, a, b, c]));
+    let err = store.link(&jace(), "waits_for", c, a).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Cycle { relation, .. } if relation == "waits_for"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_scheme_that_makes_held_links_a_cycle_leaves_the_queue_finite() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock).with_scheme(with_waits_for(Readiness::None));
+    let (a, b, free) = (
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+    );
+    blocks(&mut store, a, b);
+    store.link(&jace(), "waits_for", b, a).unwrap();
+    let store = open(&dir.db(), &clock).with_scheme(with_waits_for(Readiness::Blocks));
+    assert_eq!(queue(&store), [free]);
 }
 
 #[test]

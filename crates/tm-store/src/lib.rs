@@ -210,7 +210,8 @@ pub enum StoreError {
     },
     #[error("{relation} would close a cycle: {}", path.iter().map(Named::to_string).collect::<Vec<_>>().join(" -> "))]
     Cycle {
-        relation: &'static str,
+        /// `parent`, or the id of the Link type written.
+        relation: String,
         /// From the Issue written, around the cycle and back to it.
         path: Vec<Named>,
     },

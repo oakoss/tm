@@ -381,6 +381,7 @@ fn show_names_links_from_this_end_and_gives_comments_in_order() {
             "type": "blocks",
             "direction": "inward",
             "name": "is blocked by",
+            "readiness": "blocks",
             "other": {
                 "id": blocker.to_string(),
                 "key": "TM-1",

@@ -653,7 +653,11 @@ impl Scheme {
     /// source is open.
     #[must_use]
     pub fn holding_link_types(&self) -> Vec<String> {
-        vec![crate::link::BLOCKS.to_owned()]
+        self.link_types()
+            .into_iter()
+            .filter(|named| named.readiness == crate::link::Readiness::Blocks)
+            .map(|named| named.id.to_owned())
+            .collect()
     }
 
     /// Every Link type: the built-in ones, then those the Scheme defines.

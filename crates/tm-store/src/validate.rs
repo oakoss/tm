@@ -13,7 +13,7 @@ use tm_core::scheme::{
     priority_rank,
 };
 use tm_core::violation::Violation;
-use tm_core::{Actor, Change, Subject, link};
+use tm_core::{Actor, Change, Subject};
 use uuid::Uuid;
 
 use crate::StoreError;
@@ -427,7 +427,7 @@ fn check_link(
         && let Some(path) = blocking_path(tx, &holding, target, source)?
     {
         return Err(StoreError::Cycle {
-            relation: link::BLOCKS,
+            relation: link_type.to_owned(),
             path: [source].into_iter().chain(path).map(Into::into).collect(),
         });
     }
@@ -832,7 +832,7 @@ fn check_value(
                 && let Some(path) = ancestry_reaches(tx, target, issue_id)?
             {
                 return Err(StoreError::Cycle {
-                    relation: "parent",
+                    relation: "parent".into(),
                     path: [issue_id].into_iter().chain(path).map(Into::into).collect(),
                 });
             }
@@ -925,7 +925,7 @@ pub(crate) fn parent_allowed(
     }
     match ancestry_reaches(conn, parent, issue)? {
         Some(path) => Err(StoreError::Cycle {
-            relation: "parent",
+            relation: "parent".into(),
             path: [issue].into_iter().chain(path).map(Into::into).collect(),
         }),
         None => Ok(()),
