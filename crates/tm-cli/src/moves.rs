@@ -376,7 +376,15 @@ fn lines(store: &Store, view: &IssueView, ops: &[Op]) -> Result<String, CliError
         .filter(|op| op.subject == view.id)
         .filter_map(|op| op.change().ok());
     for change in written {
-        if let Change::SetField { field, value, .. } = change {
+        // Lifting a question's Gate clears `waiting_on`, its projection.
+        let set = match change {
+            Change::SetField { field, value, .. } => Some((field, value)),
+            Change::LiftGate { lifted: true, .. } if view.waiting_on().is_some() => {
+                Some((tm_core::scheme::WAITING_ON.to_owned(), Value::Null))
+            }
+            _ => None,
+        };
+        if let Some((field, value)) = set {
             let before = view.fields.get(&field).cloned().unwrap_or(Value::Null);
             if edit::same(&before, &value) {
                 continue;

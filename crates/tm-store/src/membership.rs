@@ -435,9 +435,10 @@ pub(crate) fn passed_over(
     if view.fields.contains_key(WAITING_ON) {
         passed_over.push(PassedOver::Waiting);
     }
+    // A question's Gate is its wait, passed over as waiting.
     if crate::read::gates(conn, view.id, now_ms)?
         .iter()
-        .any(|gate| gate.holds)
+        .any(|gate| gate.holds && matches!(gate.gate, tm_core::gate::Gate::Timer { .. }))
     {
         passed_over.push(PassedOver::Gated);
     }

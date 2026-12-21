@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::here::{self, Here};
-use crate::output::{Output, id_by_part, id_has_part, local_time, short};
+use crate::output::{Output, gate_wait, id_by_part, id_has_part, short};
 
 #[derive(clap::Args, Clone)]
 pub(crate) struct GateArgs {
@@ -34,10 +34,22 @@ fn write(here: &mut Here, args: &GateArgs) -> Result<(Output, Vec<String>), CliE
         .ok_or_else(|| CliError::new("not_found", format!("no Issue is {}", args.issue)))?;
     let gates = here.store.gates(id)?;
     let change = match (&args.until, &args.lift) {
-        (_, Some(which)) => Change::LiftGate {
-            gate: pick(&gates, &args.issue, which)?,
-            lifted: true,
-        },
+        (_, Some(which)) => {
+            let gate = pick(&gates, &args.issue, which)?;
+            // Only tm answer and tm withdraw settle a question.
+            if (gates.iter()).any(|held| held.id == gate && matches!(held.gate, Gate::Human { .. }))
+            {
+                return Err(CliError::new(
+                    "invalid_value",
+                    format!(
+                        "Gate {} waits on a question; tm answer or tm withdraw settles it",
+                        short(gate)
+                    ),
+                )
+                .with("field", "lift"));
+            }
+            Change::LiftGate { gate, lifted: true }
+        }
         (Some(when), None) => Change::AddGate {
             gate: Gate::Timer {
                 until_ms: until_ms(when, here.store.utc_ms()?)?,
@@ -64,11 +76,11 @@ fn write(here: &mut Here, args: &GateArgs) -> Result<(Output, Vec<String>), CliE
     let before = gates;
     let gates = here.store.gates(id)?;
     let view = gates.iter().chain(&before).find(|held| held.id == gate);
-    let text = match (lifted, view.map(|view| view.gate)) {
+    let text = match (lifted, view) {
         (Some(_), _) => format!("lifted Gate {} on {shown}\n", short(gate)),
-        (None, Some(Gate::Timer { until_ms })) => format!(
-            "{shown} waits until {} (Gate {})\n",
-            local_time(until_ms),
+        (None, Some(view)) => format!(
+            "{shown} waits {} (Gate {})\n",
+            gate_wait(&view.gate),
             short(gate)
         ),
         (None, None) => format!("added Gate {} on {shown}\n", short(gate)),

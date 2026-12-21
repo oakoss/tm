@@ -62,6 +62,38 @@ fn a_gate_holds_an_issue_back_until_lifted() {
 }
 
 #[test]
+fn a_question_holds_its_issue_as_a_gate_only_an_answer_lifts() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    store
+        .create_issue(&Actor::human("jace"), project, "task", "t")
+        .unwrap();
+    drop(store);
+    let asked = tm(&scratch, &repo, &["ask", "TM-1", "Which?", "--of", "kim"]);
+    assert!(asked.status.success(), "{asked:?}");
+    let listed = text(&tm(&scratch, &repo, &["list", "is:blocked"]).stdout);
+    assert!(
+        listed.contains("[blocked by a Gate on kim's answer]"),
+        "{listed}"
+    );
+    let shown: Value =
+        serde_json::from_slice(&tm(&scratch, &repo, &["--json", "show", "TM-1"]).stdout).unwrap();
+    let gate = &shown["data"]["gates"][0];
+    assert_eq!(gate["type"], "human", "{shown}");
+    let id = gate["id"].as_str().unwrap();
+    let out = tm(&scratch, &repo, &["--json", "gate", "TM-1", "--lift", id]);
+    let refused: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(refused["error"], "invalid_value", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("tm answer or tm withdraw settles it"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn gate_refuses_a_time_already_past() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);

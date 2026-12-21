@@ -15,7 +15,7 @@ use tm_core::op::{
     CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
     ClaimAction, OpError,
 };
-use tm_core::scheme::priority_rank;
+use tm_core::scheme::{WAITING_ON, priority_rank};
 use tm_core::{Change, Hlc, Op, ProjectId, Subject, link};
 use uuid::Uuid;
 
@@ -375,7 +375,7 @@ fn refusable(
         Change::EditComment { comment, body } => {
             edit_comment(tx, op, (comment, &body), site, version)
         }
-        Change::AddGate { gate } => add_gate(tx, op, gate).map(|()| None),
+        Change::AddGate { gate } => add_gate(tx, op, &gate, version).map(|()| None),
         Change::LiftGate { gate, lifted } => lift_gate(tx, op, (gate, lifted), version),
         change => apply_check(tx, op, change, version),
     }
@@ -471,23 +471,43 @@ fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError
     Ok(())
 }
 
-fn add_gate(tx: &Transaction<'_>, op: &Op, gate: Gate) -> Result<(), StoreError> {
-    let Gate::Timer { until_ms } = gate;
+fn add_gate(
+    tx: &Transaction<'_>,
+    op: &Op,
+    gate: &Gate,
+    version: &Version,
+) -> Result<(), StoreError> {
+    let (kind, until_ms, of) = match gate {
+        Gate::Timer { until_ms } => ("timer", Some(*until_ms), None),
+        Gate::Human { of } => ("human", None, Some(of.as_str())),
+    };
     // A lift replayed before the Gate is taken on arrival.
     tx.execute(
-        "INSERT INTO gates (op_id, issue_id, type, until_ms, hlc, lifted)
-         VALUES (?1, ?2, 'timer', ?3, ?4,
+        "INSERT INTO gates (op_id, issue_id, type, until_ms, of, hlc, lifted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6,
            coalesce((SELECT present FROM field_versions
-                     WHERE issue_id = ?2 AND field = ?5 AND elem = ?6), 0))",
+                     WHERE issue_id = ?2 AND field = ?7 AND elem = ?8), 0))",
         params![
             op.op_id.as_bytes(),
             op.subject.as_bytes(),
+            kind,
             until_ms,
+            of,
             sql_int(op.hlc.raw())?,
             tm_core::gate::FIELD,
             op.op_id.to_string(),
         ],
     )?;
+    let lifted: bool = tx.query_row(
+        "SELECT lifted FROM gates WHERE op_id = ?1",
+        [op.op_id.as_bytes()],
+        |row| row.get(0),
+    )?;
+    if let Some(of) = of
+        && !lifted
+    {
+        set_value(tx, op, (WAITING_ON, &Json::from(of)), None, version)?;
+    }
     Ok(())
 }
 
@@ -517,6 +537,19 @@ fn lift_gate(
         "UPDATE gates SET lifted = ?1 WHERE op_id = ?2 AND issue_id = ?3",
         params![lifted, gate.as_bytes(), op.subject.as_bytes()],
     )?;
+    // A human Gate's question is what `waiting_on` reads.
+    let of: Option<String> = tx
+        .query_row(
+            "SELECT of FROM gates WHERE op_id = ?1 AND type = 'human'",
+            [gate.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    if let Some(of) = of {
+        let value = if lifted { Json::Null } else { Json::from(of) };
+        set_value(tx, op, (WAITING_ON, &value), None, version)?;
+    }
     Ok(None)
 }
 

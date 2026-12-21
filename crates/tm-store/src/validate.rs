@@ -278,6 +278,15 @@ fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<C
                 valid: Vec::new(),
             });
         }
+        Change::AddGate {
+            gate: tm_core::gate::Gate::Human { of },
+        } if of.trim().is_empty() => {
+            return Err(StoreError::Invalid {
+                field: WAITING_ON.into(),
+                reason: "names no one to answer".into(),
+                valid: Vec::new(),
+            });
+        }
         Change::AddCheck { .. } | Change::AddGate { .. } => return Ok(change),
         Change::LiftGate { gate, .. } => {
             check_gate(tx, issue_id, *gate)?;

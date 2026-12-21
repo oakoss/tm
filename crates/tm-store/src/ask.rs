@@ -1,9 +1,10 @@
 //! Questions that park an Issue on a person's decision, and their answers.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use tm_core::gate::Gate;
 use tm_core::op::ClaimAction;
 use tm_core::scheme::WAITING_ON;
-use tm_core::{Actor, Change, Op, ProjectId};
+use tm_core::{Actor, Change, Op};
 use uuid::Uuid;
 
 use crate::apply::issue_project;
@@ -45,7 +46,9 @@ impl Store {
                 body: question.to_owned(),
                 options: options.to_vec(),
             }),
-            draft(self.waiting_on(project, Some(of))),
+            draft(Change::AddGate {
+                gate: Gate::Human { of: of.to_owned() },
+            }),
         ];
         if let Some(held) = held {
             drafts.push(draft(Change::Claim {
@@ -133,7 +136,7 @@ impl Store {
         };
         let drafts = vec![
             (draft(change), None),
-            (draft(self.waiting_on(project, None)), None),
+            (draft(end_wait(&self.conn, issue)?), None),
         ];
         let guard = |tx: &rusqlite::Transaction<'_>, _| {
             // That it still waits at all is the write's own check.
@@ -166,20 +169,26 @@ impl Store {
     pub fn answer_for(&self, claim: Uuid) -> Result<Option<Settled>, StoreError> {
         read::settled(&self.conn, claim)
     }
+}
 
-    fn waiting_on(&self, project: ProjectId, who: Option<&str>) -> Change {
-        let label = self
-            .schemes
-            .of(project)
-            .field(WAITING_ON)
-            .map_or_else(|| WAITING_ON.to_owned(), |field| field.label.clone());
-        Change::SetField {
-            field: WAITING_ON.to_owned(),
-            label,
-            value: who.map_or(serde_json::Value::Null, serde_json::Value::from),
-            value_label: None,
-        }
-    }
+/// The change that ends `issue`'s wait: lifting its question's Gate, or for
+/// a wait written as a bare `waiting_on` before Gates, clearing that field.
+pub(crate) fn end_wait(conn: &Connection, issue: Uuid) -> Result<Change, StoreError> {
+    let gate: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT op_id FROM gates WHERE issue_id = ?1 AND type = 'human' AND NOT lifted
+             ORDER BY hlc DESC, op_id DESC LIMIT 1",
+            [issue.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match gate {
+        Some(gate) => Change::LiftGate {
+            gate: crate::uuid_from(&gate)?,
+            lifted: true,
+        },
+        None => crate::set(WAITING_ON, serde_json::Value::Null),
+    })
 }
 
 pub(crate) fn asked_by(question: &CommentView, actor: &Actor) -> bool {

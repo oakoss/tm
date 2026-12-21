@@ -240,8 +240,7 @@ pub(crate) fn joined(named: &[Named]) -> String {
 }
 
 fn gate_holder(gate: &tm_store::GateView) -> String {
-    let tm_core::gate::Gate::Timer { until_ms } = gate.gate;
-    format!("a Gate until {}", crate::output::local_time(until_ms))
+    format!("a Gate {}", crate::output::gate_wait(&gate.gate))
 }
 
 /// The key of each Project `views` belong to.

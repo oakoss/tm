@@ -128,3 +128,75 @@ fn a_finished_or_archived_issue_is_not_blocked_by_its_gate() {
         assert!(store.holding_gates().unwrap().is_empty(), "{field}");
     }
 }
+
+fn waiting_on(store: &Store, issue: Uuid) -> Option<String> {
+    store
+        .issue(issue)
+        .unwrap()
+        .unwrap()
+        .waiting_on()
+        .map(str::to_owned)
+}
+
+#[test]
+fn a_question_is_a_human_gate_whose_wait_is_waiting_on() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    let asked = store
+        .ask(&jace(), issue, "Which?", &[], "kim", None)
+        .unwrap();
+    let gates = store.gates(issue).unwrap();
+    assert_eq!(gates[0].gate, Gate::Human { of: "kim".into() });
+    assert_eq!(waiting_on(&store, issue).as_deref(), Some("kim"));
+    assert_eq!(blocked(&store), [issue]);
+    assert_eq!(ready(&store), Vec::<Uuid>::new());
+
+    let question = store.open_question(issue).unwrap().unwrap().id;
+    let answered = store.answer(&jace(), issue, question, "this").unwrap();
+    assert_eq!(store.gates(issue).unwrap(), []);
+    assert_eq!(waiting_on(&store, issue), None);
+    assert_eq!(ready(&store), [issue]);
+    assert_eq!(store.rebuild().unwrap(), 0);
+    assert_eq!(waiting_on(&store, issue), None, "the same after a rebuild");
+
+    unpassed(store.undo(&jace(), answered[0].op_id).unwrap().1);
+    assert_eq!(waiting_on(&store, issue).as_deref(), Some("kim"));
+    unpassed(store.undo(&jace(), asked[0].op_id).unwrap().1);
+    assert_eq!(
+        waiting_on(&store, issue),
+        None,
+        "undoing the question lifts it"
+    );
+}
+
+/// A question a tm before Gates asked wrote `waiting_on` itself; answering
+/// it clears the field, as that tm did.
+#[test]
+fn a_wait_written_before_gates_is_answered_as_before() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    unpassed(
+        store
+            .append_all(vec![
+                draft(
+                    issue,
+                    Change::Ask {
+                        body: "Which?".into(),
+                        options: Vec::new(),
+                    },
+                ),
+                draft(issue, crate::support::set_field("waiting_on", "kim".into())),
+            ])
+            .unwrap(),
+    );
+    assert_eq!(waiting_on(&store, issue).as_deref(), Some("kim"));
+    assert_eq!(store.gates(issue).unwrap(), []);
+    assert_eq!(ready(&store), Vec::<Uuid>::new());
+
+    let question = store.open_question(issue).unwrap().unwrap().id;
+    store.answer(&jace(), issue, question, "this").unwrap();
+    assert_eq!(waiting_on(&store, issue), None);
+    assert_eq!(ready(&store), [issue]);
+}

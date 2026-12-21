@@ -35,7 +35,7 @@ A blocker that waits on an outside event, such as a time passing or a pull reque
 _Avoid_: Check, condition
 
 **Question**:
-A decision only a person can make that an Issue waits on, asked with `tm ask`, which may offer options, and settled with `tm answer` or, by its asker, `tm withdraw`; the Issue is waiting on that person until then.
+A decision only a person can make that an Issue waits on, asked with `tm ask`, which may offer options, and settled with `tm answer` or, by its asker, `tm withdraw`; the Issue is waiting on that person, held back by a human Gate, until then.
 _Avoid_: Blocker, request, prompt
 
 **Issue type**:
