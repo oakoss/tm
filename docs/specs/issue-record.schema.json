@@ -79,6 +79,24 @@
         }
       }
     },
+    "checks": {
+      "description": "Checks in the order they were added; a removed one is not carried. A re-import adds a new Check, compares a held one's text and done three ways, removes one gone from the source and restores one that comes back, unless tm removed or restored it since.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "description": "Stable at the source.", "type": "string" },
+          "text": {
+            "description": "Not blank.",
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "done": { "type": "boolean" }
+        }
+      }
+    },
     "fields": { "description": "Scheme fields by id.", "type": "object" },
     "shortlist": {
       "description": "The Short-list it is on (ADR 0016); never a rank. An import matches the list by source, then by name, and creates one it cannot match, taking its Actors and size from the file's project line for that source, else the import's runner and size 10. A list matched by name takes the recorded name. A list whose source finds only lists deleted here, with no live list of its name, is not made again: the Issue is not placed and the record reports a conflict.",

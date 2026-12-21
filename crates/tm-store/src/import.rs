@@ -16,7 +16,7 @@ use std::io::BufRead;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tm_core::op::COMMENTS_FIELD;
+use tm_core::op::{CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENTS_FIELD};
 use tm_core::scheme::{FieldType, WAITING_ON};
 use tm_core::{Actor, Change, Op, ProjectId, Scheme, link};
 use uuid::Uuid;
@@ -26,7 +26,7 @@ use crate::export::{FORMAT, VERSION, unreadable};
 use crate::import_list::{ListOutcome, place_of};
 use crate::import_memory::MemoryOutcome;
 use crate::read::{self, IssueView};
-use crate::record::{CommentRecord, IssueRecord, ListRecord, MemoryRecord, TM_SOURCE};
+use crate::record::{CheckRecord, CommentRecord, IssueRecord, ListRecord, MemoryRecord, TM_SOURCE};
 use crate::{Draft, Provenance, Store, StoreError, WallTime, Written};
 
 /// Fields a record holds one value of, read from the Issue's own columns.
@@ -519,6 +519,16 @@ fn parse(input: &mut dyn BufRead) -> Result<Parsed, StoreError> {
                 if let Some(id) = repeated_comment(&record) {
                     return Err(invalid(line, format!("comment id {id} appears twice")));
                 }
+                if let Some(id) = repeated_check(&record) {
+                    return Err(invalid(line, format!("Check id {id} appears twice")));
+                }
+                if let Some(check) = record
+                    .checks
+                    .iter()
+                    .find(|check| check.text.trim().is_empty())
+                {
+                    return Err(invalid(line, format!("Check {}'s text is blank", check.id)));
+                }
                 parsed.issues.push((line, record));
             }
             other => return Err(invalid(line, format!("{other:?} is not a record type"))),
@@ -536,6 +546,16 @@ pub(crate) fn repeated_comment(record: &IssueRecord) -> Option<&str> {
         .iter()
         .find(|comment| !ids.insert(&comment.id))
         .map(|comment| comment.id.as_str())
+}
+
+/// A Check id the record gives twice, which a re-import could not tell apart.
+pub(crate) fn repeated_check(record: &IssueRecord) -> Option<&str> {
+    let mut ids = HashSet::new();
+    record
+        .checks
+        .iter()
+        .find(|check| !ids.insert(&check.id))
+        .map(|check| check.id.as_str())
 }
 
 /// What a record gets wrong on its own, refused before anything is written.
@@ -942,6 +962,7 @@ fn create_plan(
         }
     }
     comments_plan(conn, record, (project, issue), writer.at, now, &mut plan)?;
+    checks_plan(conn, record, (project, issue), &writer, now, &mut plan)?;
     Ok(plan)
 }
 
@@ -1044,7 +1065,243 @@ fn update_plan(
     }
 
     comments_plan(conn, record, (project, issue), writer.at, now, &mut plan)?;
+    checks_plan(conn, record, (project, issue), &writer, now, &mut plan)?;
     Ok(plan)
+}
+
+/// A Check new at the source is added, and ticked in pass two once it has
+/// an id; a held one's text and done are compared three ways, as fields are;
+/// one gone from the source is removed at `now`, and one the import removed
+/// that is back is restored, unless tm removed or restored it since.
+fn checks_plan(
+    conn: &Connection,
+    record: &IssueRecord,
+    (project, issue): (ProjectId, Uuid),
+    writer: &Writer,
+    now: WallTime,
+    plan: &mut Plan,
+) -> Result<(), StoreError> {
+    let draft = |change| Draft {
+        actor: writer.actor.clone(),
+        project,
+        subject: issue,
+        change,
+    };
+    let mut held = BTreeSet::new();
+    for check in &record.checks {
+        let source = check_source(record, check);
+        let name = format!("checks/{}", check.id);
+        let Some(here) = held_check(conn, record, issue, check, &source)? else {
+            let change = Change::AddCheck {
+                text: check.text.clone(),
+            };
+            plan.push(draft(change), &source, writer.at);
+            plan.written.push(name);
+            continue;
+        };
+        held.insert(here.id);
+        let elem = here.id.to_string();
+        if here.removed {
+            // Removed by the import and back at the source, it is restored and
+            // compared as a held one; one tm removed stays.
+            if deciding_source(conn, issue, CHECKS_FIELD, &elem)?.as_deref() != Some(&source) {
+                continue;
+            }
+            let change = Change::RemoveCheck {
+                check: here.id,
+                removed: false,
+            };
+            plan.push(draft(change), &source, now);
+            plan.written.push(name.clone());
+        }
+        let base_of = |field| -> Result<Option<Change>, StoreError> {
+            Ok(base(conn, &source, Some(issue), field)?.remove(&(issue, elem.clone())))
+        };
+        let text_base = match base_of(CHECK_TEXT_FIELD)? {
+            Some(Change::EditCheck { text, .. }) => Some(text),
+            _ => here.added_text.clone(),
+        };
+        match decide(&check.text, text_base.as_ref(), &here.text) {
+            Decision::Keep => {}
+            Decision::Write => {
+                let change = Change::EditCheck {
+                    check: here.id,
+                    text: check.text.clone(),
+                };
+                plan.push(draft(change), &source, writer.at);
+                plan.written.push(format!("{name}/text"));
+            }
+            Decision::Conflict => plan.conflicts.push(Conflict {
+                field: format!("{name}/text"),
+                tm: json!(here.text),
+                source: json!(check.text),
+                reason: None,
+            }),
+        }
+        let done_base = match base_of(CHECK_DONE_FIELD)? {
+            Some(Change::TickCheck { done, .. }) => Some(done),
+            _ => here.added_text.as_ref().map(|_| false),
+        };
+        match decide(&check.done, done_base.as_ref(), &here.done) {
+            Decision::Keep => {}
+            Decision::Write => {
+                let change = Change::TickCheck {
+                    check: here.id,
+                    done: check.done,
+                };
+                plan.push(draft(change), &source, writer.at);
+                plan.written.push(format!("{name}/done"));
+            }
+            Decision::Conflict => plan.conflicts.push(Conflict {
+                field: format!("{name}/done"),
+                tm: json!(here.done),
+                source: json!(check.done),
+                reason: None,
+            }),
+        }
+    }
+    gone_checks(conn, record, issue, &held, (draft, now), plan)
+}
+
+/// Removes each Check an import from `record` added that the record no
+/// longer lists, unless tm removed or restored it since.
+fn gone_checks(
+    conn: &Connection,
+    record: &IssueRecord,
+    issue: Uuid,
+    held: &BTreeSet<Uuid>,
+    (draft, now): (impl Fn(Change) -> Draft, WallTime),
+    plan: &mut Plan,
+) -> Result<(), StoreError> {
+    let prefix = format!("{}#check:", record.source);
+    let added = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT o.op_id, o.source, c.removed FROM ops o JOIN checks c ON c.op_id = o.op_id
+             WHERE o.issue_id = ?1 AND o.kind = 'add_check'
+               AND substr(o.source, 1, length(?2)) = ?2
+             ORDER BY o.seq",
+        )?;
+        let rows = stmt.query_map(params![issue.as_bytes(), prefix], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    for (id, source, removed) in added {
+        let id = uuid_from(&id)?;
+        // Restored by tm since the import removed it, which stands.
+        let decided = deciding_source(conn, issue, CHECKS_FIELD, &id.to_string())?;
+        if held.contains(&id) || removed || decided.is_some_and(|decided| decided != source) {
+            continue;
+        }
+        let change = Change::RemoveCheck {
+            check: id,
+            removed: true,
+        };
+        plan.push(draft(change), &source, now);
+        let at_source = source.strip_prefix(&prefix).unwrap_or(&source);
+        plan.removed.push(format!("checks/{at_source}"));
+    }
+    Ok(())
+}
+
+/// Ticks each Check the record has done that pass one added, which had no
+/// id to name until then; one tm has ticked or unticked since is left.
+fn new_checks_ticked(
+    conn: &Connection,
+    record: &IssueRecord,
+    (project, issue): (ProjectId, Uuid),
+    writer: &Writer,
+    plan: &mut Plan,
+) -> Result<(), StoreError> {
+    for check in record.checks.iter().filter(|check| check.done) {
+        let source = check_source(record, check);
+        let Some(here) = held_check(conn, record, issue, check, &source)? else {
+            continue;
+        };
+        let never_ticked =
+            deciding_source(conn, issue, CHECK_DONE_FIELD, &here.id.to_string())?.is_none();
+        if here.added_text.is_some() && !here.done && !here.removed && never_ticked {
+            let change = Change::TickCheck {
+                check: here.id,
+                done: true,
+            };
+            let draft = Draft {
+                actor: writer.actor.clone(),
+                project,
+                subject: issue,
+                change,
+            };
+            plan.push(draft, &source, writer.at);
+            plan.written.push(format!("checks/{}/done", check.id));
+        }
+    }
+    Ok(())
+}
+
+fn check_source(record: &IssueRecord, check: &CheckRecord) -> String {
+    format!("{}#check:{}", record.source, check.id)
+}
+
+/// A Check already on the Issue for a record's Check.
+struct HeldCheck {
+    id: Uuid,
+    text: String,
+    done: bool,
+    removed: bool,
+    /// The text it was added with, when this import added it: the base its
+    /// text, and its done as unticked, compare against.
+    added_text: Option<String>,
+}
+
+/// The Check already on the Issue for `check`: the one carrying its source,
+/// or for a tm export of this Workspace, the Check its id names.
+fn held_check(
+    conn: &Connection,
+    record: &IssueRecord,
+    issue: Uuid,
+    check: &CheckRecord,
+    source: &str,
+) -> Result<Option<HeldCheck>, StoreError> {
+    let by_source: Option<(Vec<u8>, String)> = conn
+        .query_row(
+            "SELECT op_id, payload FROM ops WHERE source = ?1 AND kind = 'add_check' AND issue_id = ?2",
+            params![source, issue.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let (id, added_text) = match by_source {
+        Some((id, payload)) => {
+            let Ok(Change::AddCheck { text }) = serde_json::from_str(&payload) else {
+                return Err(StoreError::Corrupt(format!("Check {source}'s payload")));
+            };
+            (uuid_from(&id)?, Some(text))
+        }
+        None if record.source == format!("{TM_SOURCE}{issue}") => {
+            match Uuid::parse_str(&check.id) {
+                Ok(id) => (id, None),
+                Err(_) => return Ok(None),
+            }
+        }
+        None => return Ok(None),
+    };
+    let held: Option<(String, bool, bool)> = conn
+        .query_row(
+            "SELECT text, done, removed FROM checks WHERE issue_id = ?1 AND op_id = ?2",
+            params![issue.as_bytes(), id.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(held.map(|(text, done, removed)| HeldCheck {
+        id,
+        text,
+        done,
+        removed,
+        added_text,
+    }))
 }
 
 /// A comment new at the source is added at its own time, or `at`; one
@@ -1127,19 +1384,29 @@ fn comments_plan(
     Ok(())
 }
 
-/// The source of the retraction or showing that decides whether a comment is
-/// shown, by the merge rule; empty when it carried none, and none when no
-/// such write applied.
+/// [`deciding_source`] for whether a comment is shown.
 fn retraction_source(
     conn: &Connection,
     issue: Uuid,
     comment: Uuid,
 ) -> Result<Option<String>, StoreError> {
+    deciding_source(conn, issue, COMMENTS_FIELD, &comment.to_string())
+}
+
+/// The source of the write that decides `field`'s element `elem` by the
+/// merge rule; empty when it carried none, and none when no such write
+/// applied.
+fn deciding_source(
+    conn: &Connection,
+    issue: Uuid,
+    field: &str,
+    elem: &str,
+) -> Result<Option<String>, StoreError> {
     let source: Option<Option<String>> = conn
         .query_row(
             "SELECT o.source FROM field_versions v JOIN ops o ON o.op_id = v.op_id
              WHERE v.issue_id = ?1 AND v.field = ?2 AND v.elem = ?3",
-            params![issue.as_bytes(), COMMENTS_FIELD, comment.to_string()],
+            params![issue.as_bytes(), field, elem],
             |row| row.get(0),
         )
         .optional()?;
@@ -1369,6 +1636,9 @@ fn relations_plan(
                 reason: None,
             }),
         }
+    }
+    if !detach {
+        new_checks_ticked(conn, record, (current.project, issue), writer, &mut plan)?;
     }
     Ok(plan)
 }

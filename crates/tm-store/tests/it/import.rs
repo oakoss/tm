@@ -973,3 +973,324 @@ fn an_id_at_the_source_names_its_issue_or_comment_whatever_it_holds() {
     );
     assert_eq!(store.issues_by_import_id("X-1").unwrap().len(), 2);
 }
+
+/// Each Check's text and whether it is done, in order.
+fn checks(store: &Store, issue: Uuid) -> Vec<(String, bool)> {
+    store
+        .checks(issue)
+        .unwrap()
+        .into_iter()
+        .map(|check| (check.text, check.done))
+        .collect()
+}
+
+fn with_checks(checks: Value) -> Vec<Value> {
+    let mut lines = records();
+    lines[0]["checks"] = checks;
+    lines
+}
+
+#[test]
+fn checks_are_added_in_order_and_ticked_once_they_exist() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let lines = with_checks(json!([
+        {"id": "k1", "text": "write it", "done": true},
+        {"id": "k2", "text": "test it"},
+        {"id": "k3", "text": "ship it", "done": true},
+    ]));
+    let first = import(&mut store, &lines).unwrap();
+    let child = first.records[0].issue;
+    assert_eq!(
+        checks(&store, child),
+        [
+            ("write it".to_owned(), true),
+            ("test it".to_owned(), false),
+            ("ship it".to_owned(), true),
+        ]
+    );
+    let written = &first.records[0].written;
+    for name in [
+        "checks/k1",
+        "checks/k2",
+        "checks/k3",
+        "checks/k1/done",
+        "checks/k3/done",
+    ] {
+        assert!(written.iter().any(|w| w == name), "{name} in {written:?}");
+    }
+    let before = ops(&store);
+    let again = import(&mut store, &lines).unwrap();
+    assert_eq!(
+        ops(&store),
+        before,
+        "nothing written: {:?}",
+        again.records[0]
+    );
+}
+
+#[test]
+fn a_reimport_compares_a_checks_text_and_done_three_ways() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let lines = with_checks(json!([
+        {"id": "k1", "text": "write it"},
+        {"id": "k2", "text": "test it"},
+    ]));
+    let child = import(&mut store, &lines).unwrap().records[0].issue;
+    let ids: Vec<Uuid> = store
+        .checks(child)
+        .unwrap()
+        .iter()
+        .map(|check| check.id)
+        .collect();
+    // tm ticks k1 and rewords k2; the source rewords k1 and k2 and ticks k2.
+    unpassed(
+        store
+            .append_all(vec![
+                draft(
+                    child,
+                    Change::TickCheck {
+                        check: ids[0],
+                        done: true,
+                    },
+                ),
+                draft(
+                    child,
+                    Change::EditCheck {
+                        check: ids[1],
+                        text: "test it in tm".into(),
+                    },
+                ),
+            ])
+            .unwrap(),
+    );
+    let changed = with_checks(json!([
+        {"id": "k1", "text": "write it well"},
+        {"id": "k2", "text": "test it at the source", "done": true},
+    ]));
+    let second = import(&mut store, &changed).unwrap();
+    let outcome = &second.records[0];
+    assert_eq!(outcome.written, ["checks/k1/text", "checks/k2/done"]);
+    let conflicts: Vec<&str> = outcome.conflicts.iter().map(|c| c.field.as_str()).collect();
+    assert_eq!(conflicts, ["checks/k2/text"]);
+    assert_eq!(
+        checks(&store, child),
+        [
+            ("write it well".to_owned(), true),
+            ("test it in tm".to_owned(), true)
+        ]
+    );
+}
+
+#[test]
+fn a_check_gone_from_the_source_is_removed_and_restored_when_back() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let both = with_checks(json!([
+        {"id": "k1", "text": "write it"},
+        {"id": "k2", "text": "test it"},
+    ]));
+    let child = import(&mut store, &both).unwrap().records[0].issue;
+    let one = with_checks(json!([{"id": "k1", "text": "write it"}]));
+    let dropped = import(&mut store, &one).unwrap();
+    assert_eq!(dropped.records[0].removed, ["checks/k2"]);
+    assert_eq!(checks(&store, child), [("write it".to_owned(), false)]);
+    let back = import(&mut store, &both).unwrap();
+    assert_eq!(back.records[0].written, ["checks/k2"]);
+    assert_eq!(checks(&store, child).len(), 2);
+
+    // Removed in tm, it stays removed when the source still lists it.
+    let k2 = store.checks(child).unwrap()[1].id;
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::RemoveCheck {
+                    check: k2,
+                    removed: true,
+                },
+            ))
+            .unwrap(),
+    );
+    let before = ops(&store);
+    import(&mut store, &both).unwrap();
+    assert_eq!(ops(&store), before);
+    assert_eq!(checks(&store, child).len(), 1);
+
+    // Restored in tm, it stays when the source still drops it.
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::RemoveCheck {
+                    check: k2,
+                    removed: false,
+                },
+            ))
+            .unwrap(),
+    );
+    let before = ops(&store);
+    import(&mut store, &one).unwrap();
+    assert_eq!(ops(&store), before);
+    assert_eq!(checks(&store, child).len(), 2);
+}
+
+#[test]
+fn checks_round_trip_through_an_export() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let child = import(
+        &mut store,
+        &with_checks(json!([
+            {"id": "k1", "text": "write it", "done": true},
+            {"id": "k2", "text": "test it"},
+            {"id": "k3", "text": "dropped"},
+        ])),
+    )
+    .unwrap()
+    .records[0]
+        .issue;
+    let k3 = store.checks(child).unwrap()[2].id;
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::RemoveCheck {
+                    check: k3,
+                    removed: true,
+                },
+            ))
+            .unwrap(),
+    );
+    let mut out = Vec::new();
+    store.export(&mut out, 1).unwrap();
+    let before = ops(&store);
+    store.import_records(&mut out.as_slice(), &jace()).unwrap();
+    assert_eq!(
+        ops(&store),
+        before,
+        "an export of this Workspace writes nothing"
+    );
+    // tm ticks a Check after the export; the older export does not untick it.
+    let k2 = store.checks(child).unwrap()[1].id;
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::TickCheck {
+                    check: k2,
+                    done: true,
+                },
+            ))
+            .unwrap(),
+    );
+    let older = store.import_records(&mut out.as_slice(), &jace()).unwrap();
+    let outcome = older.records.iter().find(|r| r.issue == child).unwrap();
+    let conflicts: Vec<String> = outcome.conflicts.iter().map(|c| c.field.clone()).collect();
+    assert_eq!(conflicts, [format!("checks/{k2}/done")]);
+    assert!(store.checks(child).unwrap()[1].done);
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::TickCheck {
+                    check: k2,
+                    done: false,
+                },
+            ))
+            .unwrap(),
+    );
+
+    let elsewhere = TempDir::new();
+    let mut fresh = Store::open_with_clock(
+        &elsewhere.db(),
+        Box::new(ManualClock::at(2_000_000_000_000)),
+    )
+    .unwrap()
+    .with_scheme(crate::support::scheme());
+    fresh.create_project(&jace(), "CPL", "Copilot").unwrap();
+    let imported = fresh.import_records(&mut out.as_slice(), &jace()).unwrap();
+    let copied = issue(&imported, &format!("tm:{child}"));
+    assert_eq!(
+        checks(&fresh, copied),
+        [("write it".to_owned(), true), ("test it".to_owned(), false)],
+        "the removed Check is not carried"
+    );
+}
+
+#[test]
+fn an_untick_in_tm_outlasts_a_source_that_still_has_it_done() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let lines = with_checks(json!([{"id": "k1", "text": "write it", "done": true}]));
+    let child = import(&mut store, &lines).unwrap().records[0].issue;
+    let k1 = store.checks(child).unwrap()[0].id;
+    unpassed(
+        store
+            .append(draft(
+                child,
+                Change::TickCheck {
+                    check: k1,
+                    done: false,
+                },
+            ))
+            .unwrap(),
+    );
+    let before = ops(&store);
+    let again = import(&mut store, &lines).unwrap();
+    assert_eq!(ops(&store), before, "{:?}", again.records[0]);
+    assert_eq!(checks(&store, child), [("write it".to_owned(), false)]);
+}
+
+#[test]
+fn a_check_back_at_the_source_is_restored_as_it_now_reads() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let both = with_checks(json!([
+        {"id": "k1", "text": "write it"},
+        {"id": "k2", "text": "test it", "done": true},
+    ]));
+    let child = import(&mut store, &both).unwrap().records[0].issue;
+    import(
+        &mut store,
+        &with_checks(json!([{"id": "k1", "text": "write it"}])),
+    )
+    .unwrap();
+    let back = with_checks(json!([
+        {"id": "k1", "text": "write it"},
+        {"id": "k2", "text": "test it again"},
+    ]));
+    import(&mut store, &back).unwrap();
+    assert_eq!(
+        checks(&store, child),
+        [
+            ("write it".to_owned(), false),
+            ("test it again".to_owned(), false)
+        ]
+    );
+    let before = ops(&store);
+    import(&mut store, &back).unwrap();
+    assert_eq!(ops(&store), before, "settled in one import");
+}
+
+#[test]
+fn a_repeated_or_blank_check_is_refused_before_anything_is_written() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let before = ops(&store);
+    for (lines, said) in [
+        (
+            with_checks(json!([{"id": "k1", "text": "a"}, {"id": "k1", "text": "b"}])),
+            "Check id k1 appears twice",
+        ),
+        (
+            with_checks(json!([{"id": "k1", "text": "  "}])),
+            "Check k1's text is blank",
+        ),
+    ] {
+        let err = import(&mut store, &lines).unwrap_err();
+        assert!(err.to_string().contains(said), "{err}");
+    }
+    assert_eq!(ops(&store), before);
+}

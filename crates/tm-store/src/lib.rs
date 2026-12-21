@@ -85,8 +85,8 @@ pub use read::{
 };
 pub use ready::Ready;
 pub use record::{
-    CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord, list_source,
-    tm_source,
+    CheckRecord, CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord,
+    list_source, tm_source,
 };
 pub use schemes::Schemes;
 pub use session::{RecentSession, SessionPlace, SessionWork};
