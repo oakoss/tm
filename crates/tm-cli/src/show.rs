@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::Scheme;
-use tm_core::scheme::{Category, FieldType, Status, WAITING_ON};
+use tm_core::scheme::{Category, FieldType, PLAN, Status, WAITING_ON};
 use tm_store::{
     ClaimState, CommentRole, CommentView, IssueView, LinkView, Schemes, Store, StoreError,
 };
@@ -157,7 +157,10 @@ pub(crate) fn render_with(
         .unwrap_or("");
     let mut text = format!("{name}  {}\n", printable(title));
     for (field, value) in fields.iter().filter(|(field, _)| *field != "title") {
-        write_field(&mut text, scheme, field, value, referred.get(field));
+        match (field.as_str(), value.as_str()) {
+            (PLAN, Some(plan)) => write_plan(&mut text, &name, plan),
+            _ => write_field(&mut text, scheme, field, value, referred.get(field)),
+        }
         if field == "status" && !moves.is_empty() {
             let _ = writeln!(text, "moves to: {}", moves_line(&moves));
         }
@@ -224,6 +227,13 @@ fn shown_comments(
 /// The id an import brought a comment with, such as Trekker's `CMT-243`.
 pub(crate) fn imported_id(comment: &CommentView) -> Option<&str> {
     comment.import_id.as_deref()
+}
+
+/// A plan's length in place of its text, which `tm plan` prints.
+fn write_plan(text: &mut String, name: &str, plan: &str) {
+    let count = plan.lines().count();
+    let noun = if count == 1 { "line" } else { "lines" };
+    let _ = writeln!(text, "plan: {count} {noun} (tm plan {name})");
 }
 
 /// Each Check with its id's last digits, which `tm check` takes.

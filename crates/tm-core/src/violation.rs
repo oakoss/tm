@@ -145,7 +145,7 @@ mod tests {
                 .unwrap();
         }
         scheme.types[3].fields = Some(vec!["severity".into()]);
-        let held = |field: &Field| field.name != "description";
+        let held = |field: &Field| !matches!(field.name.as_str(), "description" | "plan");
         assert_eq!(
             violations(&scheme, (Some("bug"), Some("todo")), held),
             [Violation::UncarriedField {
@@ -153,7 +153,7 @@ mod tests {
             }]
         );
         assert_eq!(violations(&scheme, (Some("task"), Some("todo")), held), []);
-        let without_area = |field: &Field| field.name != "area";
+        let without_area = |field: &Field| !matches!(field.name.as_str(), "area" | "plan");
         assert_eq!(
             violations(&scheme, (Some("bug"), Some("todo")), without_area),
             []

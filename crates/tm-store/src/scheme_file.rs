@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use tm_core::scheme::{
-    Category, Choice, Field, FieldType, IssueType, Parents, Scheme, SchemeError, Status,
+    Category, Choice, Field, FieldType, IssueType, PLAN, Parents, Scheme, SchemeError, Status,
     Transitions, Workflow, is_id,
 };
 use toml::Spanned;
@@ -832,6 +832,12 @@ fn merge_fields(
                     ),
                 )
             })?;
+        if name == PLAN && field_type != FieldType::RichText {
+            return Err(source.error(
+                spec.field_type.span().start,
+                "plan holds tm plan's snapshots, so its type must be rich_text: set type = \"rich_text\" with no options, or delete this table",
+            ));
+        }
         let select = matches!(field_type, FieldType::SingleSelect | FieldType::MultiSelect);
         if select == spec.options.is_empty() {
             let message = if select {
@@ -1093,6 +1099,33 @@ type = "text"
         );
         assert!(tier.options.is_empty(), "replaced whole");
         assert_eq!(scheme.field("due").unwrap().label, "due");
+    }
+
+    #[test]
+    fn plan_stays_rich_text_but_may_be_relabelled_or_removed() {
+        assert_eq!(
+            fault("\n[fields.plan]\ntype = \"number\"\n", ""),
+            format!(
+                "{WORKSPACE}:3: plan holds tm plan's snapshots, so its type must be rich_text: set type = \"rich_text\" with no options, or delete this table"
+            )
+        );
+        let select = fault(
+            "[fields.plan]\ntype = \"single_select\"\noptions = [{ id = \"a\" }]\n",
+            "",
+        );
+        assert!(select.contains("with no options"), "{select}");
+        let scheme = |workspace: &str| {
+            layered(Some(at(WORKSPACE, workspace)), None, &[], "TM")
+                .unwrap()
+                .scheme
+        };
+        let relabelled = scheme("[fields.plan]\nlabel = \"Agent plan\"\ntype = \"rich_text\"\n");
+        assert_eq!(relabelled.field(PLAN).unwrap().label, "Agent plan");
+        assert!(
+            scheme("[remove]\nfields = [\"plan\"]\n")
+                .field(PLAN)
+                .is_none()
+        );
     }
 
     #[test]

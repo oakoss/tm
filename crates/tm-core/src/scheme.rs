@@ -50,6 +50,10 @@ impl Category {
 /// `tm answer` clears it.
 pub const WAITING_ON: &str = "waiting_on";
 
+/// The last plan file `tm plan` recorded on an Issue; each snapshot stays in
+/// its history.
+pub const PLAN: &str = "plan";
+
 /// The five priority levels, highest rank first. Levels are fixed in code so
 /// the projection can store a sortable rank without reading the Scheme; only
 /// their labels are configurable.
@@ -510,6 +514,7 @@ impl Scheme {
             Field::builtin("updated", "Updated", T::Datetime).derived(),
             // A Scheme field, not a column, so export carries it in `fields`.
             Field::custom(WAITING_ON, "Waiting on", T::Person, Vec::new()),
+            Field::custom(PLAN, "Plan", T::RichText, Vec::new()),
         ];
         let status = |id: &str, label: &str, category| Status {
             id: id.into(),
