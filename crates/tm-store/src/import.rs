@@ -628,6 +628,19 @@ fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError>
         if scheme.is_reference(name) && !value.is_null() && !value.is_string() {
             return Err(invalid("names an Issue, written as its source, Key or id"));
         }
+        // A tm export writes every reference as its target's source, so
+        // anything else is text the field held before it became one.
+        if let Some(text) = value.as_str()
+            && scheme.is_reference(name)
+            && let Some(id) = record.source.strip_prefix(TM_SOURCE)
+            && !text.starts_with(TM_SOURCE)
+        {
+            let issue = record.key.as_deref().unwrap_or(id);
+            return Err(invalid(&format!(
+                "holds {text} as text, not as an Issue reference; clear it in the \
+                 Workspace it came from with tm edit {issue} --unset {name} and export again"
+            )));
+        }
     }
     for field in set_fields(scheme, record) {
         wanted_set(scheme, record, &field)?;
