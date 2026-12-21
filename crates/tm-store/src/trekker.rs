@@ -352,6 +352,7 @@ impl Item {
                 .map(|parent| format!("{SOURCE}{parent}")),
             links: Vec::new(),
             comments: Vec::new(),
+            checks: Vec::new(),
             fields: BTreeMap::new(),
             shortlist: None,
             created: Some(created),

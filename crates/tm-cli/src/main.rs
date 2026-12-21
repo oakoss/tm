@@ -531,7 +531,7 @@ enum Command {
         /// stdin.
         file: String,
         /// Write the file's Issue records as ordinary writes, keeping current
-        /// state and comments but not history.
+        /// state, comments and Checks but not history.
         #[arg(long)]
         records: bool,
         /// Write another tracker's export as records: `bd export`'s, or a

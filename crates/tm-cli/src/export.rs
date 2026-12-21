@@ -435,7 +435,7 @@ pub(crate) fn records_output(
         not_kept(&mut output, dropped);
     }
     output.warnings.push(
-        "a record import keeps each Issue's current state and comments, not its history, operation ids or retracted comments".into(),
+        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, retracted comments or removed Checks".into(),
     );
     output
 }

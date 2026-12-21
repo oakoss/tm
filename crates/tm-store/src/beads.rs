@@ -302,6 +302,7 @@ fn record(
         parent: None,
         links: Vec::new(),
         comments,
+        checks: Vec::new(),
         fields: BTreeMap::new(),
         shortlist: None,
         created: text(bead, "created_at")?,

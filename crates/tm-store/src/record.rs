@@ -61,6 +61,9 @@ pub struct IssueRecord {
     /// Shown comments; a retracted one is not carried.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<CommentRecord>,
+    /// Checks in the order they were added; a removed one is not carried.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<CheckRecord>,
     /// Scheme fields by id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub fields: BTreeMap<String, Value>,
@@ -95,6 +98,16 @@ pub struct CommentRecord {
     /// RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckRecord {
+    /// Stable at the source, so a re-import knows the Check again.
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub done: bool,
 }
 
 /// The list an Issue is on, named as its project line names it, and the
@@ -265,6 +278,17 @@ fn as_sources(scheme: &Scheme, fields: &mut BTreeMap<String, Value>) {
     }
 }
 
+fn check_records(conn: &Connection, issue: Uuid) -> Result<Vec<CheckRecord>, StoreError> {
+    Ok(read::checks(conn, issue)?
+        .into_iter()
+        .map(|check| CheckRecord {
+            id: check.id.to_string(),
+            text: check.text,
+            done: check.done,
+        })
+        .collect())
+}
+
 fn issue_record(
     conn: &Connection,
     scheme: &Scheme,
@@ -347,6 +371,7 @@ fn issue_record(
             })
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
+    let checks = check_records(conn, id)?;
     Ok(IssueRecord {
         source: tm_source(id),
         project,
@@ -364,6 +389,7 @@ fn issue_record(
         parent,
         links,
         comments,
+        checks,
         fields,
         shortlist,
         created,
@@ -412,6 +438,11 @@ mod tests {
             link_type: "blocks".into(),
             target: "x:2".into(),
         };
+        let check = CheckRecord {
+            id: "1".into(),
+            text: "t".into(),
+            done: true,
+        };
         let full = IssueRecord {
             source: "x:1".into(),
             project: "CPL".into(),
@@ -429,6 +460,7 @@ mod tests {
             parent: text("x:0"),
             links: vec![link.clone()],
             comments: vec![comment.clone()],
+            checks: vec![check.clone()],
             fields: BTreeMap::from([("f".to_owned(), json!(1))]),
             shortlist: Some(MemberRecord {
                 source: "x:list".into(),
@@ -468,6 +500,13 @@ mod tests {
         assert_eq!(
             names(&items("comments")["required"]),
             keys(&serde_json::to_value(bare).unwrap())
+        );
+        let check = serde_json::to_value(check).unwrap();
+        assert_eq!(keys(&check), keys(&items("checks")["properties"]));
+        let open: CheckRecord = serde_json::from_value(json!({"id": "1", "text": "t"})).unwrap();
+        assert_eq!(
+            names(&items("checks")["required"]),
+            keys(&serde_json::to_value(open).unwrap())
         );
 
         let levels: BTreeSet<String> = tm_core::scheme::PRIORITY_RANKS
