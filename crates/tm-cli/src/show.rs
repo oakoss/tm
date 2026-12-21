@@ -406,9 +406,7 @@ fn write_field(
         .filter(|def| def.field_type == FieldType::Datetime)
         .and(value.as_i64());
     let shown = match (referred, instant) {
-        (Some(referred), _) => referred["key"]
-            .as_str()
-            .map_or_else(|| plain(&referred["id"]), str::to_owned),
+        (Some(referred), _) => fields::referred_text(referred),
         (_, Some(utc_ms)) => local_time(utc_ms),
         _ => plain(value),
     };

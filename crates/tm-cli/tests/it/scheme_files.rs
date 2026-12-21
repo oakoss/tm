@@ -2720,6 +2720,50 @@ fn a_blank_issue_reference_points_at_unset() {
 }
 
 #[test]
+fn a_reference_naming_no_issue_is_marked_where_shown() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    fs::write(&scheme, "[fields.found_in]\ntype = \"text\"\n").unwrap();
+    let run = |args: &[&str]| tm(&scratch, &repo, args);
+    let create = [
+        "create",
+        "--type",
+        "task",
+        "--title",
+        "one",
+        "--set",
+        "found_in=TM-1",
+    ];
+    assert!(run(&create).status.success());
+    fs::write(&scheme, "[fields.found_in]\ntype = \"issue_reference\"\n").unwrap();
+
+    let shown = run(&["--json", "show", "TM-1"]);
+    assert_eq!(
+        data(&shown)["references"],
+        json!({"found_in": {"id": "TM-1", "key": null, "missing": true}}),
+        "{shown:?}"
+    );
+    let text = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).into_owned();
+    let shown = text(&["show", "TM-1"]);
+    assert!(
+        shown.contains("found_in: TM-1 (names no Issue)\n"),
+        "{shown}"
+    );
+    let history = text(&["history", "TM-1"]);
+    assert!(
+        history.contains("found_in: TM-1 (names no Issue)"),
+        "{history}"
+    );
+    let edited = text(&["edit", "TM-1", "--unset", "found_in"]);
+    assert!(
+        edited.contains("found_in: TM-1 (names no Issue) → (none)"),
+        "{edited}"
+    );
+}
+
+#[test]
 fn an_issue_reference_field_filters_by_key_or_id() {
     let scratch = Scratch::new();
     let (repo, store, _) = initialized(&scratch);

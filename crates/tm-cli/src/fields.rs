@@ -146,14 +146,29 @@ pub(crate) fn read_resolved(
     resolved(here, scheme, &read_stdin(&set, blank)?, edited)
 }
 
-/// The Issue `id` names, by id and, where it has one, Key. Every JSON view of
-/// an Issue reference field takes this shape.
+/// The Issue `id` names, by id and, where it has one, Key, marked `missing`
+/// when it names no Issue held here, such as text kept from before a field
+/// became a reference. Every JSON view of an Issue reference takes this shape.
 pub(crate) fn referred(store: &Store, id: &str) -> Result<Value, CliError> {
-    let key = match Uuid::parse_str(id) {
-        Ok(uuid) => store.issue(uuid)?.and_then(|view| view.key),
+    let found = match Uuid::parse_str(id) {
+        Ok(uuid) => store.issue(uuid)?,
         Err(_) => None,
     };
-    Ok(json!({ "id": id, "key": key }))
+    Ok(match found {
+        Some(view) => json!({ "id": id, "key": view.key }),
+        None => json!({ "id": id, "key": null, "missing": true }),
+    })
+}
+
+/// A [`referred`] value as text: its Key, else its id, saying when it names
+/// no Issue.
+pub(crate) fn referred_text(referred: &Value) -> String {
+    let id = referred["id"].as_str().unwrap_or_default();
+    match referred["key"].as_str() {
+        Some(key) => key.to_owned(),
+        None if referred["missing"] == true => format!("{id} (names no Issue)"),
+        None => id.to_owned(),
+    }
 }
 
 /// A value of `field` as a change line shows it: an Issue reference as

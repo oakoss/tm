@@ -601,11 +601,7 @@ pub(crate) fn shown(value: &Value) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
-        Value::Object(parent) => parent["key"]
-            .as_str()
-            .or_else(|| parent["id"].as_str())
-            .unwrap_or_default()
-            .to_owned(),
+        Value::Object(_) => fields::referred_text(value),
         other => other.to_string(),
     }
 }
