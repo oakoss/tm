@@ -625,7 +625,7 @@ fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError>
                 "holds several values, written as a list of strings",
             ));
         }
-        if is_reference(scheme, name) && !value.is_null() && !value.is_string() {
+        if scheme.is_reference(name) && !value.is_null() && !value.is_string() {
             return Err(invalid("names an Issue, written as its source, Key or id"));
         }
     }
@@ -762,17 +762,11 @@ fn is_set(scheme: &Scheme, field: &str) -> bool {
             .is_some_and(|def| def.field_type.is_multi())
 }
 
-fn is_reference(scheme: &Scheme, field: &str) -> bool {
-    scheme
-        .field(field)
-        .is_some_and(|def| !def.builtin && def.field_type == FieldType::IssueReference)
-}
-
 /// A reference the record gives a target, written in pass two since the
 /// target may not exist yet; clearing one stays in pass one, beside a type
 /// change that may require it gone.
 fn in_pass_two(scheme: &Scheme, record: &IssueRecord, field: &str) -> bool {
-    is_reference(scheme, field)
+    scheme.is_reference(field)
         && record
             .fields
             .get(field)

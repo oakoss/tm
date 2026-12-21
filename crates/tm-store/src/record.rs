@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tm_core::Scheme;
-use tm_core::scheme::{FieldType, WAITING_ON};
+use tm_core::scheme::WAITING_ON;
 use uuid::Uuid;
 
 use crate::apply::uuid_from;
@@ -267,11 +267,8 @@ fn project_keys(conn: &Connection) -> Result<BTreeMap<String, String>, StoreErro
 /// import elsewhere resolves as it does `parent`.
 fn as_sources(scheme: &Scheme, fields: &mut BTreeMap<String, Value>) {
     for (name, value) in fields {
-        let reference = scheme
-            .field(name)
-            .is_some_and(|def| def.field_type == FieldType::IssueReference);
         if let Some(target) = value.as_str().and_then(|id| Uuid::parse_str(id).ok())
-            && reference
+            && scheme.is_reference(name)
         {
             *value = Value::String(tm_source(target));
         }

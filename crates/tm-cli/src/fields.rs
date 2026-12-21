@@ -111,7 +111,7 @@ pub(crate) fn resolved(
 ) -> Result<Vec<(String, String)>, CliError> {
     let mut set = set.to_vec();
     for (field, value) in &mut set {
-        if value != "-" && is_reference(scheme, field) {
+        if value != "-" && scheme.is_reference(field) {
             *value = here.issue(value.trim())?.to_string();
         }
     }
@@ -130,14 +130,8 @@ pub(crate) fn read_resolved(
     resolved(here, scheme, &read_stdin(&set, blank)?)
 }
 
-/// Whether `field` holds an Issue's id: `parent`, or a Scheme field of that type.
-pub(crate) fn is_reference(scheme: &Scheme, field: &str) -> bool {
-    scheme
-        .field(field)
-        .is_some_and(|def| def.field_type == FieldType::IssueReference)
-}
-
-/// The Issue `id` names, by id and, where it has one, Key.
+/// The Issue `id` names, by id and, where it has one, Key. Every JSON view of
+/// an Issue reference field takes this shape.
 pub(crate) fn referred(store: &Store, id: &str) -> Result<Value, CliError> {
     let key = match Uuid::parse_str(id) {
         Ok(uuid) => store.issue(uuid)?.and_then(|view| view.key),
@@ -155,7 +149,7 @@ pub(crate) fn shown_value(
     value: Value,
 ) -> Result<Value, CliError> {
     match value {
-        Value::String(id) if is_reference(scheme, field) => referred(store, &id),
+        Value::String(id) if scheme.is_reference(field) => referred(store, &id),
         other => Ok(other),
     }
 }

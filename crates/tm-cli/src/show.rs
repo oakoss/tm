@@ -628,7 +628,7 @@ fn referred(store: &Store, view: &IssueView) -> Result<BTreeMap<String, Value>, 
     let mut referred = BTreeMap::new();
     for (field, value) in &view.fields {
         if let Some(id) = value.as_str()
-            && fields::is_reference(store.schemes().of(view.project), field)
+            && store.schemes().of(view.project).is_reference(field)
         {
             referred.insert(field.clone(), fields::referred(store, id)?);
         }
