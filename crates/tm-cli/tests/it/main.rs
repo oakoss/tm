@@ -10,6 +10,7 @@ mod create;
 mod edit;
 mod export;
 mod follow;
+mod gate;
 mod guide;
 mod handoff;
 mod history;

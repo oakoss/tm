@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::Change;
+use tm_core::gate::Gate;
 use tm_core::op::ClaimAction;
 use tm_store::{HistoryEntry, Store, short_session};
 use uuid::Uuid;
@@ -251,7 +252,7 @@ fn link_line(
     Ok(format!("{verb}: {name} {}", names.key(other)?))
 }
 
-/// A retraction or Check operation as a line; any other kind by its name.
+/// A retraction, Check or Gate operation as a line; any other kind by its name.
 fn check_line(op_id: Uuid, change: &Change) -> String {
     match change {
         Change::Retract { retracted, .. } => if *retracted {
@@ -271,6 +272,17 @@ fn check_line(op_id: Uuid, change: &Change) -> String {
         }
         Change::EditCheck { check, text } => {
             printable(&format!("edited Check {}: {text}", short(*check)))
+        }
+        Change::AddGate {
+            gate: Gate::Timer { until_ms },
+        } => format!(
+            "added Gate {}: waits until {}",
+            short(op_id),
+            crate::output::local_time(*until_ms)
+        ),
+        Change::LiftGate { gate, lifted } => {
+            let word = if *lifted { "lifted" } else { "put back" };
+            format!("{word} Gate {}", short(*gate))
         }
         other => other.kind().to_owned(),
     }
@@ -365,6 +377,8 @@ fn describe(
         | Change::TickCheck { .. }
         | Change::EditCheck { .. }
         | Change::RemoveCheck { .. }
+        | Change::AddGate { .. }
+        | Change::LiftGate { .. }
         | Change::CreateProject { .. }
         | Change::RenameProject { .. }
         | Change::CreateShortlist

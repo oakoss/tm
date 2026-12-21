@@ -87,6 +87,10 @@ Keep it current
     tm check KEY --tick CHECK            (by the id tm show prints;
                                           --untick, --remove and
                                           --edit CHECK TEXT too)
+  A Gate holds an Issue back until a time, as blocked:
+    tm gate KEY --until 3d               (a duration, YYYY-MM-DD or an
+                                          RFC 3339 time)
+    tm gate KEY --lift GATE              (by the id tm show prints)
   To name someone in a comment, description, question or answer, write @
   and their email, its local part or a word of their name, as in @kim;
   it is saved as a mention and shown by name. A word that names several

@@ -145,6 +145,14 @@ pub enum Change {
         check: Uuid,
         removed: bool,
     },
+    /// Its id is this operation's id, which a lift names as `gate` (ADR 0023).
+    AddGate {
+        gate: crate::gate::Gate,
+    },
+    LiftGate {
+        gate: Uuid,
+        lifted: bool,
+    },
     /// Adds or removes a Link, filed under its canonical source Issue.
     Link {
         link_type: String,
@@ -312,6 +320,8 @@ impl Change {
             Self::TickCheck { .. } => "tick_check",
             Self::EditCheck { .. } => "edit_check",
             Self::RemoveCheck { .. } => "remove_check",
+            Self::AddGate { .. } => "add_gate",
+            Self::LiftGate { .. } => "lift_gate",
             Self::Link { .. } => "link",
             Self::Claim { .. } => "claim",
             Self::CreateProject { .. } => "create_project",
@@ -355,6 +365,8 @@ impl Change {
             | Self::TickCheck { .. }
             | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
+            | Self::AddGate { .. }
+            | Self::LiftGate { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::PassedClaim { .. } => Subject::Issue,
@@ -375,6 +387,7 @@ impl Change {
             Self::TickCheck { .. } => Some(CHECK_DONE_FIELD),
             Self::EditCheck { .. } => Some(CHECK_TEXT_FIELD),
             Self::RemoveCheck { .. } => Some(CHECKS_FIELD),
+            Self::LiftGate { .. } => Some(crate::gate::FIELD),
             Self::SetShortlist { field, .. } => Some(field.as_str()),
             Self::SetMemory { field, .. } => Some(field.as_str()),
             Self::ShortlistActor { .. } => Some(shortlist::ACTORS),
@@ -385,6 +398,7 @@ impl Change {
             | Self::Answer { .. }
             | Self::Withdraw { .. }
             | Self::AddCheck { .. }
+            | Self::AddGate { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
             | Self::CreateShortlist
@@ -409,7 +423,8 @@ impl Change {
             }
             Self::TickCheck { check, .. }
             | Self::EditCheck { check, .. }
-            | Self::RemoveCheck { check, .. } => Some(Cow::Owned(check.to_string())),
+            | Self::RemoveCheck { check, .. }
+            | Self::LiftGate { gate: check, .. } => Some(Cow::Owned(check.to_string())),
             Self::ShortlistActor { actor, .. } => Some(Cow::Borrowed(actor)),
             Self::Create
             | Self::SetField { .. }
@@ -418,6 +433,7 @@ impl Change {
             | Self::Answer { .. }
             | Self::Withdraw { .. }
             | Self::AddCheck { .. }
+            | Self::AddGate { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
@@ -944,6 +960,13 @@ pub(crate) mod tests {
             Change::RemoveCheck {
                 check: Uuid::nil(),
                 removed: true,
+            },
+            Change::AddGate {
+                gate: crate::gate::Gate::Timer { until_ms: 1 },
+            },
+            Change::LiftGate {
+                gate: Uuid::nil(),
+                lifted: true,
             },
             Change::Comment {
                 body: String::new(),

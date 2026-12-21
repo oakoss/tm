@@ -378,6 +378,12 @@ fn target(op: &BatchOp) -> (Subject, Uuid, String, String) {
             CHECKS_FIELD.into(),
             op.op_id.to_string(),
         ),
+        Change::AddGate { .. } => (
+            Subject::Issue,
+            op.issue,
+            tm_core::gate::FIELD.into(),
+            op.op_id.to_string(),
+        ),
         other => {
             let field = other.field().expect("every other kind names a field");
             let elem = other.elem().map_or_default(std::borrow::Cow::into_owned);
@@ -706,10 +712,10 @@ fn restore(
         }
         None => None,
     };
-    // A comment or Check the batch wrote has no earlier state; the batch's
-    // own is undone by retracting or removing it, a retraction or removal by
-    // bringing it back.
-    let wrote_comment = (field == COMMENTS_FIELD || field == CHECKS_FIELD)
+    // A comment, Check or Gate the batch wrote has no earlier state; the
+    // batch's own is undone by retracting, removing or lifting it, and the
+    // reverse by bringing it back.
+    let wrote_comment = [COMMENTS_FIELD, CHECKS_FIELD, tm_core::gate::FIELD].contains(&field)
         && Uuid::parse_str(elem).is_ok_and(|comment| batch.in_batch.contains(&comment));
     let (to, change) = record
         .inverse((field, elem), prior, wrote_comment)?
@@ -856,6 +862,44 @@ fn current_state(
 
 /// The state the prior winner left and the change that writes it back; with
 /// no prior winner, the field is cleared and the element absent.
+/// The state of a comment, Check or Gate before anything wrote `field` of
+/// it: retracted, removed or lifted when `wrote` says the batch added it,
+/// else shown, present and unticked, or holding.
+fn unwritten(field: &str, elem: &str, wrote: bool) -> Result<(Value, Change), StoreError> {
+    let id = Uuid::parse_str(elem)
+        .map_err(|_| StoreError::Corrupt(format!("{field} element {elem:?}")))?;
+    Ok(match field {
+        COMMENTS_FIELD => (
+            json!(wrote),
+            Change::Retract {
+                comment: id,
+                retracted: wrote,
+            },
+        ),
+        CHECKS_FIELD => (
+            json!(wrote),
+            Change::RemoveCheck {
+                check: id,
+                removed: wrote,
+            },
+        ),
+        CHECK_DONE_FIELD => (
+            json!(false),
+            Change::TickCheck {
+                check: id,
+                done: false,
+            },
+        ),
+        _ => (
+            json!(wrote),
+            Change::LiftGate {
+                gate: id,
+                lifted: wrote,
+            },
+        ),
+    })
+}
+
 fn inverse(
     field: &str,
     elem: &str,
@@ -885,6 +929,7 @@ fn inverse(
         Some(change @ Change::Retract { retracted, .. }) => (json!(retracted), change),
         Some(change @ Change::TickCheck { done, .. }) => (json!(done), change),
         Some(change @ Change::RemoveCheck { removed, .. }) => (json!(removed), change),
+        Some(change @ Change::LiftGate { lifted, .. }) => (json!(lifted), change),
         Some(Change::EditCheck { check, text }) => (
             json!(text),
             Change::EditCheck {
@@ -905,29 +950,15 @@ fn inverse(
                 other.kind()
             )));
         }
-        None if field == COMMENTS_FIELD => {
-            let comment = Uuid::parse_str(elem)
-                .map_err(|_| StoreError::Corrupt(format!("comment element {elem:?}")))?;
-            (
-                json!(wrote_comment),
-                Change::Retract {
-                    comment,
-                    retracted: wrote_comment,
-                },
-            )
-        }
-        None if field == CHECKS_FIELD || field == CHECK_DONE_FIELD => {
-            let check = Uuid::parse_str(elem)
-                .map_err(|_| StoreError::Corrupt(format!("Check element {elem:?}")))?;
-            let change = if field == CHECKS_FIELD {
-                Change::RemoveCheck {
-                    check,
-                    removed: wrote_comment,
-                }
-            } else {
-                Change::TickCheck { check, done: false }
-            };
-            (json!(field == CHECKS_FIELD && wrote_comment), change)
+        None if [
+            COMMENTS_FIELD,
+            CHECKS_FIELD,
+            CHECK_DONE_FIELD,
+            tm_core::gate::FIELD,
+        ]
+        .contains(&field) =>
+        {
+            unwritten(field, elem, wrote_comment)?
         }
         None if field == link::FIELD => {
             let (link_type, target) = elem

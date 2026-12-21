@@ -16,6 +16,7 @@ mod field_flag;
 mod fields;
 mod fix;
 mod follow;
+mod gate;
 mod git;
 mod guide;
 mod handoff;
@@ -95,6 +96,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "notifications",
             "link",
             "unlink",
+            "gate",
             "tui",
         ],
     ),
@@ -280,6 +282,11 @@ enum Command {
     /// A Check is an item that shows the work is done, ticked by hand.
     /// `tm show` lists them with the end of each one's id, which names it here.
     Check(check::Check),
+    /// Hold an Issue back until a time, or lift a Gate.
+    ///
+    /// An Issue a Gate holds leaves the ready queue, counts as blocked, and
+    /// `tm next` passes it over until the time passes or the Gate is lifted.
+    Gate(gate::GateArgs),
     /// Record a plan file on an Issue, or print the one it holds.
     ///
     /// A snapshot outlives the file, and each one stays in `tm history`.
@@ -787,6 +794,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
             comment::run(&issue, &body, edit.as_deref())
         }
         Some(Command::Check(args)) => check::run(args),
+        Some(Command::Gate(args)) => gate::run(&args),
         Some(Command::Plan(args)) => plan::run(&args),
         Some(Command::Doctor) => doctor::run(),
         Some(Command::Fix(args)) => fix::run(&args),

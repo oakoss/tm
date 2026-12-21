@@ -36,6 +36,8 @@ pub enum PassedOver {
     Triage,
     /// Its question waits on an answer (`tm ask`).
     Waiting,
+    /// A Gate holds it back (ADR 0023).
+    Gated,
     /// Its Workflow has active Statuses but allows none from its Status.
     CannotStart,
     /// Its first active Status requires fields it lacks.
@@ -432,6 +434,12 @@ pub(crate) fn passed_over(
     }
     if view.fields.contains_key(WAITING_ON) {
         passed_over.push(PassedOver::Waiting);
+    }
+    if crate::read::gates(conn, view.id, now_ms)?
+        .iter()
+        .any(|gate| gate.holds)
+    {
+        passed_over.push(PassedOver::Gated);
     }
     if cannot_start(scheme, view) {
         passed_over.push(PassedOver::CannotStart);

@@ -9,6 +9,7 @@
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value as Json;
+use tm_core::gate::Gate;
 use tm_core::notification::Site;
 use tm_core::op::{
     CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
@@ -143,16 +144,7 @@ pub(crate) fn apply(
             unreachable!("Project, Short-list, memory, name and read operations return above")
         }
         Change::SetField { field, value, .. } => {
-            // Checked before anything is written, so a value that does not fit
-            // leaves the projection untouched.
-            let target = target(&field, &value)?;
-            if let Some(text) = value.as_str() {
-                crate::notifications::description(tx, op, site, text)?;
-            }
-            if wins(tx, op.subject, &field, "", &version)? {
-                record(tx, op.subject, &field, "", true, &version)?;
-                write_target(tx, op.subject, &field, target)?;
-            }
+            set_value(tx, op, (&field, &value), site, &version)?;
         }
         Change::Add {
             field,
@@ -197,7 +189,9 @@ pub(crate) fn apply(
         | Change::AddCheck { .. }
         | Change::TickCheck { .. }
         | Change::EditCheck { .. }
-        | Change::RemoveCheck { .. }) => {
+        | Change::RemoveCheck { .. }
+        | Change::AddGate { .. }
+        | Change::LiftGate { .. }) => {
             if let Some(reason) = refusable(tx, op, change, site, &version)? {
                 return Ok(Some(reason));
             }
@@ -348,8 +342,28 @@ fn retract(
     Ok(())
 }
 
-/// Applies a comment edit or Check operation; why it does not apply, when
-/// it names a comment or Check of another Issue.
+fn set_value(
+    tx: &Transaction<'_>,
+    op: &Op,
+    (field, value): (&str, &Json),
+    site: Option<Site>,
+    version: &Version,
+) -> Result<(), StoreError> {
+    // Checked before anything is written, so a value that does not fit
+    // leaves the projection untouched.
+    let target = target(field, value)?;
+    if let Some(text) = value.as_str() {
+        crate::notifications::description(tx, op, site, text)?;
+    }
+    if wins(tx, op.subject, field, "", version)? {
+        record(tx, op.subject, field, "", true, version)?;
+        write_target(tx, op.subject, field, target)?;
+    }
+    Ok(())
+}
+
+/// Applies a comment edit, Check or Gate operation; why it does not apply,
+/// when it names a comment, Check or Gate of another Issue.
 fn refusable(
     tx: &Transaction<'_>,
     op: &Op,
@@ -361,6 +375,8 @@ fn refusable(
         Change::EditComment { comment, body } => {
             edit_comment(tx, op, (comment, &body), site, version)
         }
+        Change::AddGate { gate } => add_gate(tx, op, gate).map(|()| None),
+        Change::LiftGate { gate, lifted } => lift_gate(tx, op, (gate, lifted), version),
         change => apply_check(tx, op, change, version),
     }
 }
@@ -453,6 +469,55 @@ fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError
         params![text, op.op_id.as_bytes()],
     )?;
     Ok(())
+}
+
+fn add_gate(tx: &Transaction<'_>, op: &Op, gate: Gate) -> Result<(), StoreError> {
+    let Gate::Timer { until_ms } = gate;
+    // A lift replayed before the Gate is taken on arrival.
+    tx.execute(
+        "INSERT INTO gates (op_id, issue_id, type, until_ms, hlc, lifted)
+         VALUES (?1, ?2, 'timer', ?3, ?4,
+           coalesce((SELECT present FROM field_versions
+                     WHERE issue_id = ?2 AND field = ?5 AND elem = ?6), 0))",
+        params![
+            op.op_id.as_bytes(),
+            op.subject.as_bytes(),
+            until_ms,
+            sql_int(op.hlc.raw())?,
+            tm_core::gate::FIELD,
+            op.op_id.to_string(),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Why a lift does not apply, when it names another Issue's Gate.
+fn lift_gate(
+    tx: &Transaction<'_>,
+    op: &Op,
+    (gate, lifted): (Uuid, bool),
+    version: &Version,
+) -> Result<Option<String>, StoreError> {
+    let on: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT issue_id FROM ops WHERE op_id = ?1",
+            [gate.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if on.is_some_and(|on| on != op.subject.as_bytes()) {
+        return Ok(Some(format!("Gate {gate} is on another Issue")));
+    }
+    let elem = gate.to_string();
+    if !wins(tx, op.subject, tm_core::gate::FIELD, &elem, version)? {
+        return Ok(None);
+    }
+    record(tx, op.subject, tm_core::gate::FIELD, &elem, lifted, version)?;
+    tx.execute(
+        "UPDATE gates SET lifted = ?1 WHERE op_id = ?2 AND issue_id = ?3",
+        params![lifted, gate.as_bytes(), op.subject.as_bytes()],
+    )?;
+    Ok(None)
 }
 
 /// Sets Check `check`'s `column` if this operation wins `field`. The state

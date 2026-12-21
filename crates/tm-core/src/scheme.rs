@@ -633,6 +633,7 @@ impl Scheme {
             crate::op::CHECKS_FIELD,
             crate::op::CHECK_DONE_FIELD,
             crate::op::CHECK_TEXT_FIELD,
+            crate::gate::FIELD,
         ]
         .contains(&field.name.as_str())
         {
@@ -997,6 +998,7 @@ mod tests {
             "checks",
             "check_done",
             "check_text",
+            "gates",
         ] {
             assert_eq!(
                 scheme.add_field(Field::custom(reserved, "S", FieldType::Text, Vec::new())),

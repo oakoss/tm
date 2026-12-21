@@ -43,6 +43,8 @@ impl Change {
             | Self::TickCheck { .. }
             | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
+            | Self::AddGate { .. }
+            | Self::LiftGate { .. }
             | Self::Link { .. }
             | Self::SetShortlist { .. }
             | Self::ShortlistActor { .. }
@@ -96,6 +98,8 @@ impl Change {
             | Self::TickCheck { .. }
             | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
+            | Self::AddGate { .. }
+            | Self::LiftGate { .. }
             | Self::Link { .. }
             | Self::CreateProject { .. }
             | Self::RenameProject { .. }
@@ -129,6 +133,8 @@ impl Change {
             | Self::TickCheck { .. }
             | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
+            | Self::AddGate { .. }
+            | Self::LiftGate { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
@@ -165,6 +171,8 @@ impl Change {
             | Self::TickCheck { .. }
             | Self::EditCheck { .. }
             | Self::RemoveCheck { .. }
+            | Self::AddGate { .. }
+            | Self::LiftGate { .. }
             | Self::Link { .. }
             | Self::Claim { .. }
             | Self::CreateProject { .. }
@@ -207,6 +215,7 @@ mod tests {
                     | Change::Answer { .. }
                     | Change::Withdraw { .. }
                     | Change::AddCheck { .. }
+                    | Change::AddGate { .. }
             );
             if undo == Undo::Restore && !comment {
                 assert!(change.field().is_some(), "{} names no field", change.kind());

@@ -72,6 +72,7 @@ fn create_answers_in_a_fixed_shape() {
           "type": "bug",
           "updated": "[ms]"
         },
+        "gates": [],
         "id": "[id]",
         "key": "TM-3",
         "lapsed_claim": null,
@@ -166,6 +167,7 @@ fn move_answers_in_a_fixed_shape() {
           "type": "task",
           "updated": "[ms]"
         },
+        "gates": [],
         "id": "[id]",
         "key": "TM-1",
         "lapsed_claim": null,
@@ -488,6 +490,7 @@ fn undo_answers_in_a_fixed_shape() {
               "type": "task",
               "updated": "[ms]"
             },
+            "gates": [],
             "id": "[id]",
             "key": "TM-1",
             "lapsed_claim": null,
