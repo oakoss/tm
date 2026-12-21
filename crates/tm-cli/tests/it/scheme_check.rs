@@ -99,9 +99,67 @@ fn a_candidate_file_lists_the_violations_it_adds_and_writes_nothing() {
                 "removed_types": [],
                 "removed_statuses": [],
                 "made_non_conforming": ["TM-2"],
+                "link_types": [],
             }],
             "unchecked": 0,
         })
+    );
+}
+
+#[test]
+fn a_candidate_that_changes_a_link_types_readiness_names_what_it_holds_back() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let defined = |readiness: &str| {
+        format!(
+            "[link_types.holds_up]\noutward = \"holds up\"\ninward = \"is held up by\"\nreadiness = \"{readiness}\"\n"
+        )
+    };
+    fs::write(
+        crate::support::workspace_dir(&scratch, &repo).join("scheme.toml"),
+        defined("blocks"),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        new_task(&scratch, &repo, &[]);
+    }
+    for args in [["TM-1", "TM-2"], ["TM-1", "TM-3"]] {
+        let out = tm(&scratch, &repo, &["link", args[0], "holds", "up", args[1]]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert!(
+        tm(&scratch, &repo, &["move", "TM-3", "done"])
+            .status
+            .success()
+    );
+
+    for (candidate_text, line) in [
+        (
+            defined("none"),
+            "  stops Link type holds_up holding back TM-2\n",
+        ),
+        (
+            String::new(),
+            "  stops Link type holds_up holding back TM-2\n",
+        ),
+        (
+            defined("on_failure"),
+            "  changes how Link type holds_up holds back TM-2, from blocks to on_failure\n",
+        ),
+    ] {
+        let file = candidate(&scratch, &candidate_text);
+        let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+        assert!(
+            text(&out.stdout).ends_with(line),
+            "{candidate_text}: {out:?}"
+        );
+    }
+    let file = candidate(&scratch, &defined("none"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out)["projects"][0]["link_types"],
+        json!([{ "type": "holds_up", "before": "blocks", "after": "none", "issues": ["TM-2"] }])
     );
 }
 
