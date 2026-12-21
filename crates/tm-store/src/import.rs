@@ -253,11 +253,18 @@ impl Store {
         let mut records: Vec<RecordOutcome> = Vec::with_capacity(parsed.issues.len());
         let mut cleared = Vec::new();
         for (line, record) in &parsed.issues {
-            let (outcome, left) =
+            let (mut outcome, left) =
                 self.import_fields(*line, record, runner, now)
                     .map_err(|cause| {
                         refused(*line, &record.source, cause, (&project_batches, &records))
                     })?;
+            // Straight after its own fields, so no later refusal leaves a
+            // Check the source has done unticked.
+            if let Err(cause) = self.import_new_ticks(record, &mut outcome, (runner, now)) {
+                records.push(outcome);
+                let done = (project_batches.as_slice(), records.as_slice());
+                return Err(refused(*line, &record.source, cause, done));
+            }
             cleared.extend(left.map(|list| (records.len(), list)));
             records.push(outcome);
         }
@@ -359,6 +366,31 @@ impl Store {
             changed_comments: planned.changed_comments,
         };
         Ok((outcome, cleared))
+    }
+
+    /// The ticks of the Checks pass one added done, which had no id before.
+    fn import_new_ticks(
+        &mut self,
+        record: &IssueRecord,
+        outcome: &mut RecordOutcome,
+        (runner, now): (&Actor, WallTime),
+    ) -> Result<(), StoreError> {
+        if !record.checks.iter().any(|check| check.done) {
+            return Ok(());
+        }
+        let (issue, created) = (outcome.issue, outcome.created);
+        let plan = |conn: &Connection| {
+            let writer = Writer::of(record, created, runner, now)?;
+            let project = issue_project(conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
+            let mut plan = Plan::default();
+            new_checks_ticked(conn, record, (project, issue), &writer, &mut plan)?;
+            Ok(plan)
+        };
+        let planned = plan(&self.conn)?;
+        let ops = self.write_plan(&planned, issue, |conn| plan(conn).map(Some))?;
+        outcome.batches.extend(ops.first().map(|op| op.op_id));
+        outcome.written.extend(planned.written);
+        Ok(())
     }
 
     /// Pass two: the Issue's parent and Links, whose targets now exist; only
@@ -551,13 +583,21 @@ pub(crate) fn repeated_comment(record: &IssueRecord) -> Option<&str> {
         .map(|comment| comment.id.as_str())
 }
 
-/// A Check id the record gives twice, which a re-import could not tell apart.
+/// A Check id the record gives twice, which a re-import could not tell apart;
+/// in any tm export, where a uuid names one Check, however it is spelled.
 pub(crate) fn repeated_check(record: &IssueRecord) -> Option<&str> {
+    let own = record.source.starts_with(TM_SOURCE);
     let mut ids = HashSet::new();
     record
         .checks
         .iter()
-        .find(|check| !ids.insert(&check.id))
+        .find(|check| {
+            let id = match Uuid::parse_str(&check.id) {
+                Ok(id) if own => id.to_string(),
+                _ => check.id.clone(),
+            };
+            !ids.insert(id)
+        })
         .map(|check| check.id.as_str())
 }
 
@@ -1249,6 +1289,23 @@ fn check_source(record: &IssueRecord, check: &CheckRecord) -> String {
     format!("{}#check:{}", record.source, check.id)
 }
 
+/// Whether `record` is this Workspace's export of `issue`, however its id is
+/// spelled.
+fn names_own(record: &IssueRecord, issue: Uuid) -> bool {
+    (record.source.strip_prefix(TM_SOURCE)).and_then(|id| Uuid::parse_str(id).ok()) == Some(issue)
+}
+
+fn not_own_check(check: &CheckRecord, why: &str) -> StoreError {
+    StoreError::Invalid {
+        field: CHECKS_FIELD.into(),
+        reason: format!(
+            "Check {} {why}; this Workspace's export names its Checks by id, so add a new one with tm check",
+            check.id
+        ),
+        valid: Vec::new(),
+    }
+}
+
 /// A Check already on the Issue for a record's Check.
 struct HeldCheck {
     id: Uuid,
@@ -1284,12 +1341,12 @@ fn held_check(
             };
             (uuid_from(&id)?, Some(text))
         }
-        None if record.source == format!("{TM_SOURCE}{issue}") => {
-            match Uuid::parse_str(&check.id) {
-                Ok(id) => (id, None),
-                Err(_) => return Ok(None),
-            }
-        }
+        // This Workspace's own export names its Checks by id, so one naming
+        // no Check here is a mistake, not a new Check.
+        None if names_own(record, issue) => match Uuid::parse_str(&check.id) {
+            Ok(id) => (id, None),
+            Err(_) => return Err(not_own_check(check, "is not a Check id")),
+        },
         None => return Ok(None),
     };
     let held: Option<(String, bool, bool)> = conn
@@ -1299,6 +1356,9 @@ fn held_check(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
+    if held.is_none() && added_text.is_none() {
+        return Err(not_own_check(check, "names no Check on this Issue"));
+    }
     Ok(held.map(|(text, done, removed)| HeldCheck {
         id,
         text,
@@ -1454,12 +1514,10 @@ fn held_comment(
         .optional()?;
     let id = match by_source {
         Some(id) => uuid_from(&id)?,
-        None if record.source == format!("{TM_SOURCE}{issue}") => {
-            match Uuid::parse_str(&comment.id) {
-                Ok(id) => id,
-                Err(_) => return Ok(None),
-            }
-        }
+        None if names_own(record, issue) => match Uuid::parse_str(&comment.id) {
+            Ok(id) => id,
+            Err(_) => return Ok(None),
+        },
         None => return Ok(None),
     };
     let held: Option<(String, bool)> = conn
@@ -1640,9 +1698,6 @@ fn relations_plan(
                 reason: None,
             }),
         }
-    }
-    if !detach {
-        new_checks_ticked(conn, record, (current.project, issue), writer, &mut plan)?;
     }
     Ok(plan)
 }
