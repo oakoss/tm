@@ -1,6 +1,7 @@
 //! The Scheme read from the Workspace's and the repo's Scheme files
 //! (ADR 0022).
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -2674,11 +2675,6 @@ fn an_issue_reference_field_is_given_and_shown_by_key() {
             "invalid_value",
             "cannot refer to the Issue itself",
         ),
-        (
-            &["list", "found_in:TM-1"],
-            "unsupported",
-            "filtering by an Issue reference",
-        ),
     ] {
         let error = doc(&run(&[&["--json"], args].concat()));
         assert_eq!(error["error"], code, "{args:?}: {error}");
@@ -2689,6 +2685,71 @@ fn an_issue_reference_field_is_given_and_shown_by_key() {
     }
     let found = run(&["--json", "list", "has:found_in"]);
     assert_eq!(data(&found)["total"], 1, "{found:?}");
+}
+
+#[test]
+fn an_issue_reference_field_filters_by_key_or_id() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[fields.found_in]\ntype = \"issue_reference\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| tm(&scratch, &repo, &[&["--json"], args].concat());
+    for args in [
+        &["create", "--type", "task", "--title", "one"][..],
+        &[
+            "create",
+            "--type",
+            "task",
+            "--title",
+            "two",
+            "--set",
+            "found_in=TM-1",
+        ],
+        &["create", "--type", "task", "--title", "three"],
+    ] {
+        assert!(run(args).status.success(), "{args:?}");
+    }
+    let first = data(&run(&["show", "TM-1"]))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let keys = |filter: &str| {
+        let found = run(&["list", filter]);
+        assert!(found.status.success(), "{filter}: {found:?}");
+        data(&found)["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["key"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    for filter in [
+        "found_in:TM-1",
+        "found_in:tm-1",
+        &format!("found_in:{first}"),
+    ] {
+        assert_eq!(keys(filter), ["TM-2"], "{filter}");
+    }
+    assert_eq!(keys("found_in:TM-3"), Vec::<String>::new());
+    assert_eq!(keys("-found_in:TM-1"), ["TM-1", "TM-3"]);
+
+    for (filter, code, message) in [
+        ("found_in:TM-9", "not_found", "found_in: no Issue is TM-9"),
+        ("found_in:x", "invalid_value", "an Issue's Key or id"),
+    ] {
+        let error = doc(&run(&["list", filter]));
+        assert_eq!(error["error"], code, "{filter}: {error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(message),
+            "{filter}: {error}"
+        );
+    }
 }
 
 #[test]

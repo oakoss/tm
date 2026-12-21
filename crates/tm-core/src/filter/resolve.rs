@@ -192,6 +192,8 @@ enum Kind {
     Is,
     /// An Issue, named by id; a store turns Keys into ids before resolving.
     Issue(IssueField),
+    /// A Scheme field holding an Issue's id, named the same way.
+    Reference(Target),
     /// A Short-list, named by id; a store turns names into ids before
     /// resolving.
     Shortlist,
@@ -364,11 +366,7 @@ fn scheme_field(def: &Field) -> Filterable {
         // nor compares.
         FieldType::Version | FieldType::Url => (Kind::Exact(value()), None),
         FieldType::FilePaths => (Kind::Exact(Target::Set(name.clone())), None),
-        // The value is an id, so matching it as written would miss a Key.
-        FieldType::IssueReference => (
-            Kind::Later("filtering by an Issue reference", Some(value())),
-            None,
-        ),
+        FieldType::IssueReference => (Kind::Reference(value()), None),
         // `add_field` refuses these for Scheme fields.
         FieldType::Key
         | FieldType::Labels
@@ -495,6 +493,7 @@ fn present_target(def: &Filterable, span: Span) -> Result<Target, FilterError> {
         | Kind::Boolean(target)
         | Kind::Words(_, target)
         | Kind::Exact(target)
+        | Kind::Reference(target)
         | Kind::Later(_, Some(target)) => Ok(target.clone()),
         Kind::Issue(field) => Ok(field.target()),
         Kind::Number(field) | Kind::Date(field) | Kind::Select(field, _) => {
@@ -518,7 +517,8 @@ fn match_condition(
         Kind::Enumerated { target, .. }
         | Kind::Person(target)
         | Kind::Boolean(target)
-        | Kind::Exact(target) => target.clone(),
+        | Kind::Exact(target)
+        | Kind::Reference(target) => target.clone(),
         Kind::Issue(field) => field.target(),
         Kind::Number(field) | Kind::Date(field) | Kind::Select(field, _) => {
             Target::SchemeValue(field.clone())
@@ -564,7 +564,7 @@ fn literal(
                 .map(|me| Literal::Name(me.to_owned()))
                 .ok_or(FilterError::NoIdentity { span });
         }
-        (Kind::Issue(_), Value::Me) => {
+        (Kind::Issue(_) | Kind::Reference(_), Value::Me) => {
             return Err(invalid(def, "@me", span, "an Issue's Key or id"));
         }
         (Kind::Shortlist, Value::Me) => {
@@ -615,6 +615,9 @@ fn literal(
         Kind::Exact(_) => Ok(Literal::Text(text.clone())),
         Kind::Issue(_) => Uuid::parse_str(text.trim())
             .map(Literal::Issue)
+            .map_err(|_| invalid(def, text, span, "an Issue's Key or id")),
+        Kind::Reference(_) => Uuid::parse_str(text.trim())
+            .map(|id| Literal::Text(id.to_string()))
             .map_err(|_| invalid(def, text, span, "an Issue's Key or id")),
         Kind::Shortlist => Uuid::parse_str(text.trim())
             .map(Literal::Shortlist)
@@ -775,6 +778,15 @@ pub fn takes_issue(name: &str) -> Option<IssueField> {
             Kind::Issue(field) => Some(field),
             _ => None,
         })
+}
+
+/// Whether `name` is a field of `scheme` that holds an Issue's id but is no
+/// [`IssueField`]; a store turns its Keys into ids before resolving too.
+#[must_use]
+pub fn takes_reference(scheme: &Scheme, name: &str) -> bool {
+    filterable(scheme)
+        .into_iter()
+        .any(|def| same_field(&def.name, name) && matches!(def.kind, Kind::Reference(_)))
 }
 
 /// A real calendar date in the one spelling the store keeps.

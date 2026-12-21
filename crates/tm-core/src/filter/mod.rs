@@ -14,7 +14,7 @@ use crate::project::ProjectId;
 pub use parse::parse;
 pub use resolve::{
     CategoryScope, Condition, Context, IssueField, Literal, Placing, Resolved, Sort, SortTarget,
-    Target, resolve, resolve_placed, takes_issue,
+    Target, resolve, resolve_placed, takes_issue, takes_reference,
 };
 
 /// The open Issues: not done or cancelled.
