@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 use tm_core::Actor;
 use tm_store::workspace::{PathProject, RepoFile, Workspace};
+use uuid::Uuid;
 
-use crate::support::{Scratch, data, doc, initialized, tm, tm_piped, tm_pty};
+use crate::support::{Scratch, data, doc, initialized, ok, tm, tm_piped, tm_pty};
 
 /// The Workspace directory the repo file at `repo` names.
 fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
@@ -2760,6 +2761,71 @@ fn a_reference_naming_no_issue_is_marked_where_shown() {
     assert!(
         edited.contains("found_in: TM-1 (names no Issue) → (none)"),
         "{edited}"
+    );
+}
+
+#[test]
+fn a_kept_id_counts_as_a_reference_only_as_a_held_issues_id() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    fs::write(&scheme, "[fields.found_in]\ntype = \"text\"\n").unwrap();
+    let run = |args: &[&str]| tm(&scratch, &repo, args);
+    let create = |set: &[&str]| {
+        let args = [&["--json", "create", "--type", "task", "--title", "t"], set].concat();
+        let out = run(&args);
+        assert!(out.status.success(), "{out:?}");
+        data(&out)["id"].as_str().unwrap().to_owned()
+    };
+    let first = create(&[]);
+    let gone = Uuid::now_v7().to_string();
+    create(&["--set", &format!("found_in={gone}")]);
+    let spellings = [first.replace('-', ""), first.to_uppercase()];
+    for spelling in &spellings {
+        create(&["--set", &format!("found_in={spelling}")]);
+    }
+    fs::write(&scheme, "[fields.found_in]\ntype = \"issue_reference\"\n").unwrap();
+
+    let text = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).into_owned();
+    for (key, value) in [
+        ("TM-2", &gone),
+        ("TM-3", &spellings[0]),
+        ("TM-4", &spellings[1]),
+    ] {
+        let shown = text(&["show", key]);
+        assert!(
+            shown.contains(&format!("found_in: {value} (names no Issue)\n")),
+            "{shown}"
+        );
+    }
+    let found = data(&run(&["--json", "list", &format!("found_in:{gone}")]))["issues"].clone();
+    assert_eq!(
+        found[0]["key"], "TM-2",
+        "an id no Issue holds is matched as stored"
+    );
+
+    let file = scratch.0.join("records.jsonl");
+    let exported = ok(run(&["export"])).stdout;
+    for spelling in &spellings {
+        assert!(
+            String::from_utf8_lossy(&exported).contains(&format!("\"found_in\":\"{spelling}\"")),
+            "a spelling no write stores is exported as it is: {spelling}"
+        );
+    }
+    fs::write(&file, exported).unwrap();
+    let refused = doc(&run(&[
+        "--json",
+        "import",
+        "--records",
+        file.to_str().unwrap(),
+    ]));
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("found_in holds {gone} as text")),
+        "{refused}"
     );
 }
 

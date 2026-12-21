@@ -272,19 +272,21 @@ fn a_tm_record_refuses_a_reference_that_is_not_a_source() {
         )
     };
     for (source, key, refused) in [
-        (format!("tm:{id}"), Some("OLD-7"), Some(stale("OLD-7"))),
-        (format!("tm:{id}"), None, Some(stale(&id.to_string()))),
-        ("beads:x".into(), Some("OLD-7"), None),
+        (format!("tm:{id}"), Some("OLD-7"), stale("OLD-7")),
+        (format!("tm:{id}"), None, stale(&id.to_string())),
+        // Read as a Key instead, which names no Issue in this store.
+        (
+            "beads:x".into(),
+            Some("OLD-7"),
+            "found_in TM-1 names no Issue".into(),
+        ),
     ] {
         let mut lines = records();
         lines[0]["source"] = json!(source);
         lines[0]["key"] = json!(key);
         lines[0]["fields"] = json!({ "found_in": "TM-1" });
         let err = import(&mut store, &lines).unwrap_err().to_string();
-        match refused {
-            Some(stale) => assert!(err.contains(&stale), "{source}: {err}"),
-            None => assert!(!err.contains("as text"), "{source}: {err}"),
-        }
+        assert!(err.contains(&refused), "{source}: {err}");
     }
 }
 

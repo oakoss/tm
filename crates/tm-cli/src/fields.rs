@@ -150,9 +150,10 @@ pub(crate) fn read_resolved(
 /// when it names no Issue held here, such as text kept from before a field
 /// became a reference. Every JSON view of an Issue reference takes this shape.
 pub(crate) fn referred(store: &Store, id: &str) -> Result<Value, CliError> {
+    // Only the spelling a write stores, so a filter by the same Issue finds it.
     let found = match Uuid::parse_str(id) {
-        Ok(uuid) => store.issue(uuid)?,
-        Err(_) => None,
+        Ok(uuid) if uuid.to_string() == id => store.issue(uuid)?,
+        _ => None,
     };
     Ok(match found {
         Some(view) => json!({ "id": id, "key": view.key }),

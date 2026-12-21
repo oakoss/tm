@@ -264,15 +264,30 @@ fn project_keys(conn: &Connection) -> Result<BTreeMap<String, String>, StoreErro
 }
 
 /// Each Issue reference among `fields` as its target's source, which an
-/// import elsewhere resolves as it does `parent`.
-fn as_sources(scheme: &Scheme, fields: &mut BTreeMap<String, Value>) {
+/// import elsewhere resolves as it does `parent`. Only the id of an Issue
+/// held here counts: other text, such as a value kept from before the field
+/// became a reference, stays as it is, for the import to refuse.
+fn as_sources(
+    conn: &Connection,
+    scheme: &Scheme,
+    fields: &mut BTreeMap<String, Value>,
+) -> Result<(), StoreError> {
+    let mut held = conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM issues WHERE id = ?1)")?;
     for (name, value) in fields {
-        if let Some(target) = value.as_str().and_then(|id| Uuid::parse_str(id).ok())
-            && scheme.is_reference(name)
+        let Some(text) = value.as_str() else {
+            continue;
+        };
+        let Ok(target) = Uuid::parse_str(text) else {
+            continue;
+        };
+        if scheme.is_reference(name)
+            && target.to_string() == text
+            && held.query_row([target.as_bytes().to_vec()], |row| row.get::<_, bool>(0))?
         {
             *value = Value::String(tm_source(target));
         }
     }
+    Ok(())
 }
 
 fn check_records(conn: &Connection, issue: Uuid) -> Result<Vec<CheckRecord>, StoreError> {
@@ -332,7 +347,7 @@ fn issue_record(
     // A record carries no question, so it carries no wait on one either.
     fields.remove(WAITING_ON);
     // What is left are the Scheme fields.
-    as_sources(scheme, &mut fields);
+    as_sources(conn, scheme, &mut fields)?;
     let labels = sets
         .remove("labels")
         .map_or_default(|set| set.into_values().collect());
