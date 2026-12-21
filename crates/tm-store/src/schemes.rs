@@ -137,8 +137,8 @@ impl Schemes {
 
     /// The Link types that hold their target back. Link types are the
     /// Workspace's, so every Project's Scheme holds the same ones.
-    pub(crate) fn holding_link_types(&self) -> Vec<String> {
-        self.rest.holding_link_types()
+    pub(crate) fn holding(&self) -> crate::query::Holding {
+        crate::query::Holding::of(&self.rest)
     }
 
     /// Checks `query`'s names against the directory's Scheme, and places

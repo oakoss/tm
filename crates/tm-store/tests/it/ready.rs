@@ -213,6 +213,92 @@ fn a_cycle_through_any_mix_of_holding_types_is_refused() {
 }
 
 #[test]
+fn waiting_for_children_holds_an_issue_back_until_its_source_and_all_below_finish() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000))
+        .with_scheme(with_waits_for(Readiness::WaitsForChildren));
+    let (epic, child, grandchild, held) = (
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+    );
+    set(&mut store, child, "parent", json!(epic.to_string()));
+    set(&mut store, grandchild, "parent", json!(child.to_string()));
+    store.link(&jace(), "waits_for", epic, held).unwrap();
+    assert!(!queue(&store).contains(&held));
+    let find = |store: &Store, filter: &str| store.find(filter, Context { me: None }).unwrap();
+    assert_eq!(find(&store, "is:blocked"), [held]);
+    assert_eq!(
+        store.open_blockers(&[held]).unwrap()[&held],
+        {
+            let mut holders = vec![epic, child, grandchild];
+            holders.sort();
+            holders
+        },
+        "every open Issue in the subtree holds it back"
+    );
+    for (finished, ready) in [(epic, false), (child, false), (grandchild, true)] {
+        set(&mut store, finished, "status", json!("done"));
+        assert_eq!(queue(&store).contains(&held), ready, "{finished}");
+    }
+    assert_eq!(find(&store, &format!("blocked_by:{epic}")), [held]);
+}
+
+#[test]
+fn a_cycle_through_a_subtree_is_refused_from_a_link_or_a_parent() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000))
+        .with_scheme(with_waits_for(Readiness::WaitsForChildren));
+    let (epic, child, other) = (
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+    );
+    set(&mut store, child, "parent", json!(epic.to_string()));
+    blocks(&mut store, other, child);
+    let err = store.link(&jace(), "waits_for", epic, other).unwrap_err();
+    let StoreError::Cycle { relation, path } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(relation, "waits_for");
+    assert!(path.iter().map(|issue| issue.id).eq([epic, other, child]));
+
+    let (source, waiting, moved) = (
+        new_issue(&mut store),
+        new_issue(&mut store),
+        new_issue(&mut store),
+    );
+    store.link(&jace(), "waits_for", source, waiting).unwrap();
+    blocks(&mut store, waiting, moved);
+    let err = store
+        .append(draft(moved, set_field("parent", json!(source.to_string()))))
+        .unwrap_err();
+    let StoreError::Cycle { relation, path } = err else {
+        panic!("{err}");
+    };
+    assert_eq!(
+        relation, "waits_for",
+        "below the source, it would hold up what it waits on"
+    );
+    assert!(
+        path.iter()
+            .map(|issue| issue.id)
+            .eq([moved, waiting, moved])
+    );
+    let err = store
+        .append(draft(
+            waiting,
+            set_field("parent", json!(source.to_string())),
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Cycle { path, .. } if path.len() == 2),
+        "below its own source, the target would wait on itself: {err}"
+    );
+}
+
+#[test]
 fn a_scheme_that_makes_held_links_a_cycle_leaves_the_queue_finite() {
     let dir = TempDir::new();
     let clock = ManualClock::at(1_000);

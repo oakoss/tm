@@ -1672,7 +1672,7 @@ impl Store {
         if let Some(missing) = missing {
             return Err(missing.into());
         }
-        let (sql, params) = query::compile(&resolved, self.schemes.holding_link_types());
+        let (sql, params) = query::compile(&resolved, self.schemes.holding());
         let mut stmt = self.conn.prepare(&sql)?;
         let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| {
             row.get::<_, Vec<u8>>(0)
@@ -1737,7 +1737,7 @@ impl Store {
     }
 
     fn blocks_at(&self, id: Uuid) -> Result<bool, StoreError> {
-        let (sql, params) = query::holding_at(self.schemes.holding_link_types(), id);
+        let (sql, params) = query::holding_at(self.schemes.holding(), id);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         Ok(stmt.query_row(rusqlite::params_from_iter(params), |row| row.get(0))?)
     }

@@ -649,13 +649,12 @@ impl Scheme {
         Ok(())
     }
 
-    /// The ids of the Link types that hold their target back while their
-    /// source is open.
+    /// The ids of the Link types of `readiness`.
     #[must_use]
-    pub fn holding_link_types(&self) -> Vec<String> {
+    pub fn link_type_ids(&self, readiness: crate::link::Readiness) -> Vec<String> {
         self.link_types()
             .into_iter()
-            .filter(|named| named.readiness == crate::link::Readiness::Blocks)
+            .filter(|named| named.readiness == readiness)
             .map(|named| named.id.to_owned())
             .collect()
     }

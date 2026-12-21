@@ -3,12 +3,37 @@
 //! stays correct for negation and will compose under `OR`.
 
 use rusqlite::types::Value as Sql;
+use tm_core::Scheme;
 use tm_core::filter::{CategoryScope, Condition, Literal, Resolved, Sort, SortTarget, Target};
+use tm_core::link::Readiness;
 use tm_core::scheme::WAITING_ON;
 use uuid::Uuid;
 
 /// The collation every store connection registers for comparing people.
 pub(crate) const FOLD: &str = "tm_fold";
+
+/// The Link types that hold their target back, by how they hold it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Holding {
+    /// While the Link's source is open.
+    pub(crate) blocks: Vec<String>,
+    /// While the source or any Issue below it is open.
+    pub(crate) children: Vec<String>,
+}
+
+impl Holding {
+    pub(crate) fn of(scheme: &Scheme) -> Self {
+        Self {
+            blocks: scheme.link_type_ids(Readiness::Blocks),
+            children: scheme.link_type_ids(Readiness::WaitsForChildren),
+        }
+    }
+
+    /// Every holding type, as a Link of it is stored.
+    pub(crate) fn all(&self) -> Vec<String> {
+        self.blocks.iter().chain(&self.children).cloned().collect()
+    }
+}
 
 /// SQL and its parameters, built side by side so placeholders stay in step.
 #[derive(Default)]
@@ -16,7 +41,7 @@ struct Builder {
     sql: String,
     params: Vec<Sql>,
     /// The Link types that hold their target back, for terms that read them.
-    holding: Vec<String>,
+    holding: Holding,
 }
 
 impl Builder {
@@ -29,15 +54,36 @@ impl Builder {
         self.sql.push('?');
     }
 
-    /// `IN (?, …)` for the holding Link types.
-    fn holding_types(&mut self) {
+    /// `IN (?, …)` for `types`.
+    fn types_in(&mut self, types: &[String]) {
         self.push("IN (");
-        for (i, link_type) in self.holding.clone().into_iter().enumerate() {
+        for (i, link_type) in types.iter().enumerate() {
             if i > 0 {
                 self.push(", ");
             }
-            self.param(Sql::Text(link_type));
+            self.param(Sql::Text(link_type.clone()));
         }
+        self.push(")");
+    }
+
+    /// `IN (?, …)` for the types that hold their target back while the
+    /// source is open.
+    fn holding_types(&mut self) {
+        self.types_in(&self.holding.blocks.clone());
+    }
+
+    /// `(src, dst)` for each Issue a `waits_for_children` Link's source, or
+    /// an Issue below it, holds back: one `src` per Issue in the subtree.
+    fn below_pairs(&mut self) {
+        let children = self.holding.children.clone();
+        self.push("(WITH RECURSIVE below(root, id) AS (SELECT src, src FROM links WHERE type ");
+        self.types_in(&children);
+        self.push(
+            " UNION SELECT below.root, c.id FROM below JOIN issues c ON c.parent_id = below.id) \
+             SELECT below.id AS src, l.dst AS dst FROM links l \
+             JOIN below ON below.root = l.src WHERE l.type ",
+        );
+        self.types_in(&children);
         self.push(")");
     }
 
@@ -84,7 +130,7 @@ fn sql_value(value: &Literal) -> Sql {
 /// The query for `resolved`: matching Issue ids in the requested order, with
 /// creation and id breaking ties so pages are stable. `holding` are the Link
 /// types that hold their target back.
-pub(crate) fn compile(resolved: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+pub(crate) fn compile(resolved: &Resolved, holding: Holding) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding,
         ..Builder::default()
@@ -118,7 +164,7 @@ pub(crate) fn compile(resolved: &Resolved, holding: Vec<String>) -> (String, Vec
 pub(crate) fn ready(
     todo: &Resolved,
     open: &Resolved,
-    holding: Vec<String>,
+    holding: Holding,
     now_ms: i64,
 ) -> (String, Vec<Sql>) {
     let mut b = Builder {
@@ -147,14 +193,23 @@ pub(crate) fn ready(
         b.push(" AND ");
         condition_sql(&mut b, condition);
     }
-    b.push(")) ORDER BY priority DESC, created_ms, id");
+    b.push("))");
+    if !b.holding.children.is_empty() {
+        b.push(" AND id NOT IN (SELECT p.dst FROM ");
+        b.below_pairs();
+        b.push(" p WHERE p.src IN ");
+        open_ids(&mut b, &open.conditions);
+        b.push(")");
+    }
+    b.push(" ORDER BY priority DESC, created_ms, id");
     (b.sql, b.params)
 }
 
-/// Links of a `holding` type whose both ends match `open`, as (src, dst). The
-/// unary `+` keeps the ends out of index lookups, so those Links are scanned
-/// once; otherwise the planner probes every pair of open Issues.
-pub(crate) fn open_blocks(open: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+/// Pairs of a `holding` type whose both ends match `open`, as (src, dst),
+/// `src` being the Issue that holds `dst` back. The unary `+` keeps the ends
+/// out of index lookups, so those Links are scanned once; otherwise the
+/// planner probes every pair of open Issues.
+pub(crate) fn open_blocks(open: &Resolved, holding: Holding) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding,
         ..Builder::default()
@@ -162,17 +217,23 @@ pub(crate) fn open_blocks(open: &Resolved, holding: Vec<String>) -> (String, Vec
     b.push("SELECT src, dst FROM links WHERE type ");
     b.holding_types();
     between_open(&mut b, &open.conditions);
+    if !b.holding.children.is_empty() {
+        b.push(" UNION SELECT src, dst FROM ");
+        b.below_pairs();
+        b.push(" WHERE 1");
+        between_open(&mut b, &open.conditions);
+    }
     (b.sql, b.params)
 }
 
 /// Whether any Link of a `holding` type joins `id` at either end.
-pub(crate) fn holding_at(holding: Vec<String>, id: Uuid) -> (String, Vec<Sql>) {
+pub(crate) fn holding_at(holding: Holding, id: Uuid) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding,
         ..Builder::default()
     };
     b.push("SELECT EXISTS (SELECT 1 FROM links WHERE type ");
-    b.holding_types();
+    b.types_in(&b.holding.all());
     b.push(" AND (src = ");
     b.param(Sql::Blob(id.as_bytes().to_vec()));
     b.push(" OR dst = ");
@@ -188,9 +249,9 @@ fn between_open(b: &mut Builder, open: &[Condition]) {
     open_ids(b, open);
 }
 
-/// Links of a `holding` type whose source is open, whatever the Issue it
+/// Pairs of a `holding` type whose holder is open, whatever the Issue it
 /// holds back.
-pub(crate) fn blocks_from_open(open: &Resolved, holding: Vec<String>) -> (String, Vec<Sql>) {
+pub(crate) fn blocks_from_open(open: &Resolved, holding: Holding) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding,
         ..Builder::default()
@@ -199,6 +260,12 @@ pub(crate) fn blocks_from_open(open: &Resolved, holding: Vec<String>) -> (String
     b.holding_types();
     b.push(" AND +src IN ");
     open_ids(&mut b, &open.conditions);
+    if !b.holding.children.is_empty() {
+        b.push(" UNION SELECT src, dst FROM ");
+        b.below_pairs();
+        b.push(" WHERE +src IN ");
+        open_ids(&mut b, &open.conditions);
+    }
     (b.sql, b.params)
 }
 
@@ -258,11 +325,11 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
                     b.push(" AND m.shortlist IN ");
                     b.list(values);
                 }),
-                Target::Blockers => linked(b, "dst", *negated, |b| {
+                Target::Blockers => linked(b, ("dst", &b.holding.all()), *negated, |b| {
                     b.push(" AND src IN ");
                     b.list(values);
                 }),
-                Target::Blocked => linked(b, "src", *negated, |b| {
+                Target::Blocked => linked(b, ("src", &b.holding.all()), *negated, |b| {
                     b.push(" AND dst IN ");
                     b.list(values);
                 }),
@@ -285,8 +352,8 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
             Target::SchemeValue(field) => member_of(b, "field_values", field, !present, |_| {}),
             Target::Set(field) => member_of(b, "set_members", field, !present, |_| {}),
             Target::Shortlist => on_shortlist(b, !present, |_| {}),
-            Target::Blockers => linked(b, "dst", !present, |_| {}),
-            Target::Blocked => linked(b, "src", !present, |_| {}),
+            Target::Blockers => linked(b, ("dst", &b.holding.all()), !present, |_| {}),
+            Target::Blocked => linked(b, ("src", &b.holding.all()), !present, |_| {}),
             Target::Sessions => written_in(b, !present, |_| {}),
             // The resolver refuses has: and no: on text, and reads a field's
             // presence from its own target.
@@ -467,23 +534,36 @@ fn any_session(b: &mut Builder, values: &[Literal]) {
 /// `[NOT] (0 OR …)`.
 fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
     b.push(if negated { "NOT (0" } else { "(0" });
+    let blocks = b.holding.blocks.clone();
     for (asked, end) in [(blocked, "dst"), (blocking, "src")] {
         if asked {
             b.push(" OR ");
-            linked(b, end, false, |b| between_open(b, open));
+            linked(b, (end, &blocks), false, |b| between_open(b, open));
+            if !b.holding.children.is_empty() {
+                b.push(&format!(" OR id IN (SELECT {end} FROM "));
+                b.below_pairs();
+                b.push(" WHERE 1");
+                between_open(b, open);
+                b.push(")");
+            }
         }
     }
     b.push(")");
 }
 
-/// `id [NOT] IN (SELECT end FROM links WHERE type IN (holding) …)`. Both ends
+/// `id [NOT] IN (SELECT end FROM links WHERE type IN (types) …)`. Both ends
 /// are `NOT NULL`, which `NOT IN` needs to be correct.
-fn linked(b: &mut Builder, end: &str, negated: bool, rest: impl FnOnce(&mut Builder)) {
+fn linked(
+    b: &mut Builder,
+    (end, types): (&str, &[String]),
+    negated: bool,
+    rest: impl FnOnce(&mut Builder),
+) {
     b.push(&format!(
         "id {}IN (SELECT {end} FROM links WHERE type ",
         if negated { "NOT " } else { "" }
     ));
-    b.holding_types();
+    b.types_in(types);
     rest(b);
     b.push(")");
 }
