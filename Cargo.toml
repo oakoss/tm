@@ -38,7 +38,7 @@ serde_json = "1.0.154"
 # feature to be fast on aarch64 (ADR 0006).
 sha2 = "0.11.1"
 # The version crossterm already builds, so the TUI adds no second copy.
-signal-hook = "0.3.18"
+signal-hook = "0.4.0"
 thiserror = "2.0.21"
 toml = "1.1.8"
 # Edits a repo file's Views in place, keeping the rest of it as written.
