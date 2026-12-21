@@ -1854,9 +1854,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// As setting it would: itself, or a descendant.
+    /// As setting it would: itself, a descendant, or a cycle of held Links.
     pub fn check_parent(&self, issue: Uuid, parent: Uuid) -> Result<(), StoreError> {
-        validate::parent_allowed(&self.conn, issue, parent).map_err(|err| err.named(&self.conn))
+        validate::parent_allowed(&self.conn, self.schemes.here(), issue, parent)
+            .map_err(|err| err.named(&self.conn))
     }
 
     /// Ahead of a create in `project`, which checks again.

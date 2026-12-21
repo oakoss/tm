@@ -5,7 +5,7 @@ use serde_json::json;
 use tm_core::Actor;
 use tm_store::Store;
 
-use crate::support::{Scratch, initialized, text, tm, tm_json as run, workspace_dir};
+use crate::support::{Scratch, initialized, text, tm, tm_json as run, tm_piped, workspace_dir};
 
 fn count(store: &Store, sql: &str) -> i64 {
     store
@@ -326,4 +326,38 @@ fn link_refuses_an_unknown_name_too_few_words_and_a_cycle() {
         doc["message"],
         "blocks would close a cycle: TM-2 -> TM-1 -> TM-2"
     );
+}
+
+#[test]
+fn a_parent_that_closes_a_held_cycle_is_refused_before_piped_text_is_read() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    for title in ["a", "b"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[link_types.after_all]\noutward = \"comes after all of\"\ninward = \"comes before\"\nreadiness = \"waits_for_children\"\n",
+    )
+    .unwrap();
+    let (code, doc) = run(&scratch, &repo, &["link", "TM-1", "after_all", "TM-2"]);
+    assert_eq!(code, Some(0), "{doc}");
+    let out = tm_piped(
+        &scratch,
+        &repo,
+        &[
+            "--json",
+            "edit",
+            "TM-2",
+            "--parent",
+            "TM-1",
+            "--set",
+            "description=-",
+        ],
+        " \n",
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["error"], "cycle", "{doc}");
 }

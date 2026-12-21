@@ -535,7 +535,7 @@ fn holding_path(
 /// Refuses `parent` for `issue` when it would close a cycle of parents, or
 /// one through the Issues a Link waiting for children holds back.
 fn parent_cycle(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     scheme: &Scheme,
     issue: Uuid,
     parent: Uuid,
@@ -560,7 +560,7 @@ fn parent_cycle(
 /// while that subtree, through the Issues it holds back, waits on the Link's
 /// target: a cycle the ready queue could never empty.
 fn parent_closes_holding(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     scheme: &Scheme,
     issue: Uuid,
     parent: Uuid,
@@ -1075,10 +1075,11 @@ fn ancestry_reaches(
     )
 }
 
-/// Refuses `parent` for `issue` as writing it would: the Issue itself, or
-/// one of its descendants.
+/// Refuses `parent` for `issue` as writing it would: the Issue itself, one
+/// of its descendants, or a parent that closes a cycle of held Links.
 pub(crate) fn parent_allowed(
     conn: &Connection,
+    scheme: &Scheme,
     issue: Uuid,
     parent: Uuid,
 ) -> Result<(), StoreError> {
@@ -1089,13 +1090,7 @@ pub(crate) fn parent_allowed(
             valid: Vec::new(),
         });
     }
-    match ancestry_reaches(conn, parent, issue)? {
-        Some(path) => Err(StoreError::Cycle {
-            relation: "parent".into(),
-            path: [issue].into_iter().chain(path).map(Into::into).collect(),
-        }),
-        None => Ok(()),
-    }
+    parent_cycle(conn, scheme, issue, parent)
 }
 
 fn current(
