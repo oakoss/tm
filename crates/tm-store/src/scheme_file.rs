@@ -521,6 +521,22 @@ fn link_types(
                 SchemeError::InvalidId(name.clone()).to_string(),
             ));
         }
+        if link::link_type(name).is_some() {
+            return Err(source.error(
+                id.span().start,
+                format!("{name} is a built-in Link type, which a Scheme cannot redefine"),
+            ));
+        }
+        // `tm link` reads a name that matches the id as outward.
+        let inward = link::spoken(spec.inward.get_ref());
+        if inward == link::spoken(name) && inward != link::spoken(spec.outward.get_ref()) {
+            return Err(source.error(
+                spec.inward.span().start,
+                format!(
+                    "Link type {name}'s inward name reads as its id, which tm link takes as outward"
+                ),
+            ));
+        }
         let names = [
             (name, id.span().start),
             (spec.outward.get_ref(), spec.outward.span().start),
@@ -1277,6 +1293,16 @@ type = "text"
                 link("outward = \"Relates-To\"\ninward = \"fed by\"\n"),
                 2,
                 "\"Relates-To\" already names the Link type relates_to",
+            ),
+            (
+                "[link_types.relates_to]\noutward = \"gates\"\ninward = \"gated by\"\n".into(),
+                1,
+                "relates_to is a built-in Link type, which a Scheme cannot redefine",
+            ),
+            (
+                "[link_types.gated_by]\noutward = \"gates\"\ninward = \"gated by\"\n".into(),
+                3,
+                "Link type gated_by's inward name reads as its id, which tm link takes as outward",
             ),
             (
                 format!(

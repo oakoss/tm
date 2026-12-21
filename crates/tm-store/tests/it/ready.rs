@@ -7,7 +7,7 @@ use serde_json::json;
 use tm_core::Scheme;
 use tm_core::filter::Context;
 use tm_core::link::{Defined, Readiness};
-use tm_store::{Ready, Store, StoreError};
+use tm_store::{PassedOver, Ready, Store, StoreError};
 use uuid::Uuid;
 
 use crate::support::{
@@ -133,14 +133,23 @@ fn each_issue_names_what_it_alone_holds_back() {
         [
             Ready {
                 issue: a,
-                unblocks: vec![only_a]
+                unblocks: vec![only_a],
+                via: [(only_a, "blocks".to_owned())].into_iter().collect(),
             },
             Ready {
                 issue: b,
-                unblocks: vec![]
+                unblocks: vec![],
+                via: BTreeMap::new(),
             },
         ]
     );
+}
+
+/// Whether `tm next` passes `issue` over as blocked.
+fn passed_over_blocked(store: &Store, issue: Uuid) -> bool {
+    store.eligibility(&[issue]).unwrap()[0]
+        .passed_over
+        .contains(&PassedOver::Blocked)
 }
 
 /// The built-in Scheme with `waits_for`, a defined type of `readiness`.
@@ -241,8 +250,25 @@ fn waiting_for_children_holds_an_issue_back_until_its_source_and_all_below_finis
     for (finished, ready) in [(epic, false), (child, false), (grandchild, true)] {
         set(&mut store, finished, "status", json!("done"));
         assert_eq!(queue(&store).contains(&held), ready, "{finished}");
+        assert_eq!(
+            passed_over_blocked(&store, held),
+            !ready,
+            "tm next: {finished}"
+        );
     }
     assert_eq!(find(&store, &format!("blocked_by:{epic}")), [held]);
+    assert_eq!(
+        find(&store, &format!("blocked_by:{grandchild}")),
+        [held],
+        "an Issue below the source holds it as the marker says"
+    );
+    let mut holders = find(&store, &format!("blocking:{held}"));
+    holders.sort();
+    assert_eq!(holders, {
+        let mut all = vec![epic, child, grandchild];
+        all.sort();
+        all
+    });
 }
 
 #[test]
@@ -262,7 +288,10 @@ fn a_cycle_through_a_subtree_is_refused_from_a_link_or_a_parent() {
         panic!("{err}");
     };
     assert_eq!(relation, "waits_for");
-    assert!(path.iter().map(|issue| issue.id).eq([epic, other, child]));
+    assert!(
+        path.iter().map(|issue| issue.id).eq([child, other, child]),
+        "the cycle runs through the child, not the source"
+    );
 
     let (source, waiting, moved) = (
         new_issue(&mut store),
@@ -305,6 +334,12 @@ fn a_fallback_waits_until_its_source_is_cancelled() {
         open(&dir.db(), &ManualClock::at(1_000)).with_scheme(with_waits_for(Readiness::OnFailure));
     let (plan, fallback) = (new_issue(&mut store), new_issue(&mut store));
     store.link(&jace(), "waits_for", plan, fallback).unwrap();
+    blocks(&mut store, plan, fallback);
+    assert_eq!(
+        store.ready().unwrap()[0].via[&fallback],
+        "waits_for",
+        "held by blocks too, the fallback is named, since only cancelling releases it"
+    );
     let find = |store: &Store, filter: &str| store.find(filter, Context { me: None }).unwrap();
     for (status, ready) in [
         ("todo", false),
@@ -314,6 +349,11 @@ fn a_fallback_waits_until_its_source_is_cancelled() {
     ] {
         set(&mut store, plan, "status", json!(status));
         assert_eq!(queue(&store).contains(&fallback), ready, "{status}");
+        assert_eq!(
+            passed_over_blocked(&store, fallback),
+            !ready,
+            "tm next: {status}"
+        );
         assert_eq!(find(&store, "is:blocked").is_empty(), ready, "{status}");
     }
     set(&mut store, plan, "status", json!("done"));
@@ -321,6 +361,11 @@ fn a_fallback_waits_until_its_source_is_cancelled() {
         store.open_blockers(&[fallback]).unwrap()[&fallback],
         [plan],
         "a source that succeeded still holds its fallback"
+    );
+    set(&mut store, plan, "archived", json!(true));
+    assert!(
+        !queue(&store).contains(&fallback),
+        "archiving a source that succeeded is no failure"
     );
     let err = store.link(&jace(), "blocks", fallback, plan).unwrap_err();
     assert!(matches!(err, StoreError::Cycle { .. }), "{err}");

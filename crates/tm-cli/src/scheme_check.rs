@@ -1,7 +1,7 @@
 //! `tm scheme check`: what a Scheme change would do to the Issues of the
 //! Projects this repo maps, before it takes effect (design.md, Health).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
@@ -13,6 +13,7 @@ use tm_core::scheme::Category;
 use tm_core::violation::Violation;
 use tm_store::scheme_file::{self, Texts};
 use tm_store::{Direction, IssueView, Store};
+use uuid::Uuid;
 
 use crate::doctor::{self, RepoIssues};
 use crate::error::CliError;
@@ -51,6 +52,8 @@ pub(crate) struct Change {
     /// Link types whose readiness `after` changes, with the open Issues
     /// their Links point at: what they stop or start holding back.
     pub(crate) links: ByLinkType,
+    /// Cycles of held Links `after` makes hold, by Key from a source back.
+    pub(crate) cycles: Vec<Vec<String>>,
 }
 
 impl Change {
@@ -61,6 +64,7 @@ impl Change {
             && self.types.is_empty()
             && self.statuses.is_empty()
             && self.links.is_empty()
+            && self.cycles.is_empty()
     }
 }
 
@@ -104,11 +108,59 @@ fn link_changes(
                 let (_, _, held): &mut (_, _, Vec<String>) = links
                     .entry(link.link_type.clone())
                     .or_insert((was, will, Vec::new()));
-                held.push(issue.shown_key());
+                if !held.contains(&issue.shown_key()) {
+                    held.push(issue.shown_key());
+                }
             }
         }
     }
     Ok(links)
+}
+
+/// The cycles of Links that `after` makes hold and no write checked, each
+/// by Key from a Link's source around and back, once each.
+fn new_cycles(
+    store: &Store,
+    (before, after): (&Scheme, &Scheme),
+    (issues, open): (&[&IssueView], &HashSet<Uuid>),
+) -> Result<Vec<Vec<String>>, CliError> {
+    let readiness = |scheme: &Scheme, id: &str| {
+        scheme
+            .link_type(id)
+            .map_or(Readiness::None, |named| named.readiness)
+    };
+    let mut seen: BTreeSet<Vec<Uuid>> = BTreeSet::new();
+    let mut cycles = Vec::new();
+    for issue in issues {
+        for link in store.links(issue.id)? {
+            let will = readiness(after, &link.link_type);
+            if link.direction != Direction::Outward
+                || will == Readiness::None
+                || readiness(before, &link.link_type) == will
+            {
+                continue;
+            }
+            let held = (issue.id, link.link_type.as_str(), link.other);
+            let Some(path) = store.held_cycle(after, held, open)? else {
+                continue;
+            };
+            if store.held_cycle(before, held, open)?.is_some() {
+                continue;
+            }
+            let mut members = path.clone();
+            members.sort();
+            members.dedup();
+            if seen.insert(members) {
+                let keys = store.issues(&path)?;
+                let key = |id: &Uuid| {
+                    let view = keys.iter().find(|view| view.id == *id);
+                    tm_store::shown_key(view.and_then(|view| view.key.as_deref()), *id)
+                };
+                cycles.push(path.iter().map(key).collect());
+            }
+        }
+    }
+    Ok(cycles)
 }
 
 /// Each Issue of `issues` judged under `before` and `after`.
@@ -342,6 +394,15 @@ fn changes(
     let (mapped, key) = here::mapping(&here.found, &here.cwd);
     let before = here::by_project(&here.store, (before.resolve_as_read(&mapped)?, key.clone()))?;
     let after = here::by_project(&here.store, (after.resolve_all(&mapped)?, key))?;
+    // Only open Issues wait, so only they can be stuck in a cycle, which can
+    // cross Projects.
+    let open: HashSet<Uuid> = (here.store.every_issue()?.into_iter())
+        .filter(|view| {
+            !matches!(view.category, Some(Category::Done | Category::Cancelled))
+                && view.fields.get("archived") != Some(&serde_json::json!(true))
+        })
+        .map(|view| view.id)
+        .collect();
     read.projects
         .iter()
         .map(|(project, key)| {
@@ -351,6 +412,7 @@ fn changes(
             let schemes = (&**before.of(*project), &**after.of(*project));
             let mut change = compare(schemes.0, schemes.1, &issues);
             change.links = link_changes(&here.store, schemes, &issues)?;
+            change.cycles = new_cycles(&here.store, schemes, (&issues, &open))?;
             Ok((key.clone(), change))
         })
         .collect()
@@ -415,6 +477,13 @@ fn text(read: &RepoIssues, changes: &[(String, Change)]) -> String {
                 ),
             };
         }
+        for cycle in &change.cycles {
+            let _ = writeln!(
+                text,
+                "  holds back a cycle no Issue in it can leave: {}",
+                cycle.join(" -> ")
+            );
+        }
     }
     if let Some(line) = doctor::unchecked_line(read) {
         let _ = writeln!(text, "{line}");
@@ -450,6 +519,7 @@ fn json(read: &RepoIssues, changes: &[(String, Change)]) -> Value {
                     .map(|(id, issues)| json!({ "status": id, "issues": issues }))
                     .collect::<Vec<_>>(),
                 "made_non_conforming": change.broken,
+                "cycles": change.cycles,
                 "link_types": change.links.iter()
                     .map(|(id, (was, will, issues))| json!({
                         "type": id,

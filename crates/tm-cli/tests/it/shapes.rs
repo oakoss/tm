@@ -172,6 +172,7 @@ fn move_answers_in_a_fixed_shape() {
         "links": [
           {
             "direction": "outward",
+            "fallback": null,
             "name": "blocks",
             "other": {
               "archived": false,
@@ -493,6 +494,7 @@ fn undo_answers_in_a_fixed_shape() {
             "links": [
               {
                 "direction": "outward",
+                "fallback": null,
                 "name": "blocks",
                 "other": {
                   "archived": false,
@@ -881,7 +883,9 @@ fn ready_answers_in_a_fixed_shape() {
             "unblocks": [
               {
                 "id": "[id]",
-                "key": "TM-2"
+                "key": "TM-2",
+                "readiness": "blocks",
+                "type": "blocks"
               }
             ]
           }

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use serde_json::json;
 use tm_core::Actor;
@@ -36,6 +37,8 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
     assert_eq!(doc["data"]["link"]["name"], "is waited for by");
     let (_, doc) = run(&scratch, &repo, &["show", "TM-2"]);
     assert_eq!(doc["data"]["links"][0]["name"], "waits for", "{doc}");
+    let ready = text(&tm(&scratch, &repo, &["ready"]).stdout);
+    assert!(ready.contains("(unblocks TM-1 via waits_for)"), "{ready}");
     let history = text(&tm(&scratch, &repo, &["history", "TM-1"]).stdout);
     assert!(
         history.contains("linked: is waited for by TM-2"),
@@ -73,6 +76,11 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
         doc["data"]["links"][0]["name"], "waits_for",
         "an unknown type is named by its id"
     );
+    let (_, doc) = run(&scratch, &repo, &["show", "TM-1"]);
+    assert_eq!(
+        doc["data"]["links"][0]["name"], "is the target of waits_for from",
+        "and from its target, not as if it were the source"
+    );
     let (code, doc) = run(
         &scratch,
         &repo,
@@ -92,11 +100,41 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
         (Some(1), &json!("invalid_value")),
         "{doc}"
     );
-    let out = tm(&scratch, &repo, &["unlink", "TM-2", "waits_for", "TM-1"]);
     assert!(
-        !out.status.success(),
-        "no name resolves to a type the Scheme dropped"
+        doc["message"].as_str().unwrap().contains("[link_types]"),
+        "{doc}"
     );
+    unlinks_a_dropped_type_by_its_id(&scratch, &repo);
+}
+
+/// TM-2 holds a `waits_for` Link to TM-1 that the Scheme no longer defines.
+fn unlinks_a_dropped_type_by_its_id(scratch: &Scratch, repo: &Path) {
+    let (code, doc) = run(scratch, repo, &["unlink", "TM-2", "waits_fro", "TM-1"]);
+    assert_eq!(
+        (code, &doc["error"]),
+        (Some(1), &json!("invalid_value")),
+        "a typo names no held Link: {doc}"
+    );
+    let (code, doc) = run(scratch, repo, &["unlink", "TM-1", "waits_for", "TM-2"]);
+    assert_eq!(
+        (code, &doc["error"]),
+        (Some(1), &json!("not_linked")),
+        "a dropped type's id reads from its source alone: {doc}"
+    );
+    assert!(
+        doc["message"]
+            .as_str()
+            .unwrap()
+            .contains("tm unlink TM-2 waits_for TM-1"),
+        "{doc}"
+    );
+    let out = tm(scratch, repo, &["unlink", "TM-2", "waits_for", "TM-1"]);
+    assert!(
+        out.status.success(),
+        "a held Link of a type the Scheme dropped is removed by its id: {out:?}"
+    );
+    let (_, doc) = run(scratch, repo, &["show", "TM-2"]);
+    assert_eq!(doc["data"]["links"], json!([]));
 }
 
 #[test]
@@ -115,18 +153,33 @@ fn show_says_a_fallback_is_no_longer_needed_once_its_source_succeeds() {
     .unwrap();
     let run_text = |args: &[&str]| text(&tm(&scratch, &repo, args).stdout);
     run_text(&["link", "TM-1", "falls", "back", "to", "TM-2"]);
+    let state = |key: &str| {
+        let (_, doc) = run(&scratch, &repo, &["show", key]);
+        doc["data"]["links"][0]["fallback"].clone()
+    };
+    let shown = run_text(&["show", "TM-2"]);
+    assert!(
+        shown.contains("is the fallback for TM-1 (this fallback waits until it is cancelled)"),
+        "{shown}"
+    );
+    assert_eq!(state("TM-2"), "waiting");
+    let ready = run_text(&["ready"]);
+    assert!(ready.contains("(unblocks TM-2 if cancelled)"), "{ready}");
     let fallback = "succeeded, so this fallback is no longer needed";
-    assert!(!run_text(&["show", "TM-2"]).contains(fallback));
     run_text(&["move", "TM-1", "done"]);
     let shown = run_text(&["show", "TM-2"]);
     assert!(
         shown.contains(&format!("is the fallback for TM-1 (done, {fallback})")),
         "{shown}"
     );
+    assert_eq!(state("TM-2"), "not_needed");
     assert!(
         !run_text(&["show", "TM-1"]).contains(fallback),
         "only the fallback's end says it"
     );
+    assert_eq!(state("TM-1"), json!(null));
+    run_text(&["move", "TM-1", "cancelled"]);
+    assert_eq!(state("TM-2"), "released");
 }
 
 #[test]

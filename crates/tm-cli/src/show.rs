@@ -267,12 +267,27 @@ fn write_comments(text: &mut String, name: &str, comments: &[CommentView], earli
     }
 }
 
+/// Where a fallback stands, read from its own end of a Link of `on_failure`
+/// readiness: `waiting` for its source to be cancelled, `not_needed` once
+/// the source is done, `released` once it is cancelled.
+fn fallback(link: &LinkView, other: Option<&IssueView>) -> Option<&'static str> {
+    if link.readiness != Readiness::OnFailure || link.direction != Direction::Inward {
+        return None;
+    }
+    Some(match other.and_then(|other| other.category) {
+        Some(Category::Done) => "not_needed",
+        Some(Category::Cancelled) => "released",
+        _ => "waiting",
+    })
+}
+
 fn link_json(link: &LinkView, other: Option<&IssueView>) -> Value {
     json!({
         "type": link.link_type,
         "direction": link.direction,
         "name": link.name,
         "readiness": link.readiness,
+        "fallback": fallback(link, other),
         "other": {
             "id": link.other,
             "key": other.and_then(|other| other.key.clone()),
@@ -388,11 +403,12 @@ fn link_line(link: &LinkView, other: Option<&IssueView>) -> String {
     if other.is_some_and(follow::archived) {
         marks.push("archived".to_owned());
     }
-    if link.readiness == Readiness::OnFailure
-        && link.direction == Direction::Inward
-        && other.is_some_and(|other| other.category == Some(Category::Done))
-    {
-        marks.push("succeeded, so this fallback is no longer needed".to_owned());
+    match fallback(link, other) {
+        Some("waiting") => marks.push("this fallback waits until it is cancelled".to_owned()),
+        Some("not_needed") => {
+            marks.push("succeeded, so this fallback is no longer needed".to_owned());
+        }
+        _ => {}
     }
     if marks.is_empty() {
         format!("{} {name}", link.name)

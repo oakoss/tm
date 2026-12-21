@@ -92,7 +92,16 @@ impl Queue {
             .iter()
             .map(|ready| (ready.issue, ready.unblocks.clone()))
             .collect();
-        let unblocks = named(store, unblocks)?;
+        let mut unblocks = named(store, unblocks)?;
+        let scheme = store.schemes().here();
+        for ready in &ready {
+            for named in unblocks.get_mut(&ready.issue).into_iter().flatten() {
+                if let Some(link_type) = ready.via.get(&named.id()) {
+                    named.readiness = scheme.link_type(link_type).map(|known| known.readiness);
+                    named.link_type = Some(link_type.clone());
+                }
+            }
+        }
         let projects = project_keys(store, &views)?;
         let on = shortlists_of(store, &views)?;
         Ok(Self {

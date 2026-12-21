@@ -91,30 +91,31 @@ impl Builder {
         self.types_in(&self.holding.blocks.clone());
     }
 
-    /// ` UNION SELECT src, dst FROM links …` for each fallback Link whose
-    /// source still holds its target back, with `ends` placing the pair, or
-    /// nothing without a fallback type.
+    /// ` UNION SELECT src, dst, type FROM links …` for each fallback Link
+    /// whose source still holds its target back, with `ends` placing the
+    /// pair, or nothing without a fallback type.
     fn failure_pairs(&mut self, ends: impl FnOnce(&mut Self)) {
         if self.holding.failure.is_empty() {
             return;
         }
-        let (failure, unfailed) = (self.holding.failure.clone(), self.holding.unfailed.clone());
-        self.push(" UNION SELECT src, dst FROM links WHERE type ");
+        let failure = self.holding.failure.clone();
+        self.push(" UNION SELECT src, dst, type FROM links WHERE type ");
         self.types_in(&failure);
         self.push(" AND +src IN ");
-        open_ids(self, &unfailed);
+        unfailed_ids(self);
         ends(self);
     }
 
-    /// `(src, dst)` for each Issue a `waits_for_children` Link's source, or
-    /// an Issue below it, holds back: one `src` per Issue in the subtree.
+    /// `(src, dst, type)` for each Issue a `waits_for_children` Link's
+    /// source, or an Issue below it, holds back: one `src` per Issue in the
+    /// subtree.
     fn below_pairs(&mut self) {
         let children = self.holding.children.clone();
         self.push("(WITH RECURSIVE below(root, id) AS (SELECT src, src FROM links WHERE type ");
         self.types_in(&children);
         self.push(
             " UNION SELECT below.root, c.id FROM below JOIN issues c ON c.parent_id = below.id) \
-             SELECT below.id AS src, l.dst AS dst FROM links l \
+             SELECT below.id AS src, l.dst AS dst, l.type AS type FROM links l \
              JOIN below ON below.root = l.src WHERE l.type ",
         );
         self.types_in(&children);
@@ -236,31 +237,30 @@ pub(crate) fn ready(
         b.push(")");
     }
     if !b.holding.failure.is_empty() {
-        let (failure, unfailed) = (b.holding.failure.clone(), b.holding.unfailed.clone());
+        let failure = b.holding.failure.clone();
         b.push(" AND id NOT IN (SELECT dst FROM links WHERE type ");
         b.types_in(&failure);
         b.push(" AND +src IN ");
-        open_ids(&mut b, &unfailed);
+        unfailed_ids(&mut b);
         b.push(")");
     }
     b.push(" ORDER BY priority DESC, created_ms, id");
     (b.sql, b.params)
 }
 
-/// Pairs of a `holding` type whose both ends match `open`, as (src, dst),
-/// `src` being the Issue that holds `dst` back. The unary `+` keeps the ends
-/// out of index lookups, so those Links are scanned once; otherwise the
-/// planner probes every pair of open Issues.
+/// Pairs of a `holding` type whose both ends match `open`, as (src, dst,
+/// type), once per Link. The unary `+` keeps the ends out of index lookups,
+/// so those Links are scanned once; otherwise the planner probes every pair.
 pub(crate) fn open_blocks(open: &Resolved, holding: Holding) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding,
         ..Builder::default()
     };
-    b.push("SELECT src, dst FROM links WHERE type ");
+    b.push("SELECT src, dst, type FROM links WHERE type ");
     b.holding_types();
     between_open(&mut b, &open.conditions);
     if !b.holding.children.is_empty() {
-        b.push(" UNION SELECT src, dst FROM ");
+        b.push(" UNION SELECT src, dst, type FROM ");
         b.below_pairs();
         b.push(" WHERE 1");
         between_open(&mut b, &open.conditions);
@@ -302,12 +302,12 @@ pub(crate) fn blocks_from_open(open: &Resolved, holding: Holding) -> (String, Ve
         holding,
         ..Builder::default()
     };
-    b.push("SELECT src, dst FROM links WHERE type ");
+    b.push("SELECT src, dst, type FROM links WHERE type ");
     b.holding_types();
     b.push(" AND +src IN ");
     open_ids(&mut b, &open.conditions);
     if !b.holding.children.is_empty() {
-        b.push(" UNION SELECT src, dst FROM ");
+        b.push(" UNION SELECT src, dst, type FROM ");
         b.below_pairs();
         b.push(" WHERE +src IN ");
         open_ids(&mut b, &open.conditions);
@@ -323,6 +323,17 @@ fn open_ids(b: &mut Builder, open: &[Condition]) {
     for condition in open {
         b.push(" AND ");
         condition_sql(b, condition);
+    }
+    b.push(")");
+}
+
+/// The Issues a fallback's source holds it back as: not cancelled, archived
+/// or not, since archiving a source that succeeded is no failure.
+fn unfailed_ids(b: &mut Builder) {
+    b.push("(SELECT id FROM issues WHERE 1");
+    for condition in b.holding.unfailed.clone() {
+        b.push(" AND ");
+        condition_sql(b, &condition);
     }
     b.push(")");
 }
@@ -372,11 +383,11 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
                     b.push(" AND m.shortlist IN ");
                     b.list(values);
                 }),
-                Target::Blockers => linked(b, ("dst", &b.holding.all()), *negated, |b| {
+                Target::Blockers => held_by(b, "dst", *negated, |b| {
                     b.push(" AND src IN ");
                     b.list(values);
                 }),
-                Target::Blocked => linked(b, ("src", &b.holding.all()), *negated, |b| {
+                Target::Blocked => held_by(b, "src", *negated, |b| {
                     b.push(" AND dst IN ");
                     b.list(values);
                 }),
@@ -399,8 +410,8 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
             Target::SchemeValue(field) => member_of(b, "field_values", field, !present, |_| {}),
             Target::Set(field) => member_of(b, "set_members", field, !present, |_| {}),
             Target::Shortlist => on_shortlist(b, !present, |_| {}),
-            Target::Blockers => linked(b, ("dst", &b.holding.all()), !present, |_| {}),
-            Target::Blocked => linked(b, ("src", &b.holding.all()), !present, |_| {}),
+            Target::Blockers => held_by(b, "dst", !present, |_| {}),
+            Target::Blocked => held_by(b, "src", !present, |_| {}),
             Target::Sessions => written_in(b, !present, |_| {}),
             // The resolver refuses has: and no: on text, and reads a field's
             // presence from its own target.
@@ -594,11 +605,11 @@ fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition]
                 b.push(")");
             }
             if !b.holding.failure.is_empty() {
-                let (failure, unfailed) = (b.holding.failure.clone(), b.holding.unfailed.clone());
+                let failure = b.holding.failure.clone();
                 b.push(&format!(" OR id IN (SELECT {end} FROM links WHERE type "));
                 b.types_in(&failure);
                 b.push(" AND +src IN ");
-                open_ids(b, &unfailed);
+                unfailed_ids(b);
                 b.push(" AND +dst IN ");
                 open_ids(b, open);
                 b.push(")");
@@ -623,6 +634,21 @@ fn linked(
     b.types_in(types);
     rest(b);
     b.push(")");
+}
+
+/// [`linked`] for every holding type, adding as holders the Issues below a
+/// `waits_for_children` Link's source; `rest` narrows both.
+fn held_by(b: &mut Builder, end: &str, negated: bool, rest: impl Fn(&mut Builder)) {
+    let all = b.holding.all();
+    linked(b, (end, &all), negated, |b| {
+        rest(b);
+        if !b.holding.children.is_empty() {
+            b.push(&format!(" UNION SELECT {end} FROM "));
+            b.below_pairs();
+            b.push(" WHERE 1");
+            rest(b);
+        }
+    });
 }
 
 /// `id [NOT] IN` the Issues on a Short-list by ADR 0016's read rule: a live

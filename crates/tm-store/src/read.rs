@@ -450,12 +450,14 @@ pub(crate) fn links(
         let known = scheme.link_type(&link_type);
         let inward = row.get::<_, bool>(2)? && !known.is_some_and(|def| def.symmetric);
         let name = match known {
-            Some(def) if inward => def.inward,
-            Some(def) => def.outward,
-            None => &link_type,
+            Some(def) if inward => def.inward.to_owned(),
+            Some(def) => def.outward.to_owned(),
+            // An unknown type is directional, so its id reads from the source.
+            None if inward => format!("is the target of {link_type} from"),
+            None => link_type.clone(),
         };
         links.push(LinkView {
-            name: name.to_owned(),
+            name,
             readiness: known.map_or(tm_core::link::Readiness::None, |def| def.readiness),
             direction: if inward {
                 Direction::Inward

@@ -44,7 +44,7 @@ fn ready_lists_startable_work_with_what_each_unblocks() {
     assert_eq!(data["issues"][1]["project"], "TM");
     assert_eq!(
         data["issues"][1]["unblocks"],
-        json!([{ "id": held.to_string(), "key": "TM-3" }])
+        json!([{ "id": held.to_string(), "key": "TM-3", "type": "blocks", "readiness": "blocks" }])
     );
 
     let out = tm(&scratch, &repo, &["ready"]);

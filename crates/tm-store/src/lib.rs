@@ -43,7 +43,7 @@ mod watch;
 pub mod workspace;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1925,6 +1925,22 @@ impl Store {
                 .map(|id| uuid_from(&id?))
                 .collect::<Result<Vec<_>, _>>()?;
             read::issues(&store.conn, &store.schemes, &ids)
+        })
+    }
+
+    /// The cycle a held Link closes under `scheme`, through `within` alone.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
+    pub fn held_cycle(
+        &self,
+        scheme: &Scheme,
+        (source, link_type, target): (Uuid, &str, Uuid),
+        within: &HashSet<Uuid>,
+    ) -> Result<Option<Vec<Uuid>>, StoreError> {
+        self.read(|store| {
+            validate::held_cycle(&store.conn, scheme, (source, link_type, target), within)
         })
     }
 

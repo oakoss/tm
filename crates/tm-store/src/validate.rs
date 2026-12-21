@@ -433,13 +433,45 @@ fn check_link(
     } else {
         HashSet::from([source])
     };
-    if let Some(path) = holding_path(tx, &holding, target, &goals)? {
+    if let Some(path) = holding_path(tx, &holding, target, (&goals, None))? {
         return Err(StoreError::Cycle {
             relation: link_type.to_owned(),
-            path: [source].into_iter().chain(path).map(Into::into).collect(),
+            path: closed(source, path).into_iter().map(Into::into).collect(),
         });
     }
     Ok(())
+}
+
+/// The cycle a held Link of `link_type` from `source` to `target` closes
+/// when `scheme`'s readiness is read, from `source` around and back.
+pub(crate) fn held_cycle(
+    conn: &Connection,
+    scheme: &Scheme,
+    (source, link_type, target): (Uuid, &str, Uuid),
+    within: &HashSet<Uuid>,
+) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let holding = Holding::of(scheme);
+    if !holding.all().iter().any(|held| held == link_type) || !within.contains(&target) {
+        return Ok(None);
+    }
+    let mut goals = if holding.children.iter().any(|held| held == link_type) {
+        subtree(conn, source)?
+    } else {
+        HashSet::from([source])
+    };
+    goals.retain(|goal| within.contains(goal));
+    Ok(
+        holding_path(conn, &holding, target, (&goals, Some(within)))?
+            .map(|path| closed(source, path)),
+    )
+}
+
+/// A cycle a held Link from `source` closes, given the path from its target
+/// back to `source` or, for a Link waiting for children, to an Issue below
+/// `source`, which is then where the cycle starts and ends.
+fn closed(source: Uuid, path: Vec<Uuid>) -> Vec<Uuid> {
+    let start = path.last().copied().unwrap_or(source);
+    [start].into_iter().chain(path).collect()
 }
 
 /// `root` and every Issue below it.
@@ -461,13 +493,14 @@ fn subtree(conn: &Connection, root: Uuid) -> Result<HashSet<Uuid>, StoreError> {
 /// targets of its own holding Links and of the Links waiting for children
 /// from it or any Issue above it.
 fn holding_path(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     holding: &Holding,
     start: Uuid,
-    goals: &HashSet<Uuid>,
+    (goals, within): (&HashSet<Uuid>, Option<&HashSet<Uuid>>),
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
     let direct = holding.direct();
     if holding.children.is_empty()
+        && within.is_none()
         && let [goal] = goals.iter().copied().collect::<Vec<_>>()[..]
     {
         return blocking_path(tx, &direct, start, goal);
@@ -496,7 +529,7 @@ fn holding_path(
         );
     }
     let texts: Vec<String> = direct.into_iter().chain(holding.children.clone()).collect();
-    shortest_path(tx, (&next, &texts), start, goals)
+    shortest_path(tx, (&next, &texts), start, (goals, within))
 }
 
 /// Refuses `parent` for `issue` when it would close a cycle of parents, or
@@ -562,7 +595,7 @@ fn parent_closes_holding(
     let below = subtree(tx, issue)?;
     for (link_type, target) in waits {
         let target = uuid_from(&target)?;
-        if let Some(path) = holding_path(tx, &holding, target, &below)? {
+        if let Some(path) = holding_path(tx, &holding, target, (&below, None))? {
             return Ok(Some((link_type, [issue].into_iter().chain(path).collect())));
         }
     }
@@ -620,7 +653,7 @@ pub(crate) fn has_link(
 /// order, without which the planner scanned every Link per step (ADR 0009).
 /// The path is walked only after the query finds one.
 fn blocking_path(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     holding: &[String],
     start: Uuid,
     goal: Uuid,
@@ -664,7 +697,7 @@ fn blocking_path(
         "SELECT dst FROM links WHERE src = ?1 AND type IN ({})",
         types(2)
     );
-    shortest_path(tx, (&next, holding), start, &HashSet::from([goal]))?
+    shortest_path(tx, (&next, holding), start, (&HashSet::from([goal]), None))?
         .ok_or_else(|| {
             StoreError::Corrupt("a blocks path the recursive query found is missing".into())
         })
@@ -678,7 +711,7 @@ fn shortest_path(
     tx: &Connection,
     (next, texts): (&str, &[String]),
     start: Uuid,
-    goals: &HashSet<Uuid>,
+    (goals, within): (&HashSet<Uuid>, Option<&HashSet<Uuid>>),
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
     let mut stmt = tx.prepare(next)?;
     let mut came_from = HashMap::from([(start, start)]);
@@ -706,6 +739,9 @@ fn shortest_path(
             .collect::<Result<Vec<_>, _>>()?;
         for bytes in ids {
             let id = uuid_from(&bytes)?;
+            if within.is_some_and(|within| !within.contains(&id)) {
+                continue;
+            }
             if let Entry::Vacant(entry) = came_from.entry(id) {
                 entry.insert(at);
                 queue.push_back(id);
@@ -1035,7 +1071,7 @@ fn ancestry_reaches(
             &[],
         ),
         start,
-        &HashSet::from([goal]),
+        (&HashSet::from([goal]), None),
     )
 }
 

@@ -245,7 +245,7 @@ fn link_line(
         Some(known) if entry.subject == issue => (target, known.outward.to_owned()),
         Some(known) => (entry.subject, known.inward.to_owned()),
         None if entry.subject == issue => (target, link_type.to_owned()),
-        None => (entry.subject, link_type.to_owned()),
+        None => (entry.subject, format!("is the target of {link_type} from")),
     };
     let verb = if present { "linked" } else { "unlinked" };
     Ok(format!("{verb}: {name} {}", names.key(other)?))

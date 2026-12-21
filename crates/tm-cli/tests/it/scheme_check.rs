@@ -99,10 +99,195 @@ fn a_candidate_file_lists_the_violations_it_adds_and_writes_nothing() {
                 "removed_types": [],
                 "removed_statuses": [],
                 "made_non_conforming": ["TM-2"],
+                "cycles": [],
                 "link_types": [],
             }],
             "unchecked": 0,
         })
+    );
+}
+
+#[test]
+fn a_candidate_that_makes_held_links_a_cycle_names_it() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let defined = |readiness: &str| {
+        format!(
+            "[link_types.pairs]\noutward = \"pairs with\"\ninward = \"is paired with\"\nreadiness = \"{readiness}\"\n"
+        )
+    };
+    fs::write(
+        crate::support::workspace_dir(&scratch, &repo).join("scheme.toml"),
+        defined("none"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        new_task(&scratch, &repo, &[]);
+    }
+    for (from, to) in [("TM-1", "TM-2"), ("TM-2", "TM-1")] {
+        let out = tm(&scratch, &repo, &["link", from, "pairs", "with", to]);
+        assert!(out.status.success(), "no readiness, so no cycle: {out:?}");
+    }
+    let file = candidate(&scratch, &defined("blocks"));
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    let shown = text(&out.stdout);
+    assert!(
+        shown.contains("  holds back a cycle no Issue in it can leave: TM-1 -> TM-2 -> TM-1\n"),
+        "{shown}"
+    );
+    assert_eq!(shown.matches("holds back a cycle").count(), 1, "{shown}");
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out)["projects"][0]["cycles"],
+        json!([["TM-1", "TM-2", "TM-1"]])
+    );
+    // A Link waiting for children closes a cycle through an Issue below its source.
+    new_task(&scratch, &repo, &[]);
+    new_task(&scratch, &repo, &["--parent", "TM-3"]);
+    new_task(&scratch, &repo, &[]);
+    for args in [
+        &["link", "TM-3", "pairs", "with", "TM-5"][..],
+        &["link", "TM-5", "blocks", "TM-4"],
+    ] {
+        assert!(tm(&scratch, &repo, args).status.success(), "{args:?}");
+    }
+    let below = candidate(&scratch, &defined("waits_for_children"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &below]);
+    assert!(
+        data(&out)["projects"][0]["cycles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["TM-4", "TM-5", "TM-4"])),
+        "{out:?}"
+    );
+    let file = candidate(&scratch, &defined("blocks"));
+    assert!(
+        tm(&scratch, &repo, &["move", "TM-2", "done"])
+            .status
+            .success()
+    );
+    let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+    assert!(
+        !text(&out.stdout).contains("holds back a cycle"),
+        "a finished member holds nothing back: {out:?}"
+    );
+}
+
+#[test]
+fn a_candidates_cycle_runs_through_open_issues_and_only_a_new_one_is_named() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let defined = |readiness: &str| {
+        format!(
+            "[link_types.pairs]\noutward = \"pairs with\"\ninward = \"is paired with\"\nreadiness = \"{readiness}\"\n"
+        )
+    };
+    let scheme = crate::support::workspace_dir(&scratch, &repo).join("scheme.toml");
+    fs::write(&scheme, defined("none")).unwrap();
+    for _ in 0..5 {
+        new_task(&scratch, &repo, &[]);
+    }
+    for args in [
+        &["link", "TM-1", "pairs", "with", "TM-2"][..],
+        &["link", "TM-2", "blocks", "TM-3"],
+        &["link", "TM-3", "blocks", "TM-1"],
+        &["link", "TM-2", "blocks", "TM-4"],
+        &["link", "TM-4", "blocks", "TM-5"],
+        &["link", "TM-5", "blocks", "TM-1"],
+        &["move", "TM-3", "done"],
+    ] {
+        assert!(tm(&scratch, &repo, args).status.success(), "{args:?}");
+    }
+    let file = candidate(&scratch, &defined("blocks"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out)["projects"][0]["cycles"],
+        json!([["TM-1", "TM-2", "TM-4", "TM-5", "TM-1"]]),
+        "the shorter cycle through done TM-3 hides no open one: {out:?}"
+    );
+    fs::write(&scheme, defined("blocks")).unwrap();
+    let file = candidate(&scratch, &defined("waits_for_children"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out)["projects"][0]["cycles"],
+        json!([]),
+        "a cycle the Workspace already holds is not new: {out:?}"
+    );
+    fs::write(&scheme, defined("none")).unwrap();
+    assert!(
+        tm(&scratch, &repo, &["edit", "TM-4", "--set", "archived=true"])
+            .status
+            .success()
+    );
+    let file = candidate(&scratch, &defined("blocks"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert_eq!(
+        data(&out)["projects"][0]["cycles"],
+        json!([]),
+        "an archived Issue holds nothing back: {out:?}"
+    );
+}
+
+#[test]
+fn a_candidates_cycle_is_named_through_a_done_parent_and_across_projects() {
+    let scratch = Scratch::new();
+    let (repo, mut store, _) = initialized(&scratch);
+    store
+        .create_project(&Actor::human("jace"), "TUI", "Terminal UI")
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "tui".into(),
+        project: "TUI".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    let tui = repo.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    let defined = |readiness: &str| {
+        format!(
+            "[link_types.pairs]\noutward = \"pairs with\"\ninward = \"is paired with\"\nreadiness = \"{readiness}\"\n"
+        )
+    };
+    fs::write(
+        crate::support::workspace_dir(&scratch, &repo).join("scheme.toml"),
+        defined("none"),
+    )
+    .unwrap();
+    new_task(&scratch, &repo, &[]);
+    new_task(&scratch, &repo, &["--parent", "TM-1"]);
+    new_task(&scratch, &repo, &[]);
+    new_task(&scratch, &tui, &[]);
+    for args in [
+        &["link", "TM-1", "pairs", "with", "TM-3"][..],
+        &["link", "TM-3", "blocks", "TM-2"],
+        &["move", "TM-1", "done"],
+        &["link", "TM-3", "pairs", "with", "TUI-1"],
+        &["link", "TUI-1", "blocks", "TM-3"],
+    ] {
+        assert!(tm(&scratch, &repo, args).status.success(), "{args:?}");
+    }
+    let file = candidate(&scratch, &defined("waits_for_children"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    let cycles = &data(&out)["projects"][0]["cycles"];
+    assert!(
+        cycles
+            .as_array()
+            .unwrap()
+            .contains(&json!(["TM-2", "TM-3", "TM-2"])),
+        "a done parent still holds through its open child: {out:?}"
+    );
+    let file = candidate(&scratch, &defined("blocks"));
+    let out = tm(&scratch, &repo, &["--json", "scheme", "check", &file]);
+    assert!(
+        data(&out)["projects"][0]["cycles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["TM-3", "TUI-1", "TM-3"])),
+        "{out:?}"
     );
 }
 
