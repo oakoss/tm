@@ -628,9 +628,12 @@ fn gated(b: &mut Builder) {
 fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
     b.push(if negated { "NOT (0" } else { "(0" });
     if blocked {
-        b.push(" OR (");
+        b.push(" OR ((");
         gated(b);
-        b.push(" AND id IN ");
+        // A question asked before Gates waits through `waiting_on` alone.
+        b.push(" OR id IN (SELECT issue_id FROM field_values WHERE field = ");
+        b.param(Sql::Text(WAITING_ON.to_owned()));
+        b.push(")) AND id IN ");
         open_ids(b, open);
         b.push(")");
     }

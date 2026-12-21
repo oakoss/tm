@@ -357,6 +357,9 @@ fn set_value(
     }
     if wins(tx, op.subject, field, "", version)? {
         record(tx, op.subject, field, "", true, version)?;
+        if field == WAITING_ON {
+            return derive_waiting_on(tx, op.subject);
+        }
         write_target(tx, op.subject, field, target)?;
     }
     Ok(())
@@ -375,7 +378,7 @@ fn refusable(
         Change::EditComment { comment, body } => {
             edit_comment(tx, op, (comment, &body), site, version)
         }
-        Change::AddGate { gate } => add_gate(tx, op, &gate, version).map(|()| None),
+        Change::AddGate { gate } => add_gate(tx, op, &gate).map(|()| None),
         Change::LiftGate { gate, lifted } => lift_gate(tx, op, (gate, lifted), version),
         change => apply_check(tx, op, change, version),
     }
@@ -471,12 +474,7 @@ fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError
     Ok(())
 }
 
-fn add_gate(
-    tx: &Transaction<'_>,
-    op: &Op,
-    gate: &Gate,
-    version: &Version,
-) -> Result<(), StoreError> {
+fn add_gate(tx: &Transaction<'_>, op: &Op, gate: &Gate) -> Result<(), StoreError> {
     let (kind, until_ms, of) = match gate {
         Gate::Timer { until_ms } => ("timer", Some(*until_ms), None),
         Gate::Human { of } => ("human", None, Some(of.as_str())),
@@ -498,17 +496,52 @@ fn add_gate(
             op.op_id.to_string(),
         ],
     )?;
-    let lifted: bool = tx.query_row(
-        "SELECT lifted FROM gates WHERE op_id = ?1",
-        [op.op_id.as_bytes()],
-        |row| row.get(0),
-    )?;
-    if let Some(of) = of
-        && !lifted
-    {
-        set_value(tx, op, (WAITING_ON, &Json::from(of)), None, version)?;
+    derive_waiting_on(tx, op.subject)
+}
+
+/// Sets `waiting_on`, its only writer, so it reads the same whatever order
+/// its sources replay in (ADR 0023): whom the newest unlifted human Gate
+/// waits on, else the value of the `waiting_on` field write that wins the
+/// merge rule, which a question asked before Gates left, else none.
+fn derive_waiting_on(tx: &Transaction<'_>, issue_id: Uuid) -> Result<(), StoreError> {
+    let of: Option<String> = tx
+        .query_row(
+            "SELECT of FROM gates WHERE issue_id = ?1 AND type = 'human' AND NOT lifted
+             ORDER BY hlc DESC, op_id DESC LIMIT 1",
+            [issue_id.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let value = match of {
+        Some(of) => Json::from(of),
+        None => field_written(tx, issue_id)?,
+    };
+    write_target(tx, issue_id, WAITING_ON, target(WAITING_ON, &value)?)
+}
+
+/// The value the winning `waiting_on` field write set; null when none did.
+pub(crate) fn field_written(tx: &Connection, issue_id: Uuid) -> Result<Json, StoreError> {
+    let winner: Option<Option<String>> = tx
+        .query_row(
+            "SELECT o.payload FROM field_versions v LEFT JOIN ops o ON o.op_id = v.op_id
+             WHERE v.issue_id = ?1 AND v.field = ?2 AND v.elem = ''",
+            params![issue_id.as_bytes(), WAITING_ON],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = winner else {
+        return Ok(Json::Null);
+    };
+    let corrupt = |what: &str| {
+        StoreError::Corrupt(format!(
+            "the winning waiting_on write of {issue_id} {what}; tm rebuild builds it again"
+        ))
+    };
+    let payload = payload.ok_or_else(|| corrupt("is not in the log"))?;
+    match serde_json::from_str(&payload) {
+        Ok(Change::SetField { value, .. }) => Ok(value),
+        _ => Err(corrupt("sets no field")),
     }
-    Ok(())
 }
 
 /// Why a lift does not apply, when it names another Issue's Gate.
@@ -537,19 +570,7 @@ fn lift_gate(
         "UPDATE gates SET lifted = ?1 WHERE op_id = ?2 AND issue_id = ?3",
         params![lifted, gate.as_bytes(), op.subject.as_bytes()],
     )?;
-    // A human Gate's question is what `waiting_on` reads.
-    let of: Option<String> = tx
-        .query_row(
-            "SELECT of FROM gates WHERE op_id = ?1 AND type = 'human'",
-            [gate.as_bytes()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten();
-    if let Some(of) = of {
-        let value = if lifted { Json::Null } else { Json::from(of) };
-        set_value(tx, op, (WAITING_ON, &value), None, version)?;
-    }
+    derive_waiting_on(tx, op.subject)?;
     Ok(None)
 }
 

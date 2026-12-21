@@ -1,7 +1,43 @@
+use std::fs;
+
 use serde_json::Value;
 use tm_core::Actor;
 
-use crate::support::{Scratch, initialized, text, tm};
+use crate::support::{Scratch, git, initialized, text, tm};
+
+/// A question main's tm asked before Gates, as `waiting_on` alone, restored
+/// from its export: TM-1 waits on kim, TM-2 is free.
+#[test]
+fn a_question_asked_before_gates_still_waits_and_is_answered() {
+    let scratch = Scratch::new();
+    let repo = scratch.0.join("restored");
+    fs::create_dir_all(repo.join(".config")).unwrap();
+    git(&scratch, &repo, &["init", "--quiet"]);
+    fs::write(
+        repo.join(".config/tm.toml"),
+        "workspace = \"01a29a53-5ca3-7163-9b93-770484916227\"\nproject = \"TM\"\n",
+    )
+    .unwrap();
+    let fixture = format!(
+        "{}/tests/fixtures/question-before-gates.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let restored = tm(&scratch, &repo, &["import", &fixture]);
+    assert!(restored.status.success(), "{restored:?}");
+    let run = |args: &[&str]| text(&tm(&scratch, &repo, args).stdout);
+
+    assert_eq!(run(&["ready"]), "TM-2  todo  none  free\n");
+    assert!(
+        run(&["list", "is:blocked"])
+            .contains("TM-1  todo  none  asked before Gates  [blocked by a Gate on kim's answer]"),
+        "a wait from before Gates counts as blocked"
+    );
+    assert!(run(&["list", "waiting_on:kim"]).starts_with("TM-1"));
+    let answered = tm(&scratch, &repo, &["answer", "TM-1", "SQLite"]);
+    assert!(answered.status.success(), "{answered:?}");
+    assert_eq!(run(&["list", "is:blocked"]), "no Issues match\n");
+    assert!(run(&["ready"]).contains("TM-1"));
+}
 
 #[test]
 fn a_gate_holds_an_issue_back_until_lifted() {

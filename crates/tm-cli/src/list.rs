@@ -9,6 +9,7 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::filter::{Context, FilterError, open_unless_named};
+use tm_core::gate::Gate;
 use tm_core::scheme::Category;
 use tm_core::violation::Violation;
 use tm_store::{IssueView, Store, StoreError};
@@ -17,7 +18,7 @@ use uuid::Uuid;
 use crate::error::CliError;
 use crate::here::{self, Here};
 use crate::identity;
-use crate::output::{Output, printable};
+use crate::output::{Output, gate_wait, printable};
 
 pub(crate) fn run(
     filter: &[String],
@@ -76,9 +77,19 @@ fn list(
     let mut text = String::new();
     for view in &views {
         let _ = write!(text, "{}", line(view));
+        let held = gates.get(&view.id).map_or(&[][..], Vec::as_slice);
+        // A question asked before Gates waits through `waiting_on` alone.
+        let asked = (view.waiting_on())
+            .filter(|_| {
+                !held
+                    .iter()
+                    .any(|gate| matches!(gate.gate, Gate::Human { .. }))
+            })
+            .map(|of| format!("a Gate {}", gate_wait(&Gate::Human { of: of.to_owned() })));
         let holders: Vec<String> = (blockers.get(&view.id).map(|found| joined(found)))
             .into_iter()
-            .chain(gates.get(&view.id).into_iter().flatten().map(gate_holder))
+            .chain(held.iter().map(gate_holder))
+            .chain(asked)
             .collect();
         if !holders.is_empty() {
             let _ = write!(text, "  [blocked by {}]", holders.join(", "));
@@ -240,7 +251,7 @@ pub(crate) fn joined(named: &[Named]) -> String {
 }
 
 fn gate_holder(gate: &tm_store::GateView) -> String {
-    format!("a Gate {}", crate::output::gate_wait(&gate.gate))
+    format!("a Gate {}", gate_wait(&gate.gate))
 }
 
 /// The key of each Project `views` belong to.

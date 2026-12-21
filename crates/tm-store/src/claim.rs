@@ -530,7 +530,7 @@ impl Store {
         let finishing = |tx: &Transaction<'_>, at_ms: i64| {
             let mut more = Vec::new();
             if crate::validate::has_value(tx, issue, tm_core::scheme::WAITING_ON)? {
-                more.push(draft(crate::ask::end_wait(tx, issue)?));
+                more.extend(crate::ask::end_wait(tx, issue)?.into_iter().map(draft));
             }
             if let Some(claim) = finishing(tx, actor, issue, at_ms, guarded)? {
                 more.push(draft(Change::Claim {
