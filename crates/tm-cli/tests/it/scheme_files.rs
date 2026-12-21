@@ -8,7 +8,7 @@ use serde_json::json;
 use tm_core::Actor;
 use tm_store::workspace::{PathProject, RepoFile, Workspace};
 
-use crate::support::{Scratch, data, doc, initialized, tm, tm_piped};
+use crate::support::{Scratch, data, doc, initialized, tm, tm_piped, tm_pty};
 
 /// The Workspace directory the repo file at `repo` names.
 fn workspace_dir(scratch: &Scratch, repo: &Path) -> PathBuf {
@@ -1567,6 +1567,76 @@ fn an_unfilled_templates_fix_works_for_a_create_and_names_a_parent() {
         ),
         "{moved}"
     );
+}
+
+#[test]
+fn a_scan_names_an_unfilled_template_and_pipes_its_fix() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let scheme = TEMPLATED.replace(
+        r#"{ id = "done", category = "done" }"#,
+        r#"{ id = "done", category = "done", requires = ["description"] }"#,
+    );
+    fs::write(workspace_dir(&scratch, &repo).join("scheme.toml"), scheme).unwrap();
+    let message = "fix: t\n\nCloses TM-1";
+    crate::support::git(
+        &scratch,
+        &repo,
+        &["commit", "-q", "--allow-empty", "-m", message],
+    );
+    let scanned = doc(&tm(&scratch, &repo, &["--json", "git", "scan"]));
+    let failed = &scanned["data"]["failed"][0];
+    assert_eq!(
+        failed["fix"], "tm edit TM-1 --set description=-",
+        "{scanned}"
+    );
+    assert_eq!(
+        failed["fields"],
+        json!([{ "name": "description", "unfilled": true }])
+    );
+    assert!(
+        scanned["warnings"]
+            .to_string()
+            .contains("done requires description (still its type's Description template)"),
+        "{scanned}"
+    );
+}
+
+#[test]
+fn another_field_equal_to_the_template_holds_a_value() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let scheme = format!(
+        "[fields.steps]\ntype = \"text\"\n{}",
+        TEMPLATED.replace(r#"requires = ["description"]"#, r#"requires = ["steps"]"#)
+    );
+    fs::write(workspace_dir(&scratch, &repo).join("scheme.toml"), scheme).unwrap();
+    let made = tm(
+        &scratch,
+        &repo,
+        &[
+            "create",
+            "--type",
+            "bug",
+            "--title",
+            "s",
+            "--set",
+            "steps=Steps:",
+            "--set",
+            "status=doing",
+        ],
+    );
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[test]
+fn a_template_fix_run_at_a_terminal_says_how_to_pipe() {
+    let scratch = Scratch::new();
+    let repo = templated(&scratch);
+    let said = tm_pty(&scratch, &repo, &["edit", "TM-1", "--set", "description=-"])
+        .exp_eof()
+        .unwrap();
+    assert!(said.contains("pipe the value in, as with < FILE"), "{said}");
 }
 
 #[test]

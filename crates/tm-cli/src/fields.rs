@@ -360,7 +360,10 @@ fn stdin(field: &str, blank: &str) -> Result<String, CliError> {
 pub(crate) fn read_stdin_text(field: &str) -> Result<String, CliError> {
     let mut stdin = io::stdin();
     if stdin.is_terminal() {
-        return Err(refused(field, "is a terminal; pipe the value in"));
+        return Err(refused(
+            field,
+            "is a terminal; pipe the value in, as with < FILE",
+        ));
     }
     let mut read = String::new();
     match stdin.read_to_string(&mut read) {
