@@ -7,7 +7,7 @@ use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
 use crate::apply::uuid_from;
-use crate::{Store, StoreError, query};
+use crate::{GateView, Store, StoreError, query};
 
 /// An Issue in the ready queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,6 +144,16 @@ impl Store {
             found.sort();
         }
         Ok(blockers)
+    }
+
+    /// The Gates holding each open Issue back now, as `is:blocked` counts them.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Clock`], or any SQLite failure.
+    pub fn holding_gates(&self) -> Result<HashMap<Uuid, Vec<GateView>>, StoreError> {
+        let open = self.schemes.resolve(&parse(OPEN)?, Context { me: None })?;
+        crate::read::holding_gates(&self.conn, query::holding_gates(&open, self.utc_ms()?))
     }
 
     /// `(blocker, blocked)` for each `blocks` Link whose both ends are open.

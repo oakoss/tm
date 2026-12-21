@@ -15,8 +15,9 @@ Find work
                              those that hold a value, no:FIELD for none
   tm list login timeout      open Issues whose title, description or
                              comments hold every word
-  tm list is:blocked         the open Issues an open Issue blocks, each with
-                             its blockers; blocked-by:KEY, what KEY blocks
+  tm list is:blocked         the open Issues an open Issue or a Gate holds
+                             back, each with what holds it;
+                             blocked-by:KEY, what KEY blocks
   tm history KEY             what happened to an Issue, who did it, and
                              each write's batch for tm undo
   tm sessions                recent Agent sessions, the Issues each wrote

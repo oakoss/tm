@@ -860,8 +860,6 @@ fn current_state(
         .unwrap_or(Value::Null))
 }
 
-/// The state the prior winner left and the change that writes it back; with
-/// no prior winner, the field is cleared and the element absent.
 /// The state of a comment, Check or Gate before anything wrote `field` of
 /// it: retracted, removed or lifted when `wrote` says the batch added it,
 /// else shown, present and unticked, or holding.
@@ -900,6 +898,8 @@ fn unwritten(field: &str, elem: &str, wrote: bool) -> Result<(Value, Change), St
     })
 }
 
+/// The state the prior winner left and the change that writes it back; with
+/// no prior winner, the field is cleared and the element absent.
 fn inverse(
     field: &str,
     elem: &str,

@@ -106,3 +106,25 @@ fn gates_survive_a_rebuild() {
         [kept]
     );
 }
+
+#[test]
+fn a_finished_or_archived_issue_is_not_blocked_by_its_gate() {
+    for (field, value) in [
+        ("status", serde_json::json!("done")),
+        ("archived", serde_json::json!(true)),
+    ] {
+        let dir = TempDir::new();
+        let mut store = open(&dir.db(), &ManualClock::at(1_000));
+        let issue = new_issue(&mut store);
+        timer(&mut store, issue, 9_000);
+        assert!(store.holding_gates().unwrap().contains_key(&issue));
+        write(&mut store, issue, crate::support::set_field(field, value));
+        let blocked = |filter: &str| store.find(filter, Context { me: None }).unwrap();
+        assert_eq!(
+            blocked("is:blocked archived:true,false"),
+            Vec::<Uuid>::new()
+        );
+        assert_eq!(blocked("-is:blocked archived:true,false"), [issue]);
+        assert!(store.holding_gates().unwrap().is_empty(), "{field}");
+    }
+}

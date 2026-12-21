@@ -43,7 +43,7 @@ mod watch;
 pub mod workspace;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1997,15 +1997,6 @@ impl Store {
             apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
             read::gates(&store.conn, issue, now_ms)
         })
-    }
-
-    /// Every Gate that holds its Issue back now, by Issue.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::Clock`], or any SQLite failure.
-    pub fn holding_gates(&self) -> Result<HashMap<Uuid, Vec<GateView>>, StoreError> {
-        read::holding_gates(&self.conn, self.utc_ms()?)
     }
 
     /// Runs `reads` in one read transaction, so what they return never mixes

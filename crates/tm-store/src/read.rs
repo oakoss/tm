@@ -544,16 +544,13 @@ pub(crate) fn gates(
     Ok(gates)
 }
 
-/// Every Gate that holds its Issue back at `now_ms`, by Issue, oldest first.
+/// The rows of [`crate::query::holding_gates`], by Issue.
 pub(crate) fn holding_gates(
     conn: &Connection,
-    now_ms: i64,
+    (sql, params): (String, Vec<rusqlite::types::Value>),
 ) -> Result<HashMap<Uuid, Vec<GateView>>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT issue_id, op_id, until_ms FROM gates WHERE NOT lifted AND until_ms > ?1
-         ORDER BY hlc, op_id",
-    )?;
-    let mut rows = stmt.query([now_ms])?;
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
     let mut gates: HashMap<Uuid, Vec<GateView>> = HashMap::new();
     while let Some(row) = rows.next()? {
         gates

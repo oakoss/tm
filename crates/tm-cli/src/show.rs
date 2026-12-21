@@ -81,7 +81,6 @@ pub(crate) fn render(here: &Here, id: Uuid) -> Result<Output, CliError> {
     render_with(&here.store, id, Comments::default(), None)
 }
 
-/// `named` is a comment printed whatever `limit` leaves out.
 /// `id`'s Links, each with the Issue at its other end when it can be read.
 fn linked(store: &Store, id: Uuid) -> Result<Vec<(LinkView, Option<IssueView>)>, CliError> {
     let links = store.links(id)?;
@@ -100,6 +99,7 @@ fn linked(store: &Store, id: Uuid) -> Result<Vec<(LinkView, Option<IssueView>)>,
         .collect())
 }
 
+/// `named` is a comment printed whatever `limit` leaves out.
 pub(crate) fn render_with(
     store: &Store,
     id: Uuid,

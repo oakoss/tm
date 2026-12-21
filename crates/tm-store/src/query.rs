@@ -599,6 +599,18 @@ fn any_session(b: &mut Builder, values: &[Literal]) {
     b.push(")");
 }
 
+/// The unary `+` keeps the plan from starting at the open Issues, which far
+/// outnumber the Gates.
+pub(crate) fn holding_gates(open: &Resolved, now_ms: i64) -> (String, Vec<Sql>) {
+    let mut b = Builder::default();
+    b.push("SELECT issue_id, op_id, until_ms FROM gates WHERE NOT lifted AND until_ms > ");
+    b.param(Sql::Integer(now_ms));
+    b.push(" AND +issue_id IN ");
+    open_ids(&mut b, &open.conditions);
+    b.push(" ORDER BY hlc, op_id");
+    (b.sql, b.params)
+}
+
 /// `EXISTS` an open Gate on the Issue at the reader's clock.
 fn gated(b: &mut Builder) {
     b.push(
@@ -613,8 +625,11 @@ fn gated(b: &mut Builder) {
 fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
     b.push(if negated { "NOT (0" } else { "(0" });
     if blocked {
-        b.push(" OR ");
+        b.push(" OR (");
         gated(b);
+        b.push(" AND id IN ");
+        open_ids(b, open);
+        b.push(")");
     }
     let blocks = b.holding.blocks.clone();
     for (asked, end) in [(blocked, "dst"), (blocking, "src")] {
