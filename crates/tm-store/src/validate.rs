@@ -3,7 +3,8 @@
 //! makes a stored operation unreadable.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -13,11 +14,12 @@ use tm_core::scheme::{
     priority_rank,
 };
 use tm_core::violation::Violation;
-use tm_core::{Actor, Change, Subject, link};
+use tm_core::{Actor, Change, Subject};
 use uuid::Uuid;
 
 use crate::StoreError;
 use crate::apply::uuid_from;
+use crate::query::Holding;
 
 /// Who writes a change, and when the operation records it.
 pub(crate) struct Writing<'a> {
@@ -202,7 +204,7 @@ pub(crate) fn check(
             target,
             present,
         } => {
-            check_link(tx, issue_id, &link_type, target, present)?;
+            check_link(tx, scheme, (issue_id, &link_type, target), present)?;
             Ok(Change::Link {
                 link_type,
                 target,
@@ -405,46 +407,222 @@ fn check_comment_author(
 }
 
 /// A held Link can be removed whatever its type; any other Link must have a
-/// built-in type, join two existing Issues and, for `blocks`, not close a
-/// cycle. Applying it checks that it is filed under its canonical source.
+/// type the Scheme knows, join two existing Issues and, if it holds its target back,
+/// close no cycle. Apply checks its canonical source.
 fn check_link(
     tx: &Transaction<'_>,
-    source: Uuid,
-    link_type: &str,
-    target: Uuid,
+    scheme: &Scheme,
+    (source, link_type, target): (Uuid, &str, Uuid),
     present: bool,
 ) -> Result<(), StoreError> {
     if !present && has_link(tx, link_type, source, target)? {
         return Ok(());
     }
     // Before the cycle check, which would report an Issue joined to itself as a cycle.
-    link_shape(link_type, source, target)?;
+    link_shape(scheme, link_type, source, target)?;
     if !exists(tx, target)? {
         return Err(StoreError::UnknownIssue(target));
     }
-    if present
-        && link_type == link::BLOCKS
-        && let Some(path) = blocking_path(tx, target, source)?
-    {
+    let holding = Holding::of(scheme);
+    if !present || !holding.all().iter().any(|held| held == link_type) {
+        return Ok(());
+    }
+    // A Link waiting for children is held up by every Issue below its source.
+    let goals = if holding.children.iter().any(|held| held == link_type) {
+        subtree(tx, source)?
+    } else {
+        HashSet::from([source])
+    };
+    if let Some(path) = holding_path(tx, &holding, target, (&goals, None))? {
         return Err(StoreError::Cycle {
-            relation: link::BLOCKS,
-            path: [source].into_iter().chain(path).map(Into::into).collect(),
+            relation: link_type.to_owned(),
+            path: closed(source, path).into_iter().map(Into::into).collect(),
         });
     }
     Ok(())
 }
 
-/// The Link checks that read no Issue: a built-in type joining two Issues.
-pub(crate) fn link_shape(link_type: &str, source: Uuid, target: Uuid) -> Result<(), StoreError> {
+/// The cycle a held Link of `link_type` from `source` to `target` closes
+/// when `scheme`'s readiness is read, from `source` around and back.
+pub(crate) fn held_cycle(
+    conn: &Connection,
+    scheme: &Scheme,
+    (source, link_type, target): (Uuid, &str, Uuid),
+    within: &HashSet<Uuid>,
+) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let holding = Holding::of(scheme);
+    if !holding.all().iter().any(|held| held == link_type) || !within.contains(&target) {
+        return Ok(None);
+    }
+    let mut goals = if holding.children.iter().any(|held| held == link_type) {
+        subtree(conn, source)?
+    } else {
+        HashSet::from([source])
+    };
+    goals.retain(|goal| within.contains(goal));
+    Ok(
+        holding_path(conn, &holding, target, (&goals, Some(within)))?
+            .map(|path| closed(source, path)),
+    )
+}
+
+/// A cycle a held Link from `source` closes, given the path from its target
+/// back to `source` or, for a Link waiting for children, to an Issue below
+/// `source`, which is then where the cycle starts and ends.
+fn closed(source: Uuid, path: Vec<Uuid>) -> Vec<Uuid> {
+    let start = path.last().copied().unwrap_or(source);
+    [start].into_iter().chain(path).collect()
+}
+
+/// `root` and every Issue below it.
+fn subtree(conn: &Connection, root: Uuid) -> Result<HashSet<Uuid>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE sub(id) AS (
+           SELECT ?1 UNION SELECT c.id FROM issues c JOIN sub ON c.parent_id = sub.id
+         )
+         SELECT id FROM sub",
+    )?;
+    let ids = stmt
+        .query_map([root.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.iter().map(|bytes| uuid_from(bytes)).collect()
+}
+
+/// The path from `start` to one of `goals` through the Issues each holds
+/// back, both ends included, if one is reachable. An Issue holds back the
+/// targets of its own holding Links and of the Links waiting for children
+/// from it or any Issue above it.
+fn holding_path(
+    tx: &Connection,
+    holding: &Holding,
+    start: Uuid,
+    (goals, within): (&HashSet<Uuid>, Option<&HashSet<Uuid>>),
+) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let direct = holding.direct();
+    if holding.children.is_empty()
+        && within.is_none()
+        && let [goal] = goals.iter().copied().collect::<Vec<_>>()[..]
+    {
+        return blocking_path(tx, &direct, start, goal);
+    }
+    let marks = |first: usize, count: usize| {
+        (first..first + count)
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (blocks, children) = (direct.len(), holding.children.len());
+    let mut next = format!(
+        "SELECT dst FROM links WHERE src = ?1 AND type IN ({})",
+        marks(2, blocks)
+    );
+    if children > 0 {
+        let _ = write!(
+            next,
+            " UNION SELECT l.dst FROM links l WHERE l.type IN ({}) AND l.src IN (
+               WITH RECURSIVE up(id) AS (
+                 SELECT ?1 UNION SELECT i.parent_id FROM issues i JOIN up ON i.id = up.id
+                 WHERE i.parent_id IS NOT NULL
+               )
+               SELECT id FROM up)",
+            marks(2 + blocks, children)
+        );
+    }
+    let texts: Vec<String> = direct.into_iter().chain(holding.children.clone()).collect();
+    shortest_path(tx, (&next, &texts), start, (goals, within))
+}
+
+/// Refuses `parent` for `issue` when it would close a cycle of parents, or
+/// one through the Issues a Link waiting for children holds back.
+fn parent_cycle(
+    tx: &Connection,
+    scheme: &Scheme,
+    issue: Uuid,
+    parent: Uuid,
+) -> Result<(), StoreError> {
+    if let Some(path) = ancestry_reaches(tx, parent, issue)? {
+        return Err(StoreError::Cycle {
+            relation: "parent".into(),
+            path: [issue].into_iter().chain(path).map(Into::into).collect(),
+        });
+    }
+    if let Some((relation, path)) = parent_closes_holding(tx, scheme, issue, parent)? {
+        return Err(StoreError::Cycle {
+            relation,
+            path: path.into_iter().map(Into::into).collect(),
+        });
+    }
+    Ok(())
+}
+
+/// Refuses making `parent` the parent of `issue` when a Link waiting for
+/// children from `parent` or above would then wait on `issue`'s subtree
+/// while that subtree, through the Issues it holds back, waits on the Link's
+/// target: a cycle the ready queue could never empty.
+fn parent_closes_holding(
+    tx: &Connection,
+    scheme: &Scheme,
+    issue: Uuid,
+    parent: Uuid,
+) -> Result<Option<(String, Vec<Uuid>)>, StoreError> {
+    let holding = Holding::of(scheme);
+    if holding.children.is_empty() {
+        return Ok(None);
+    }
+    let marks = (2..2 + holding.children.len())
+        .map(|n| format!("?{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmt = tx.prepare(&format!(
+        "SELECT type, dst FROM links WHERE type IN ({marks}) AND src IN (
+           WITH RECURSIVE up(id) AS (
+             SELECT ?1 UNION SELECT i.parent_id FROM issues i JOIN up ON i.id = up.id
+             WHERE i.parent_id IS NOT NULL
+           )
+           SELECT id FROM up)"
+    ))?;
+    let params = std::iter::once(rusqlite::types::Value::Blob(parent.as_bytes().to_vec())).chain(
+        holding
+            .children
+            .iter()
+            .map(|t| rusqlite::types::Value::Text(t.clone())),
+    );
+    let waits = stmt
+        .query_map(rusqlite::params_from_iter(params), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let below = subtree(tx, issue)?;
+    for (link_type, target) in waits {
+        let target = uuid_from(&target)?;
+        if let Some(path) = holding_path(tx, &holding, target, (&below, None))? {
+            return Ok(Some((link_type, [issue].into_iter().chain(path).collect())));
+        }
+    }
+    Ok(None)
+}
+
+/// The Link checks that read no Issue: a type `scheme` knows joining two
+/// Issues.
+pub(crate) fn link_shape(
+    scheme: &Scheme,
+    link_type: &str,
+    source: Uuid,
+    target: Uuid,
+) -> Result<(), StoreError> {
     let invalid = |reason: &str, valid: Vec<String>| StoreError::Invalid {
         field: "link".into(),
         reason: reason.to_owned(),
         valid,
     };
-    if link::link_type(link_type).is_none() {
+    if scheme.link_type(link_type).is_none() {
         return Err(invalid(
             "is not a Link type",
-            link::BUILT_IN.iter().map(|t| t.id.to_owned()).collect(),
+            scheme
+                .link_types()
+                .iter()
+                .map(|t| t.id.to_owned())
+                .collect(),
         ));
     }
     if target == source {
@@ -469,26 +647,45 @@ pub(crate) fn has_link(
         .is_some())
 }
 
-/// The `blocks` path from `start` to `goal`, both included, if `goal` is
-/// reachable. Detection is one recursive query; `UNION` on the id alone keeps
-/// it finite on a merged cycle, and `CROSS JOIN` pins the join order, without
-/// which the planner scanned every Link per step (ADR 0009). The path is
-/// walked only after the query finds one.
+/// The path through `holding` Links from `start` to `goal`, both included, if
+/// `goal` is reachable. Detection is one recursive query; `UNION` on the id
+/// alone keeps it finite on a merged cycle, and `CROSS JOIN` pins the join
+/// order, without which the planner scanned every Link per step (ADR 0009).
+/// The path is walked only after the query finds one.
 fn blocking_path(
-    tx: &Transaction<'_>,
+    tx: &Connection,
+    holding: &[String],
     start: Uuid,
     goal: Uuid,
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
+    let types = |first: usize| {
+        (first..first + holding.len())
+            .map(|n| format!("?{n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let ends = [start.as_bytes().to_vec(), goal.as_bytes().to_vec()];
     let reaches = tx
         .query_row(
-            "WITH RECURSIVE reach(id) AS (
-               SELECT ?1
-               UNION
-               SELECT l.dst FROM reach r CROSS JOIN links l
-               WHERE l.type = ?3 AND l.src = r.id
-             )
-             SELECT 1 FROM reach WHERE id = ?2",
-            params![start.as_bytes(), goal.as_bytes(), link::BLOCKS],
+            &format!(
+                "WITH RECURSIVE reach(id) AS (
+                   SELECT ?1
+                   UNION
+                   SELECT l.dst FROM reach r CROSS JOIN links l
+                   WHERE l.type IN ({}) AND l.src = r.id
+                 )
+                 SELECT 1 FROM reach WHERE id = ?2",
+                types(3)
+            ),
+            rusqlite::params_from_iter(
+                ends.iter()
+                    .map(|end| rusqlite::types::Value::Blob(end.clone()))
+                    .chain(
+                        holding
+                            .iter()
+                            .map(|t| rusqlite::types::Value::Text(t.clone())),
+                    ),
+            ),
             |_| Ok(()),
         )
         .optional()?
@@ -497,10 +694,10 @@ fn blocking_path(
         return Ok(None);
     }
     let next = format!(
-        "SELECT dst FROM links WHERE type = '{}' AND src = ?1",
-        link::BLOCKS
+        "SELECT dst FROM links WHERE src = ?1 AND type IN ({})",
+        types(2)
     );
-    shortest_path(tx, &next, start, goal)?
+    shortest_path(tx, (&next, holding), start, (&HashSet::from([goal]), None))?
         .ok_or_else(|| {
             StoreError::Corrupt("a blocks path the recursive query found is missing".into())
         })
@@ -508,21 +705,21 @@ fn blocking_path(
 }
 
 /// The shortest path from `start` to `goal`, both included, following the
-/// Issues `next` selects for `?1`. Visiting each Issue once keeps it finite
-/// on a cycle a merge left.
+/// Issues `next` selects for `?1`, with `texts` bound from `?2`. Visiting
+/// each Issue once keeps it finite on a cycle a merge left.
 fn shortest_path(
     tx: &Connection,
-    next: &str,
+    (next, texts): (&str, &[String]),
     start: Uuid,
-    goal: Uuid,
+    (goals, within): (&HashSet<Uuid>, Option<&HashSet<Uuid>>),
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
     let mut stmt = tx.prepare(next)?;
     let mut came_from = HashMap::from([(start, start)]);
     let mut queue = VecDeque::from([start]);
     while let Some(at) = queue.pop_front() {
-        if at == goal {
-            let mut path = vec![goal];
-            let mut step = goal;
+        if goals.contains(&at) {
+            let mut path = vec![at];
+            let mut step = at;
             while step != start {
                 step = came_from[&step];
                 path.push(step);
@@ -530,11 +727,21 @@ fn shortest_path(
             path.reverse();
             return Ok(Some(path));
         }
+        let params = std::iter::once(rusqlite::types::Value::Blob(at.as_bytes().to_vec())).chain(
+            texts
+                .iter()
+                .map(|t| rusqlite::types::Value::Text(t.clone())),
+        );
         let ids = stmt
-            .query_map([at.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, Vec<u8>>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         for bytes in ids {
             let id = uuid_from(&bytes)?;
+            if within.is_some_and(|within| !within.contains(&id)) {
+                continue;
+            }
             if let Entry::Vacant(entry) = came_from.entry(id) {
                 entry.insert(at);
                 queue.push_back(id);
@@ -792,13 +999,8 @@ fn check_value(
             if !exists(tx, target)? {
                 return Err(StoreError::UnknownIssue(target));
             }
-            if def.name == "parent"
-                && let Some(path) = ancestry_reaches(tx, target, issue_id)?
-            {
-                return Err(StoreError::Cycle {
-                    relation: "parent",
-                    path: [issue_id].into_iter().chain(path).map(Into::into).collect(),
-                });
+            if def.name == "parent" {
+                parent_cycle(tx, scheme, issue_id, target)?;
             }
             Ok(None)
         }
@@ -864,16 +1066,20 @@ fn ancestry_reaches(
 ) -> Result<Option<Vec<Uuid>>, StoreError> {
     shortest_path(
         tx,
-        "SELECT parent_id FROM issues WHERE id = ?1 AND parent_id IS NOT NULL",
+        (
+            "SELECT parent_id FROM issues WHERE id = ?1 AND parent_id IS NOT NULL",
+            &[],
+        ),
         start,
-        goal,
+        (&HashSet::from([goal]), None),
     )
 }
 
-/// Refuses `parent` for `issue` as writing it would: the Issue itself, or
-/// one of its descendants.
+/// Refuses `parent` for `issue` as writing it would: the Issue itself, one
+/// of its descendants, or a parent that closes a cycle of held Links.
 pub(crate) fn parent_allowed(
     conn: &Connection,
+    scheme: &Scheme,
     issue: Uuid,
     parent: Uuid,
 ) -> Result<(), StoreError> {
@@ -884,13 +1090,7 @@ pub(crate) fn parent_allowed(
             valid: Vec::new(),
         });
     }
-    match ancestry_reaches(conn, parent, issue)? {
-        Some(path) => Err(StoreError::Cycle {
-            relation: "parent",
-            path: [issue].into_iter().chain(path).map(Into::into).collect(),
-        }),
-        None => Ok(()),
-    }
+    parent_cycle(conn, scheme, issue, parent)
 }
 
 fn current(

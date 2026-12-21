@@ -172,6 +172,7 @@ fn move_answers_in_a_fixed_shape() {
         "links": [
           {
             "direction": "outward",
+            "fallback": null,
             "name": "blocks",
             "other": {
               "archived": false,
@@ -180,6 +181,7 @@ fn move_answers_in_a_fixed_shape() {
               "key": "TM-2",
               "status": "todo"
             },
+            "readiness": "blocks",
             "type": "blocks"
           }
         ],
@@ -492,6 +494,7 @@ fn undo_answers_in_a_fixed_shape() {
             "links": [
               {
                 "direction": "outward",
+                "fallback": null,
                 "name": "blocks",
                 "other": {
                   "archived": false,
@@ -500,6 +503,7 @@ fn undo_answers_in_a_fixed_shape() {
                   "key": "TM-2",
                   "status": "todo"
                 },
+                "readiness": "blocks",
                 "type": "blocks"
               }
             ],
@@ -716,6 +720,7 @@ fn prime_answers_in_a_fixed_shape() {
         },
         "scheme": {
           "description_templates": [],
+          "link_types": [],
           "name": "default",
           "required": [
             "type",
@@ -878,7 +883,9 @@ fn ready_answers_in_a_fixed_shape() {
             "unblocks": [
               {
                 "id": "[id]",
-                "key": "TM-2"
+                "key": "TM-2",
+                "readiness": "blocks",
+                "type": "blocks"
               }
             ]
           }

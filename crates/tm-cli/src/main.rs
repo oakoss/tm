@@ -1010,6 +1010,7 @@ fn scheme_json(layered: &Layered) -> serde_json::Value {
         .map(|workflow| with_origin(workflow, layered.workflow_origin(&workflow.name)))
         .collect();
     json["status_categories"] = serde_json::json!(Category::ALL);
+    json["link_types"] = serde_json::json!(scheme.link_types());
     json
 }
 
@@ -1190,6 +1191,28 @@ fn scheme_text(layered: &Layered) -> String {
     }
     for field in &scheme.fields {
         line(&mut out, field_line(layered, field, true));
+    }
+    for link_type in scheme.link_types() {
+        let mut text = format!(
+            "Link type {}: {} / {}",
+            link_type.id,
+            output::printable(link_type.outward),
+            output::printable(link_type.inward)
+        );
+        if link_type.readiness != tm_core::link::Readiness::None {
+            let _ = write!(text, ", readiness {}", link_type.readiness.id());
+        }
+        if !link_type.built_in {
+            text.push_str(" (from the Workspace's Scheme)");
+        }
+        line(&mut out, text);
+    }
+    if !scheme.link_types.is_empty() {
+        line(
+            &mut out,
+            "  Each Link stores its type's id: renaming an id leaves its Links with no readiness."
+                .into(),
+        );
     }
     if !scheme.definition_of_done.is_empty() {
         line(

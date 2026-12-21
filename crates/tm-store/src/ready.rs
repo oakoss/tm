@@ -1,9 +1,8 @@
 //! The ready queue: work an Agent can start now.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
-use tm_core::link::BLOCKS;
 use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
@@ -16,6 +15,8 @@ pub struct Ready {
     pub issue: Uuid,
     /// Open Issues this one is the last open blocker of.
     pub unblocks: Vec<Uuid>,
+    /// The id of the Link type through which it holds each of `unblocks`.
+    pub via: BTreeMap<Uuid, String>,
 }
 
 impl Store {
@@ -44,13 +45,13 @@ impl Store {
             let ready = store.ready_ids_in(project)?;
             let blocks = store.blocks_between_open()?;
             let mut blockers: HashMap<Uuid, usize> = HashMap::new();
-            for (_, dst) in &blocks {
+            for (_, dst) in blocks.keys() {
                 *blockers.entry(*dst).or_default() += 1;
             }
-            let mut held: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-            for (src, dst) in blocks {
+            let mut held: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+            for ((src, dst), link_type) in blocks {
                 if blockers[&dst] == 1 {
-                    held.entry(src).or_default().push(dst);
+                    held.entry(src).or_default().push((dst, link_type));
                 }
             }
             Ok(ready
@@ -58,7 +59,13 @@ impl Store {
                 .map(|issue| {
                     let mut unblocks = held.remove(&issue).unwrap_or_default();
                     unblocks.sort();
-                    Ready { issue, unblocks }
+                    let via = unblocks.iter().cloned().collect();
+                    let unblocks = unblocks.into_iter().map(|(dst, _)| dst).collect();
+                    Ready {
+                        issue,
+                        unblocks,
+                        via,
+                    }
                 })
                 .collect())
         })
@@ -88,7 +95,8 @@ impl Store {
                 });
             }
             let open = category(OPEN)?;
-            let (sql, params) = query::ready(&todo, &open, BLOCKS, now_ms);
+            let holding = store.schemes.holding()?;
+            let (sql, params) = query::ready(&todo, &open, holding, now_ms);
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut ready = Vec::new();
@@ -127,7 +135,7 @@ impl Store {
     pub fn open_blockers(&self, issues: &[Uuid]) -> Result<HashMap<Uuid, Vec<Uuid>>, StoreError> {
         let wanted: HashSet<&Uuid> = issues.iter().collect();
         let mut blockers: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-        for (src, dst) in self.read(Self::blocks_between_open)? {
+        for (src, dst) in self.read(Self::blocks_between_open)?.into_keys() {
             if wanted.contains(&dst) {
                 blockers.entry(dst).or_default().push(src);
             }
@@ -139,19 +147,41 @@ impl Store {
     }
 
     /// `(blocker, blocked)` for each `blocks` Link whose both ends are open.
-    fn blocks_between_open(&self) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
+    fn blocks_between_open(&self) -> Result<BTreeMap<(Uuid, Uuid), String>, StoreError> {
         let open = self.schemes.resolve(&parse(OPEN)?, Context { me: None })?;
-        let (sql, params) = query::open_blocks(&open, BLOCKS);
+        let holding = self.schemes.holding()?;
+        let (sql, params) = query::open_blocks(&open, holding.clone());
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut blocks = Vec::new();
+        let mut blocks: BTreeMap<(Uuid, Uuid), String> = BTreeMap::new();
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         while let Some(row) = rows.next()? {
-            blocks.push((
+            let pair = (
                 uuid_from(&row.get::<_, Vec<u8>>(0)?)?,
                 uuid_from(&row.get::<_, Vec<u8>>(1)?)?,
-            ));
+            );
+            // A pair held by two Links counts once, named by the type that
+            // holds longest, so what it says releases the target is true.
+            let link_type: String = row.get(2)?;
+            let rank = strictness(&holding, &link_type);
+            if blocks
+                .get(&pair)
+                .is_none_or(|held| strictness(&holding, held) < rank)
+            {
+                blocks.insert(pair, link_type);
+            }
         }
         Ok(blocks)
+    }
+}
+
+/// How long a Link of `link_type` holds its target: a fallback's source
+/// until cancelled, a subtree until all of it finishes, a blocker until done.
+fn strictness(holding: &query::Holding, link_type: &str) -> u8 {
+    let has = |types: &[String]| types.iter().any(|held| held == link_type);
+    if has(&holding.failure) {
+        2
+    } else {
+        u8::from(has(&holding.children))
     }
 }
 
@@ -170,7 +200,7 @@ mod tests {
             .schemes
             .resolve(&parse(OPEN).unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::open_blocks(&open, BLOCKS);
+        let (sql, params) = query::open_blocks(&open, store.schemes.holding().unwrap());
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -197,7 +227,7 @@ mod tests {
             .schemes
             .resolve(&parse("is:blocked").unwrap(), Context { me: None })
             .unwrap();
-        let (sql, params) = query::compile(&resolved);
+        let (sql, params) = query::compile(&resolved, store.schemes.holding().unwrap());
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -229,7 +259,12 @@ mod tests {
                 .resolve(&parse(filter).unwrap(), Context { me: None })
                 .unwrap()
         };
-        let (sql, params) = query::ready(&resolve("category:todo"), &resolve(OPEN), BLOCKS, 0);
+        let (sql, params) = query::ready(
+            &resolve("category:todo"),
+            &resolve(OPEN),
+            store.schemes.holding().unwrap(),
+            0,
+        );
         let plan: Vec<String> = store
             .conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

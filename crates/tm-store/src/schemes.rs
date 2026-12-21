@@ -135,6 +135,17 @@ impl Schemes {
         }
     }
 
+    /// The Link types that hold their target back. Link types are the
+    /// Workspace's, so every Project's Scheme holds the same ones.
+    pub(crate) fn holding(&self) -> Result<crate::query::Holding, StoreError> {
+        let mut holding = crate::query::Holding::of(&self.rest);
+        if !holding.failure.is_empty() {
+            let unfailed = tm_core::filter::parse("-category:cancelled")?;
+            holding.unfailed = self.resolve(&unfailed, Context { me: None })?.conditions;
+        }
+        Ok(holding)
+    }
+
     /// Checks `query`'s names against the directory's Scheme, and places
     /// each Issue in a category by its own Project's.
     pub(crate) fn resolve(

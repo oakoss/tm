@@ -43,7 +43,7 @@ mod watch;
 pub mod workspace;
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,7 +57,6 @@ use tm_core::filter::{
     takes_issue, takes_reference,
 };
 use tm_core::hlc::MAX_MS;
-use tm_core::link::BLOCKS;
 use tm_core::op::CURRENT_VERSION;
 use tm_core::violation::{self, Violation};
 use tm_core::{Actor, Change, Hlc, Op, OpError, ProjectId, Scheme};
@@ -211,7 +210,8 @@ pub enum StoreError {
     },
     #[error("{relation} would close a cycle: {}", path.iter().map(Named::to_string).collect::<Vec<_>>().join(" -> "))]
     Cycle {
-        relation: &'static str,
+        /// `parent`, or the id of the Link type written.
+        relation: String,
         /// From the Issue written, around the cycle and back to it.
         path: Vec<Named>,
     },
@@ -1379,7 +1379,7 @@ impl Store {
         let Some(project) = apply::issue_project(&self.conn, source)? else {
             // A missing source holds no Link, so a type or pairing that cannot
             // be written is the error to report.
-            validate::link_shape(link_type, from, to)?;
+            validate::link_shape(self.schemes.here(), link_type, from, to)?;
             return Err(StoreError::UnknownIssue(source));
         };
         Ok(Draft {
@@ -1672,7 +1672,7 @@ impl Store {
         if let Some(missing) = missing {
             return Err(missing.into());
         }
-        let (sql, params) = query::compile(&resolved);
+        let (sql, params) = query::compile(&resolved, self.schemes.holding()?);
         let mut stmt = self.conn.prepare(&sql)?;
         let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| {
             row.get::<_, Vec<u8>>(0)
@@ -1737,10 +1737,9 @@ impl Store {
     }
 
     fn blocks_at(&self, id: Uuid) -> Result<bool, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM links WHERE type = ?1 AND (src = ?2 OR dst = ?2))",
-        )?;
-        Ok(stmt.query_row((BLOCKS, id.as_bytes().to_vec()), |row| row.get(0))?)
+        let (sql, params) = query::holding_at(self.schemes.holding()?, id);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row(rusqlite::params_from_iter(params), |row| row.get(0))?)
     }
 
     /// Rewrites each list a `shortlist:` term names as the ids of the live
@@ -1855,9 +1854,10 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// As setting it would: itself, or a descendant.
+    /// As setting it would: itself, a descendant, or a cycle of held Links.
     pub fn check_parent(&self, issue: Uuid, parent: Uuid) -> Result<(), StoreError> {
-        validate::parent_allowed(&self.conn, issue, parent).map_err(|err| err.named(&self.conn))
+        validate::parent_allowed(&self.conn, self.schemes.here(), issue, parent)
+            .map_err(|err| err.named(&self.conn))
     }
 
     /// Ahead of a create in `project`, which checks again.
@@ -1929,6 +1929,22 @@ impl Store {
         })
     }
 
+    /// The cycle a held Link closes under `scheme`, through `within` alone.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
+    pub fn held_cycle(
+        &self,
+        scheme: &Scheme,
+        (source, link_type, target): (Uuid, &str, Uuid),
+        within: &HashSet<Uuid>,
+    ) -> Result<Option<Vec<Uuid>>, StoreError> {
+        self.read(|store| {
+            validate::held_cycle(&store.conn, scheme, (source, link_type, target), within)
+        })
+    }
+
     /// The Links `issue` holds at either end, by type, outward before
     /// inward.
     ///
@@ -1939,7 +1955,7 @@ impl Store {
     pub fn links(&self, issue: Uuid) -> Result<Vec<LinkView>, StoreError> {
         self.read(|store| {
             apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
-            read::links(&store.conn, issue)
+            read::links(&store.conn, store.schemes.here(), issue)
         })
     }
 

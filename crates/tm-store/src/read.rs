@@ -334,6 +334,9 @@ pub struct LinkView {
     /// The name read from this end, such as `is blocked by`; a type this
     /// build does not know reads as its id.
     pub name: String,
+    /// How the type holds back the Link's target; `none` for a type the
+    /// Scheme does not know.
+    pub readiness: tm_core::link::Readiness,
     pub other: Uuid,
 }
 
@@ -431,22 +434,31 @@ const OPEN_QUESTION: &str = concat!(
      ORDER BY c.hlc DESC, o.replica_id DESC, c.op_id DESC LIMIT 1"
 );
 
-pub(crate) fn links(conn: &Connection, issue: Uuid) -> Result<Vec<LinkView>, StoreError> {
+/// `issue`'s Links from both ends, each named as `scheme` names its type; a
+/// type it does not know is named by its id.
+pub(crate) fn links(
+    conn: &Connection,
+    scheme: &Scheme,
+    issue: Uuid,
+) -> Result<Vec<LinkView>, StoreError> {
     let mut stmt = conn.prepare_cached(LINKS)?;
     let mut rows = stmt.query([issue.as_bytes()])?;
     let mut links = Vec::new();
     while let Some(row) = rows.next()? {
         let link_type: String = row.get(0)?;
         let other = uuid_from(&row.get::<_, Vec<u8>>(1)?)?;
-        let known = tm_core::link::link_type(&link_type);
+        let known = scheme.link_type(&link_type);
         let inward = row.get::<_, bool>(2)? && !known.is_some_and(|def| def.symmetric);
         let name = match known {
-            Some(def) if inward => def.inward,
-            Some(def) => def.outward,
-            None => &link_type,
+            Some(def) if inward => def.inward.to_owned(),
+            Some(def) => def.outward.to_owned(),
+            // An unknown type is directional, so its id reads from the source.
+            None if inward => format!("is the target of {link_type} from"),
+            None => link_type.clone(),
         };
         links.push(LinkView {
-            name: name.to_owned(),
+            name,
+            readiness: known.map_or(tm_core::link::Readiness::None, |def| def.readiness),
             direction: if inward {
                 Direction::Inward
             } else {

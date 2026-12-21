@@ -18,6 +18,18 @@ _Avoid_: ID, number, handle
 A typed relationship between two Issues, such as blocks or duplicates, separate from parent and child.
 _Avoid_: Relation, dependency
 
+**Link type**:
+What a Link means, named from each end, such as blocks and is blocked by; six are built in and the Workspace's Scheme file can define more, each with a readiness.
+_Avoid_: Relation type, dependency kind
+
+**Readiness**:
+How a Link type holds back the Issue it points at: blocks, waits for all children, conditional on failure, or none.
+_Avoid_: Blocking mode, dependency type
+
+**Fallback**:
+An Issue a conditional-on-failure Link points at, which becomes ready only when the Issue the Link comes from is cancelled.
+_Avoid_: Contingency, backup Issue
+
 **Gate**:
 A blocker that waits on an outside event, such as a pull request merging, rather than on another Issue.
 _Avoid_: Check, condition

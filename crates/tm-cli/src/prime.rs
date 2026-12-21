@@ -983,11 +983,26 @@ fn scheme_brief(text: &mut String, scheme: &Scheme) -> Value {
             templated.join(", ")
         );
     }
+    let link_types: Vec<String> = (scheme.link_types.iter())
+        .map(|defined| {
+            format!(
+                "{} ({} / {}, {})",
+                defined.id,
+                printable(&defined.outward),
+                printable(&defined.inward),
+                defined.readiness.id()
+            )
+        })
+        .collect();
+    if !link_types.is_empty() {
+        let _ = writeln!(text, "  Link types: {}", link_types.join(", "));
+    }
     json!({
         "name": scheme.name,
         "types": types,
         "workflows": workflows,
         "required": required,
         "description_templates": templated,
+        "link_types": scheme.link_types,
     })
 }

@@ -169,6 +169,17 @@ fn find(here: &Here, filter: &str) -> Result<Vec<Uuid>, CliError> {
 pub(crate) struct Named {
     id: Uuid,
     key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) readiness: Option<tm_core::link::Readiness>,
+    /// For an Issue held back, the Link type that holds it.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub(crate) link_type: Option<String>,
+}
+
+impl Named {
+    pub(crate) const fn id(&self) -> Uuid {
+        self.id
+    }
 }
 
 /// Each Issue's related Issues, by id and Key, reading each Issue once.
@@ -196,6 +207,8 @@ pub(crate) fn named(
                 .map(|id| Named {
                     id,
                     key: keys.get(&id).cloned().flatten(),
+                    link_type: None,
+                    readiness: None,
                 })
                 .collect();
             (issue, named)
@@ -206,7 +219,16 @@ pub(crate) fn named(
 pub(crate) fn joined(named: &[Named]) -> String {
     named
         .iter()
-        .map(|named| tm_store::shown_key(named.key.as_deref(), named.id))
+        .map(|named| {
+            let key = tm_store::shown_key(named.key.as_deref(), named.id);
+            match (&named.link_type, named.readiness) {
+                (_, Some(tm_core::link::Readiness::OnFailure)) => format!("{key} if cancelled"),
+                (Some(link_type), _) if link_type != tm_core::link::BLOCKS => {
+                    format!("{key} via {link_type}")
+                }
+                _ => key,
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }

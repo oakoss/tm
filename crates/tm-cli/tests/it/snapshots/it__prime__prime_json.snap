@@ -287,6 +287,7 @@ expression: doc
     },
     "scheme": {
       "description_templates": [],
+      "link_types": [],
       "name": "default",
       "required": [
         "type",

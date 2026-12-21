@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use tm_core::link::{self, Defined, Readiness};
 use tm_core::scheme::{
     Category, Choice, Field, FieldType, IssueType, PLAN, Parents, Scheme, SchemeError, Status,
     Transitions, Workflow, is_id,
@@ -58,7 +59,8 @@ struct Layer {
     types: BTreeMap<Spanned<String>, TypeSpec>,
     #[serde(default)]
     workflows: BTreeMap<Spanned<String>, WorkflowSpec>,
-    link_types: Option<Spanned<toml::Value>>,
+    #[serde(default)]
+    link_types: BTreeMap<Spanned<String>, LinkTypeSpec>,
     /// Replaces the layer below's, `[]` included.
     definition_of_done: Option<Vec<Spanned<String>>>,
 }
@@ -82,6 +84,14 @@ struct TypeSpec {
     fields: Option<Vec<Spanned<String>>>,
     parents: Option<Vec<Spanned<String>>>,
     description_template: Option<Spanned<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkTypeSpec {
+    outward: Spanned<String>,
+    inward: Spanned<String>,
+    readiness: Option<Spanned<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -490,6 +500,89 @@ fn definition_of_done(
     Ok(kept)
 }
 
+/// The Link types `specs` define. A name, read as `tm link` reads it, means
+/// one type only, so none may repeat another type's id or names.
+fn link_types(
+    source: Source<'_>,
+    specs: &BTreeMap<Spanned<String>, LinkTypeSpec>,
+) -> Result<Vec<Defined>, SchemeFileError> {
+    let mut taken: Vec<(String, String)> = Vec::new();
+    for built_in in &link::BUILT_IN {
+        for name in [built_in.id, built_in.outward, built_in.inward] {
+            taken.push((link::spoken(name), built_in.id.to_owned()));
+        }
+    }
+    let mut defined = Vec::new();
+    for (id, spec) in specs {
+        let name = id.get_ref();
+        if !is_id(name) {
+            return Err(source.error(
+                id.span().start,
+                SchemeError::InvalidId(name.clone()).to_string(),
+            ));
+        }
+        if link::link_type(name).is_some() {
+            return Err(source.error(
+                id.span().start,
+                format!("{name} is a built-in Link type, which a Scheme cannot redefine"),
+            ));
+        }
+        // `tm link` reads a name that matches the id as outward.
+        let inward = link::spoken(spec.inward.get_ref());
+        if inward == link::spoken(name) && inward != link::spoken(spec.outward.get_ref()) {
+            return Err(source.error(
+                spec.inward.span().start,
+                format!(
+                    "Link type {name}'s inward name reads as its id, which tm link takes as outward"
+                ),
+            ));
+        }
+        let names = [
+            (name, id.span().start),
+            (spec.outward.get_ref(), spec.outward.span().start),
+            (spec.inward.get_ref(), spec.inward.span().start),
+        ];
+        for (text, at) in names {
+            if text.trim().is_empty() {
+                return Err(source.error(at, format!("Link type {name} has a blank name")));
+            }
+            let spoken = link::spoken(text);
+            if let Some((_, owner)) = taken
+                .iter()
+                .find(|(held, owner)| *held == spoken && owner != name)
+            {
+                return Err(
+                    source.error(at, format!("{text:?} already names the Link type {owner}"))
+                );
+            }
+        }
+        let readiness = match &spec.readiness {
+            None => Readiness::None,
+            Some(given) => Readiness::parse(given.get_ref()).ok_or_else(|| {
+                let valid: Vec<&str> = Readiness::ALL.iter().map(|r| r.id()).collect();
+                source.error(
+                    given.span().start,
+                    format!(
+                        "Link type {name} has no readiness {}; valid: {}",
+                        given.get_ref(),
+                        valid.join(", ")
+                    ),
+                )
+            })?,
+        };
+        for (text, _) in names {
+            taken.push((link::spoken(text), name.clone()));
+        }
+        defined.push(Defined {
+            id: name.clone(),
+            outward: spec.outward.get_ref().trim().to_owned(),
+            inward: spec.inward.get_ref().trim().to_owned(),
+            readiness,
+        });
+    }
+    Ok(defined)
+}
+
 /// `layer` over `layered`: its removals, then its fields, each replacing an
 /// inherited one of its id whole and coming from `origin`.
 fn merge(
@@ -498,8 +591,16 @@ fn merge(
     source: Source<'_>,
     origin: Origin,
 ) -> Result<(), SchemeFileError> {
-    if let Some(value) = &layer.link_types {
-        return Err(source.error(value.span().start, "link_types is not read by this tm yet"));
+    if let Some(id) = layer.link_types.keys().next() {
+        if origin == Origin::Repo {
+            // Readiness spans Projects: one Link can join two of them.
+            return Err(source.error(
+                id.span().start,
+                "link_types are read from the Workspace's Scheme file only, \
+                 since a Link can join two Projects",
+            ));
+        }
+        layered.scheme.link_types = link_types(source, &layer.link_types)?;
     }
     if let Some(checks) = &layer.definition_of_done {
         layered.scheme.definition_of_done = definition_of_done(source, checks)?;
@@ -1167,6 +1268,84 @@ type = "text"
     }
 
     #[test]
+    fn the_workspaces_file_defines_link_types_with_their_readiness() {
+        let workspace = "[link_types.waits_for]\noutward = \"waits for\"\ninward = \"is waited for by\"\nreadiness = \"blocks\"\n\n[link_types.mirrors]\noutward = \"mirrors\"\ninward = \"mirrors\"\n";
+        let scheme = resolve(Some(at(WORKSPACE, workspace)), None, &["TM"], "TM").unwrap();
+        let defined = |id: &str| scheme.link_type(id).unwrap();
+        assert_eq!(defined("waits_for").readiness, Readiness::Blocks);
+        assert_eq!(defined("mirrors").readiness, Readiness::None, "left out");
+        assert!(
+            !defined("mirrors").symmetric,
+            "a defined type is directional"
+        );
+        let (named, reversed) = scheme.link_by_name("Is-Waited-For_By").unwrap();
+        assert_eq!((named.id, reversed), ("waits_for", true));
+        assert_eq!(defined("blocks").readiness, Readiness::Blocks);
+
+        let link = |body: &str| format!("[link_types.feeds]\n{body}");
+        for (layer, line, message) in [
+            (
+                link("outward = \"feeds\"\ninward = \"blocks\"\n"),
+                3,
+                "\"blocks\" already names the Link type blocks",
+            ),
+            (
+                link("outward = \"Relates-To\"\ninward = \"fed by\"\n"),
+                2,
+                "\"Relates-To\" already names the Link type relates_to",
+            ),
+            (
+                "[link_types.relates_to]\noutward = \"gates\"\ninward = \"gated by\"\n".into(),
+                1,
+                "relates_to is a built-in Link type, which a Scheme cannot redefine",
+            ),
+            (
+                "[link_types.gated_by]\noutward = \"gates\"\ninward = \"gated by\"\n".into(),
+                3,
+                "Link type gated_by's inward name reads as its id, which tm link takes as outward",
+            ),
+            (
+                format!(
+                    "{}[link_types.gives]\noutward = \"Fed By\"\ninward = \"given by\"\n",
+                    link("outward = \"feeds\"\ninward = \"fed by\"\n")
+                ),
+                5,
+                "\"Fed By\" already names the Link type feeds",
+            ),
+            (
+                link("outward = \"feeds\"\ninward = \"  \"\n"),
+                3,
+                "Link type feeds has a blank name",
+            ),
+            (
+                link("outward = \"feeds\"\ninward = \"fed by\"\nreadiness = \"soon\"\n"),
+                4,
+                "Link type feeds has no readiness soon; valid: blocks, waits_for_children, on_failure, none",
+            ),
+            (
+                "[link_types.Feeds]\noutward = \"feeds\"\ninward = \"fed by\"\n".into(),
+                1,
+                "\"Feeds\" must be lowercase letters, digits and underscores, starting with a letter",
+            ),
+        ] {
+            assert_eq!(
+                fault(&layer, ""),
+                format!("{WORKSPACE}:{line}: {message}"),
+                "{layer}"
+            );
+        }
+        assert_eq!(
+            fault(
+                "",
+                "[projects.TM.link_types.feeds]\noutward = \"feeds\"\ninward = \"fed by\"\n"
+            ),
+            format!(
+                "{REPO}:1: link_types are read from the Workspace's Scheme file only, since a Link can join two Projects"
+            )
+        );
+    }
+
+    #[test]
     fn each_fault_names_its_file_and_line() {
         assert_eq!(
             fault(
@@ -1198,10 +1377,6 @@ type = "text"
         assert_eq!(
             fault("", "[projects.OPS.fields.a]\ntype = \"text\"\n"),
             format!("{REPO}:1: Project OPS is not one the repo file maps; it maps TM")
-        );
-        assert_eq!(
-            fault("\n\n[link_types.feeds]\nlabel = \"Feeds\"\n", ""),
-            format!("{WORKSPACE}:3: link_types is not read by this tm yet")
         );
         let incident = "[workflows.incident]\nstart = \"open\"\nstatuses = [{ id = \"open\", category = \"todo\" }]\n";
         for (layer, line, message) in [

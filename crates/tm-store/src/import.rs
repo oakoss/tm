@@ -272,9 +272,9 @@ impl Store {
         let mut listed = BTreeSet::new();
         for (outcome, (line, record)) in records.iter().zip(&parsed.issues) {
             listed.extend(
-                wanted_links(&self.conn, record, outcome.issue).map_err(|cause| {
-                    refused(*line, &record.source, cause, (&project_batches, &records))
-                })?,
+                wanted_links(&self.conn, self.schemes.here(), record, outcome.issue).map_err(
+                    |cause| refused(*line, &record.source, cause, (&project_batches, &records)),
+                )?,
             );
         }
         // Every detachment first, so a parent or Link that moves between two
@@ -646,17 +646,26 @@ fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError>
         wanted_set(scheme, record, &field)?;
     }
     for record_link in &record.links {
-        link_def(&record_link.link_type)?;
+        link_def(scheme, &record_link.link_type)?;
     }
     Ok(())
 }
 
-fn link_def(link_type: &str) -> Result<&'static link::LinkType, StoreError> {
-    link::link_type(link_type).ok_or_else(|| StoreError::Invalid {
-        field: link::FIELD.into(),
-        reason: format!("{link_type:?} is not a Link type"),
-        valid: link::BUILT_IN.iter().map(|def| def.id.to_owned()).collect(),
-    })
+fn link_def<'s>(scheme: &'s Scheme, link_type: &str) -> Result<link::Named<'s>, StoreError> {
+    scheme
+        .link_type(link_type)
+        .ok_or_else(|| StoreError::Invalid {
+            field: link::FIELD.into(),
+            reason: format!(
+                "{link_type:?} is not a Link type here; define it under \
+             [link_types.{link_type}] in the Workspace's Scheme file"
+            ),
+            valid: scheme
+                .link_types()
+                .iter()
+                .map(|def| def.id.to_owned())
+                .collect(),
+        })
 }
 
 /// The Issue whose `create` an import from `source` wrote.
@@ -1541,14 +1550,15 @@ fn held_comment(
 /// which may be the other Issue.
 fn wanted_links(
     conn: &Connection,
+    scheme: &Scheme,
     record: &IssueRecord,
     issue: Uuid,
 ) -> Result<BTreeSet<(Uuid, String)>, StoreError> {
     let mut wanted = BTreeSet::new();
     for record_link in &record.links {
-        let def = link_def(&record_link.link_type)?;
+        let def = link_def(scheme, &record_link.link_type)?;
         let target = resolve(conn, link::FIELD, &record_link.target)?;
-        let (from, to) = link::canonical(def, issue, target);
+        let (from, to) = def.canonical(issue, target);
         wanted.insert((from, link::elem(def.id, to)));
     }
     Ok(wanted)
@@ -1665,7 +1675,7 @@ fn relations_plan(
         }
     }
 
-    let wanted = wanted_links(conn, record, issue)?;
+    let wanted = wanted_links(conn, scheme, record, issue)?;
     let base = base(conn, source, None, link::FIELD)?;
     let held = held_links(conn, issue)?;
     let keys: BTreeSet<&(Uuid, String)> = wanted.iter().chain(base.keys()).chain(&held).collect();

@@ -67,7 +67,12 @@ fn each_end_reads_a_link_by_the_name_it_sees() {
         [
             ("blocks".into(), i, "is blocked by".into(), low),
             ("duplicates".into(), i, "is duplicated by".into(), third),
-            ("mentors".into(), i, "mentors".into(), third),
+            (
+                "mentors".into(),
+                i,
+                "is the target of mentors from".into(),
+                third,
+            ),
             ("relates_to".into(), o, "relates to".into(), low),
         ]
     );
