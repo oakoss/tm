@@ -54,7 +54,8 @@ impl Serialize for Violation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Held {
     Value,
-    /// Only its type's Description template, which meets no requirement.
+    /// Only its type's Description template, which meets no requirement; the
+    /// store's `IssueView::held` gives it only for a description.
     Template,
     Nothing,
 }
@@ -84,8 +85,9 @@ pub fn violations(
                 .into_iter()
                 .filter(|field| !field.required)
                 .filter_map(|field| {
+                    let held = held(field);
                     let (status, field) = (status.to_owned(), field.name.clone());
-                    match held(scheme.field(&field)?) {
+                    match held {
                         Held::Value => None,
                         Held::Template => Some(Violation::UnfilledTemplate { status, field }),
                         Held::Nothing => Some(Violation::MissingForStatus { status, field }),

@@ -296,7 +296,7 @@ fn walk_issue(
         let Some(violation) = view
             .violations
             .iter()
-            .find(|violation| !passed.contains(violation))
+            .find(|violation| !tm_core::violation::had(&passed, violation))
             .cloned()
         else {
             break;
@@ -326,7 +326,9 @@ fn walk_issue(
                 // Fixed only once gone; a write that changed what it needs,
                 // as a known type does, is asked again rather than skipped.
                 let after = here.store.issue(id)?;
-                if let Some(after) = after.filter(|after| after.violations.contains(&violation)) {
+                if let Some(after) =
+                    after.filter(|after| tm_core::violation::had(&after.violations, &violation))
+                {
                     tally.fixed -= 1;
                     if std::mem::discriminant(&remedy(&scheme, &after, &violation)) == before {
                         eprintln!("tm: {key} still {}", list::broken(&violation));
@@ -696,6 +698,37 @@ mod tests {
         let (output, _) = walk(&mut here, scripted(&[Some("none")], &mut asked)).unwrap();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert_eq!(output.text, "fixed 0, skipped 1; tm doctor lists them\n");
+    }
+
+    #[test]
+    fn a_description_answered_with_its_template_counts_as_skipped() {
+        let at = here::fixture();
+        let todo = |requires: &str| {
+            format!(
+                "  {{ id = \"todo\", category = \"todo\"{requires} }},\n  {{ id = \"done\", category = \"done\" }},\n"
+            )
+        };
+        scheme(&at, &todo(""), "");
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (tm_core::Actor::human("jace"), here.project().unwrap());
+        here.store
+            .create_issue(&jace, project, "chore", "a")
+            .unwrap();
+        let template = "description_template = \"Steps:\"\n";
+        scheme(&at, &todo(", requires = [\"description\"]"), template);
+        let mut here = here::open_at(&at).unwrap();
+        let mut asked = Vec::new();
+        let (output, _) = walk(&mut here, scripted(&[Some("Steps:")], &mut asked)).unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(output.text, "fixed 0, skipped 1; tm doctor lists them\n");
+        let mut asked = Vec::new();
+        walk(&mut here, scripted(&[None], &mut asked)).unwrap();
+        assert_eq!(
+            asked,
+            [
+                "TM-1 is in todo, which requires description, and it is still its type's Description template: "
+            ]
+        );
     }
 
     #[test]
