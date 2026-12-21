@@ -13,6 +13,9 @@ pub enum Violation {
     /// A field the Issue's Status requires holds no value; naming the Status
     /// keeps it new when the Issue enters another that requires it too.
     MissingForStatus { status: String, field: String },
+    /// [`Self::MissingForStatus`] for a field that holds only its type's
+    /// Description template.
+    UnfilledTemplate { status: String, field: String },
     /// The Issue holds a value for a field its type does not carry.
     UncarriedField { field: String },
     /// The Status is not one of its type's Workflow; an unknown type has none.
@@ -29,6 +32,9 @@ impl Serialize for Violation {
             Self::MissingForStatus { status, field } => {
                 ("missing_for_status", Some(field), Some(status))
             }
+            Self::UnfilledTemplate { status, field } => {
+                ("unfilled_template", Some(field), Some(status))
+            }
             Self::UncarriedField { field } => ("uncarried_field", Some(field), None),
             Self::StatusOutsideWorkflow => ("status_outside_workflow", None, None),
         };
@@ -44,20 +50,29 @@ impl Serialize for Violation {
     }
 }
 
+/// What an Issue holds for a field, as a requirement reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Value,
+    /// Only its type's Description template, which meets no requirement.
+    Template,
+    Nothing,
+}
+
 /// The Violations of an Issue of `issue_type` in `status` under `scheme`:
 /// missing fields, then those its Status requires, then uncarried ones, each
-/// in the Scheme's order; `holds` says whether the Issue holds a value for a
-/// field. An unset type or Status fits any Workflow.
+/// in the Scheme's order; `held` says what the Issue holds for a field. An
+/// unset type or Status fits any Workflow.
 #[must_use]
 pub fn violations(
     scheme: &Scheme,
     (issue_type, status): (Option<&str>, Option<&str>),
-    holds: impl Fn(&Field) -> bool,
+    held: impl Fn(&Field) -> Held,
 ) -> Vec<Violation> {
     let mut found: Vec<Violation> = scheme
         .fields
         .iter()
-        .filter(|field| field.required && !holds(field))
+        .filter(|field| field.required && held(field) != Held::Value)
         .map(|field| Violation::MissingField {
             field: field.name.clone(),
         })
@@ -67,10 +82,14 @@ pub fn violations(
             scheme
                 .required_in(issue_type, status)
                 .into_iter()
-                .filter(|field| !field.required && !holds(field))
-                .map(|field| Violation::MissingForStatus {
-                    status: status.to_owned(),
-                    field: field.name.clone(),
+                .filter(|field| !field.required)
+                .filter_map(|field| {
+                    let (status, field) = (status.to_owned(), field.name.clone());
+                    match held(scheme.field(&field)?) {
+                        Held::Value => None,
+                        Held::Template => Some(Violation::UnfilledTemplate { status, field }),
+                        Held::Nothing => Some(Violation::MissingForStatus { status, field }),
+                    }
                 }),
         );
     }
@@ -79,7 +98,7 @@ pub fn violations(
             scheme
                 .fields
                 .iter()
-                .filter(|field| !scheme.carries(issue_type, field) && holds(field))
+                .filter(|field| !scheme.carries(issue_type, field) && held(field) != Held::Nothing)
                 .map(|field| Violation::UncarriedField {
                     field: field.name.clone(),
                 }),
@@ -93,12 +112,37 @@ pub fn violations(
     found
 }
 
+impl Violation {
+    /// The Status and field of a requirement it leaves unmet: an empty field
+    /// and an unfilled template break the same one.
+    #[must_use]
+    pub fn unmet(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::MissingForStatus { status, field } | Self::UnfilledTemplate { status, field } => {
+                Some((status, field))
+            }
+            Self::MissingField { .. }
+            | Self::UncarriedField { .. }
+            | Self::StatusOutsideWorkflow => None,
+        }
+    }
+}
+
+/// Whether `before` had `violation`: writing a template into an empty field a
+/// Status requires, or emptying it, breaks no requirement it did not.
+#[must_use]
+pub fn had(before: &[Violation], violation: &Violation) -> bool {
+    before
+        .iter()
+        .any(|had| had == violation || (had.unmet().is_some() && had.unmet() == violation.unmet()))
+}
+
 /// The Violations `after` has that `before` did not: what a write may not add.
 #[must_use]
 pub fn added(before: &[Violation], after: Vec<Violation>) -> Vec<Violation> {
     after
         .into_iter()
-        .filter(|violation| !before.contains(violation))
+        .filter(|violation| !had(before, violation))
         .collect()
 }
 
@@ -111,10 +155,14 @@ mod tests {
         Violation::MissingField { field: name.into() }
     }
 
+    fn holding(held: bool) -> Held {
+        if held { Held::Value } else { Held::Nothing }
+    }
+
     #[test]
     fn an_issue_violates_its_required_fields_and_its_workflow() {
         let scheme = Scheme::built_in();
-        let all = |_: &Field| true;
+        let all = |_: &Field| Held::Value;
         assert_eq!(violations(&scheme, (Some("task"), Some("todo")), all), []);
         assert_eq!(violations(&scheme, (None, None), all), []);
         assert_eq!(
@@ -125,7 +173,7 @@ mod tests {
             violations(&scheme, (Some("gone"), Some("todo")), all),
             [Violation::StatusOutsideWorkflow]
         );
-        let untitled = |field: &Field| field.name != "title" && field.name != "type";
+        let untitled = |field: &Field| holding(field.name != "title" && field.name != "type");
         assert_eq!(
             violations(&scheme, (Some("task"), Some("gone")), untitled),
             [
@@ -145,7 +193,7 @@ mod tests {
                 .unwrap();
         }
         scheme.types[3].fields = Some(vec!["severity".into()]);
-        let held = |field: &Field| !matches!(field.name.as_str(), "description" | "plan");
+        let held = |field: &Field| holding(!matches!(field.name.as_str(), "description" | "plan"));
         assert_eq!(
             violations(&scheme, (Some("bug"), Some("todo")), held),
             [Violation::UncarriedField {
@@ -153,7 +201,7 @@ mod tests {
             }]
         );
         assert_eq!(violations(&scheme, (Some("task"), Some("todo")), held), []);
-        let without_area = |field: &Field| !matches!(field.name.as_str(), "area" | "plan");
+        let without_area = |field: &Field| holding(!matches!(field.name.as_str(), "area" | "plan"));
         assert_eq!(
             violations(&scheme, (Some("bug"), Some("todo")), without_area),
             []
@@ -168,5 +216,43 @@ mod tests {
         let before = [missing("title"), Violation::StatusOutsideWorkflow];
         let after = vec![missing("title"), missing("status")];
         assert_eq!(added(&before, after), [missing("status")]);
+    }
+
+    #[test]
+    fn a_template_breaks_the_requirement_an_empty_field_does() {
+        let mut scheme = Scheme::built_in();
+        for workflow in &mut scheme.workflows {
+            for status in &mut workflow.statuses {
+                status.requires = vec!["description".into()];
+            }
+        }
+        let judged = |description: Held| {
+            violations(&scheme, (Some("task"), Some("in_progress")), |field| {
+                if field.name == "description" {
+                    description
+                } else {
+                    Held::Value
+                }
+            })
+        };
+        let unfilled = |status: &str| Violation::UnfilledTemplate {
+            status: status.into(),
+            field: "description".into(),
+        };
+        let empty = Violation::MissingForStatus {
+            status: "in_progress".into(),
+            field: "description".into(),
+        };
+        assert_eq!(judged(Held::Template), [unfilled("in_progress")]);
+        assert_eq!(judged(Held::Nothing), std::slice::from_ref(&empty));
+        assert_eq!(judged(Held::Value), []);
+        let none: [Violation; 0] = [];
+        let from_empty = std::slice::from_ref(&empty);
+        assert_eq!(added(from_empty, vec![unfilled("in_progress")]), none);
+        assert_eq!(added(&[unfilled("in_progress")], vec![empty.clone()]), none);
+        assert_eq!(
+            added(from_empty, vec![unfilled("done")]),
+            [unfilled("done")]
+        );
     }
 }

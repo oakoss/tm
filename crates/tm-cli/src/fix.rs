@@ -360,7 +360,9 @@ enum Remedy<'a> {
 fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Remedy<'a> {
     match violation {
         Violation::MissingField { field } if field != "status" => Remedy::Give(field),
-        Violation::MissingForStatus { field, .. } => Remedy::Give(field),
+        Violation::MissingForStatus { field, .. } | Violation::UnfilledTemplate { field, .. } => {
+            Remedy::Give(field)
+        }
         Violation::UncarriedField { field } => Remedy::Clear(field),
         Violation::MissingField { .. } | Violation::StatusOutsideWorkflow => {
             match known_type(scheme, view).and_then(|issue_type| scheme.workflow(issue_type)) {
@@ -422,6 +424,10 @@ fn question(scheme: &Scheme, view: &IssueView, violation: &Violation) -> String 
             "{key} is in {}, which requires {field}{}: ",
             printable(status),
             choices(scheme, field)
+        ),
+        (Remedy::Give(field), Violation::UnfilledTemplate { status, .. }) => format!(
+            "{key} is in {}, which requires {field}, and it is still its type's Description template: ",
+            printable(status),
         ),
         (Remedy::Give(field), _) => format!(
             "{key} has no {field}, which every Issue needs{}: ",
@@ -521,7 +527,13 @@ fn command(scheme: &Scheme, view: &IssueView, violation: &Violation) -> (String,
             // tm edit gives a type and a title by --set, not create's flags.
             let flag = match field {
                 "type" | "title" => format!("--set {}", quoted(&format!("{field}=<value>"))),
-                _ => fields::placeholder(scheme, field),
+                _ => {
+                    let names = [field.to_owned()];
+                    let unfilled = matches!(violation, Violation::UnfilledTemplate { .. });
+                    fields::Lacking::with(scheme, &names, unfilled)
+                        .placeholders()
+                        .collect()
+                }
             };
             (format!("tm edit {key} {flag}"), allowed(scheme, field))
         }

@@ -237,19 +237,20 @@ pub(crate) fn no_way_in(
             if lacking.is_empty() {
                 return Ok(());
             }
+            let short = fields::Lacking::of(scheme, view, &lacking);
             let fix = ["tm", "edit", reference]
                 .map(fields::quoted)
                 .into_iter()
-                .chain(lacking.iter().map(|name| fields::placeholder(scheme, name)));
+                .chain(short.placeholders());
             Err(CliError::new(
                 "missing_fields",
                 format!(
                     "{reference} cannot start: {to} requires {}; give them, then start it again",
-                    lacking.join(", ")
+                    short.named()
                 ),
             )
             .with("target", to)
-            .with("fields", fields::described(scheme, &lacking))
+            .with("fields", short.described())
             .fix(fix.collect::<Vec<_>>().join(" ")))
         }
         Err(_) => Ok(()),

@@ -164,7 +164,12 @@ fn missing(
         .into_iter()
         .filter(|name| !(no_type && name == "status"))
         .collect();
-    let described = fields::described(scheme, &fields);
+    // A description a requirement refuses holds only the template, if the type
+    // has one: create writes it when none is given, and refuses a blank one.
+    let unfilled = (create.issue_type.as_deref())
+        .and_then(|issue_type| scheme.issue_type(issue_type))
+        .is_some_and(|issue_type| issue_type.description_template.is_some());
+    let short = fields::Lacking::with(scheme, &fields, unfilled);
     let mut fix = vec!["tm".to_owned(), "create".to_owned()];
     // One word per flag, so a value starting with `-` is not read as a flag.
     let mut flag = |name: &str, value: &str| fix.push(format!("{name}={}", quoted(value)));
@@ -174,7 +179,13 @@ fn missing(
     if let Some(title) = &create.title {
         flag("--title", title);
     }
-    for (field, value) in &create.set {
+    // A field asked for again is left to its placeholder, as giving it twice
+    // is refused.
+    for (field, value) in create
+        .set
+        .iter()
+        .filter(|(field, _)| !fields.contains(field))
+    {
         flag("--set", &format!("{field}={value}"));
     }
     for label in &create.labels {
@@ -186,13 +197,13 @@ fn missing(
     if let Some(parent) = &create.parent {
         flag("--parent", parent);
     }
-    fix.extend(fields.iter().map(|name| fields::placeholder(scheme, name)));
+    fix.extend(short.placeholders());
     let err = CliError::new(
         "missing_fields",
-        format!("a new Issue needs {}", fields.join(", ")),
+        format!("a new Issue needs {}", short.named()),
     )
     .fix(fix.join(" "))
-    .with("fields", described);
+    .with("fields", short.described());
     match target {
         Some(target) => err.with("target", target),
         None => err,

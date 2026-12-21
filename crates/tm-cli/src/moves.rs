@@ -251,7 +251,12 @@ fn refuse_entering(
     if lacking.is_empty() {
         Ok(())
     } else {
-        Err(short(scheme, (reference, status), given, &lacking))
+        Err(short(
+            scheme,
+            (reference, status),
+            given,
+            (&moved, &lacking),
+        ))
     }
 }
 
@@ -262,9 +267,10 @@ fn short(
     scheme: &Scheme,
     (reference, status): (&str, &str),
     given: &[(String, String)],
-    lacking: &[String],
+    (moved, lacking): (&IssueView, &[String]),
 ) -> CliError {
-    let placeholders = lacking.iter().map(|name| fields::placeholder(scheme, name));
+    let short = fields::Lacking::of(scheme, moved, lacking);
+    let placeholders = short.placeholders();
     let (fix, then): (Vec<String>, &str) = if lacking
         .iter()
         .all(|name| fields::moves_can_set(scheme, name))
@@ -289,11 +295,11 @@ fn short(
         "missing_fields",
         format!(
             "{reference} cannot enter {status} without {}; give them{then}",
-            lacking.join(", ")
+            short.named()
         ),
     )
     .with("target", status)
-    .with("fields", fields::described(scheme, lacking))
+    .with("fields", short.described())
     .fix(fix.join(" "))
 }
 
