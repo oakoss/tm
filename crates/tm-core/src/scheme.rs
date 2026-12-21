@@ -487,6 +487,10 @@ pub struct Scheme {
     /// template.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub definition_of_done: Vec<String>,
+    /// The Link types the Workspace's Scheme file defines, after the
+    /// built-in ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub link_types: Vec<crate::link::Defined>,
 }
 
 impl Scheme {
@@ -571,6 +575,7 @@ impl Scheme {
             workflows: vec![workflow],
             types,
             definition_of_done: Vec::new(),
+            link_types: Vec::new(),
         }
     }
 
@@ -649,6 +654,44 @@ impl Scheme {
     #[must_use]
     pub fn holding_link_types(&self) -> Vec<String> {
         vec![crate::link::BLOCKS.to_owned()]
+    }
+
+    /// Every Link type: the built-in ones, then those the Scheme defines.
+    #[must_use]
+    pub fn link_types(&self) -> Vec<crate::link::Named<'_>> {
+        let built_in = crate::link::BUILT_IN
+            .iter()
+            .map(crate::link::Named::built_in);
+        built_in
+            .chain(self.link_types.iter().map(crate::link::Named::defined))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn link_type(&self, id: &str) -> Option<crate::link::Named<'_>> {
+        self.link_types().into_iter().find(|named| named.id == id)
+    }
+
+    /// The type `name` means, and whether it reads from the target's end, as
+    /// [`crate::link::by_name`] reads the built-in names.
+    #[must_use]
+    pub fn link_by_name(&self, name: &str) -> Option<(crate::link::Named<'_>, bool)> {
+        self.link_types()
+            .into_iter()
+            .find_map(|named| named.answers(name).map(|reversed| (named, reversed)))
+    }
+
+    /// Every outward and inward name, for an error to list.
+    #[must_use]
+    pub fn link_names(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        for named in self.link_types() {
+            names.push(named.outward);
+            if named.inward != named.outward {
+                names.push(named.inward);
+            }
+        }
+        names
     }
 
     #[must_use]

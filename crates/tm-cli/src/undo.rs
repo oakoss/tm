@@ -111,7 +111,7 @@ pub(crate) fn undo(
     );
     let reverted: Vec<String> = visible
         .iter()
-        .map(|restore| describe(restore, &name, &lists))
+        .map(|restore| describe(restore, &name, (&lists, here.store.schemes().here())))
         .chain(plan.released.iter().map(|issue| {
             format!(
                 "{}'s Claim stays released; its Agent takes it again with tm claim",
@@ -236,7 +236,7 @@ fn shown(restore: &Restore, all: &[Restore]) -> bool {
 fn describe(
     restore: &Restore,
     name: &impl Fn(Uuid) -> String,
-    lists: &HashMap<Uuid, String>,
+    (lists, scheme): (&HashMap<Uuid, String>, &tm_core::Scheme),
 ) -> String {
     let issue = match &restore.target {
         Target::Issue { issue } => name(*issue),
@@ -264,7 +264,9 @@ fn describe(
             let link_type = elem
                 .split_once('/')
                 .map_or(elem, |(link_type, _)| link_type);
-            let shown = link::link_type(link_type).map_or(link_type, |def| def.outward);
+            let shown = scheme
+                .link_type(link_type)
+                .map_or(link_type, |def| def.outward);
             let other = link_target(restore).map_or_else(|| elem.to_owned(), name);
             let change = if present { "linked again" } else { "removed" };
             format!("{issue} {shown} {other}: {change}")

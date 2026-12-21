@@ -1,10 +1,126 @@
 //! Links: typed relationships between two Issues, keyed canonically so the
 //! same Link written from either end, on any Replica, is one element (ADR 0009).
 
+use serde::Serialize;
 use uuid::Uuid;
 
 /// The field a Link's element is filed under; no other kind may write it.
 pub const FIELD: &str = "links";
+
+/// How a Link holds back the Issue it points at, read from the Scheme when
+/// read and never stored (ADR 0021).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Readiness {
+    /// The target waits while the source is open.
+    Blocks,
+    /// The target waits while the source or any Issue below it is open.
+    WaitsForChildren,
+    /// The target waits until the source is cancelled: it is a fallback.
+    OnFailure,
+    None,
+}
+
+impl Readiness {
+    pub const ALL: [Self; 4] = [
+        Self::Blocks,
+        Self::WaitsForChildren,
+        Self::OnFailure,
+        Self::None,
+    ];
+
+    /// The id a Scheme file spells it with.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Blocks => "blocks",
+            Self::WaitsForChildren => "waits_for_children",
+            Self::OnFailure => "on_failure",
+            Self::None => "none",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|readiness| readiness.id() == id)
+    }
+}
+
+/// A Link type a Scheme file defines. It is always directional, stored
+/// outward only, so applying a Link never reads the Scheme (ADR 0021).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Defined {
+    pub id: String,
+    pub outward: String,
+    pub inward: String,
+    pub readiness: Readiness,
+}
+
+/// A Link type as a Scheme names it, built-in or defined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Named<'a> {
+    pub id: &'a str,
+    pub outward: &'a str,
+    pub inward: &'a str,
+    pub symmetric: bool,
+    pub readiness: Readiness,
+    pub built_in: bool,
+}
+
+impl<'a> Named<'a> {
+    #[must_use]
+    pub fn built_in(link_type: &'static LinkType) -> Self {
+        Self {
+            id: link_type.id,
+            outward: link_type.outward,
+            inward: link_type.inward,
+            symmetric: link_type.symmetric,
+            readiness: if link_type.id == BLOCKS {
+                Readiness::Blocks
+            } else {
+                Readiness::None
+            },
+            built_in: true,
+        }
+    }
+
+    #[must_use]
+    pub fn defined(link_type: &'a Defined) -> Self {
+        Self {
+            id: &link_type.id,
+            outward: &link_type.outward,
+            inward: &link_type.inward,
+            symmetric: false,
+            readiness: link_type.readiness,
+            built_in: false,
+        }
+    }
+
+    /// The `(source, target)` a Link of this type between `from` and `to` is
+    /// stored as, as [`canonical`] gives it.
+    #[must_use]
+    pub fn canonical(&self, from: Uuid, to: Uuid) -> (Uuid, Uuid) {
+        if self.symmetric && to < from {
+            (to, from)
+        } else {
+            (from, to)
+        }
+    }
+
+    /// Whether `name` means this type, and from the target's end: its id,
+    /// outward name or inward name, read as [`by_name`] reads them.
+    #[must_use]
+    pub fn answers(&self, name: &str) -> Option<bool> {
+        let wanted = spoken(name);
+        if spoken(self.id) == wanted || spoken(self.outward) == wanted {
+            Some(false)
+        } else if spoken(self.inward) == wanted {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
 
 /// A built-in Link type; directional ones are stored outward only. Only
 /// [`BUILT_IN`] constructs one, and [`canonical`] trusts its `symmetric`, so
@@ -81,7 +197,9 @@ pub fn by_name(name: &str) -> Option<(&'static LinkType, bool)> {
     })
 }
 
-fn spoken(name: &str) -> String {
+/// A name as [`by_name`] compares it: lowercase words joined by one space.
+#[must_use]
+pub fn spoken(name: &str) -> String {
     name.split(|c: char| c.is_whitespace() || c == '_' || c == '-')
         .filter(|word| !word.is_empty())
         .map(str::to_lowercase)

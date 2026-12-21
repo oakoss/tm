@@ -716,6 +716,7 @@ fn prime_answers_in_a_fixed_shape() {
         },
         "scheme": {
           "description_templates": [],
+          "link_types": [],
           "name": "default",
           "required": [
             "type",

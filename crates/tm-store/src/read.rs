@@ -431,14 +431,20 @@ const OPEN_QUESTION: &str = concat!(
      ORDER BY c.hlc DESC, o.replica_id DESC, c.op_id DESC LIMIT 1"
 );
 
-pub(crate) fn links(conn: &Connection, issue: Uuid) -> Result<Vec<LinkView>, StoreError> {
+/// `issue`'s Links from both ends, each named as `scheme` names its type; a
+/// type it does not know is named by its id.
+pub(crate) fn links(
+    conn: &Connection,
+    scheme: &Scheme,
+    issue: Uuid,
+) -> Result<Vec<LinkView>, StoreError> {
     let mut stmt = conn.prepare_cached(LINKS)?;
     let mut rows = stmt.query([issue.as_bytes()])?;
     let mut links = Vec::new();
     while let Some(row) = rows.next()? {
         let link_type: String = row.get(0)?;
         let other = uuid_from(&row.get::<_, Vec<u8>>(1)?)?;
-        let known = tm_core::link::link_type(&link_type);
+        let known = scheme.link_type(&link_type);
         let inward = row.get::<_, bool>(2)? && !known.is_some_and(|def| def.symmetric);
         let name = match known {
             Some(def) if inward => def.inward,

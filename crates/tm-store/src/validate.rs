@@ -405,7 +405,7 @@ fn check_comment_author(
 }
 
 /// A held Link can be removed whatever its type; any other Link must have a
-/// built-in type, join two existing Issues and, if it holds its target back,
+/// type the Scheme knows, join two existing Issues and, if it holds its target back,
 /// close no cycle. Apply checks its canonical source.
 fn check_link(
     tx: &Transaction<'_>,
@@ -417,7 +417,7 @@ fn check_link(
         return Ok(());
     }
     // Before the cycle check, which would report an Issue joined to itself as a cycle.
-    link_shape(link_type, source, target)?;
+    link_shape(scheme, link_type, source, target)?;
     if !exists(tx, target)? {
         return Err(StoreError::UnknownIssue(target));
     }
@@ -434,17 +434,27 @@ fn check_link(
     Ok(())
 }
 
-/// The Link checks that read no Issue: a built-in type joining two Issues.
-pub(crate) fn link_shape(link_type: &str, source: Uuid, target: Uuid) -> Result<(), StoreError> {
+/// The Link checks that read no Issue: a type `scheme` knows joining two
+/// Issues.
+pub(crate) fn link_shape(
+    scheme: &Scheme,
+    link_type: &str,
+    source: Uuid,
+    target: Uuid,
+) -> Result<(), StoreError> {
     let invalid = |reason: &str, valid: Vec<String>| StoreError::Invalid {
         field: "link".into(),
         reason: reason.to_owned(),
         valid,
     };
-    if link::link_type(link_type).is_none() {
+    if scheme.link_type(link_type).is_none() {
         return Err(invalid(
             "is not a Link type",
-            link::BUILT_IN.iter().map(|t| t.id.to_owned()).collect(),
+            scheme
+                .link_types()
+                .iter()
+                .map(|t| t.id.to_owned())
+                .collect(),
         ));
     }
     if target == source {

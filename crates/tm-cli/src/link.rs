@@ -1,7 +1,6 @@
 //! `tm link` and `tm unlink`: a Link written or removed from either end.
 
 use serde_json::json;
-use tm_core::link::{self, LinkType};
 use tm_store::StoreError;
 use uuid::Uuid;
 
@@ -27,10 +26,12 @@ fn write(
             ));
         }
     };
-    let (link_type, reversed) = link::by_name(&name).ok_or_else(|| {
+    // Link types are the Workspace's, so the directory's Scheme holds them all.
+    let scheme = here.store.schemes().here().clone();
+    let (link_type, reversed) = scheme.link_by_name(&name).ok_or_else(|| {
         CliError::new("invalid_value", format!("{name:?} is not a Link name"))
             .with("field", "link")
-            .with("allowed", link::names())
+            .with("allowed", scheme.link_names())
     })?;
     let name = if reversed {
         link_type.inward
@@ -50,7 +51,7 @@ fn write(
             .unlink_held(&identity.actor, link_type.id, source, target)
         {
             Err(StoreError::NotLinked { .. }) => {
-                return Err(not_linked(here, link_type, name, from, to)?);
+                return Err(not_linked(here, link_type.id, name, from, to)?);
             }
             other => other?,
         }
@@ -85,7 +86,7 @@ fn write(
 /// `not_linked`, naming the Links the pair does hold.
 fn not_linked(
     here: &Here,
-    link_type: &LinkType,
+    link_type: &str,
     name: &str,
     from: Uuid,
     to: Uuid,
@@ -108,6 +109,6 @@ fn not_linked(
             )
         },
     )
-    .with("type", link_type.id)
+    .with("type", link_type)
     .with("held", held))
 }

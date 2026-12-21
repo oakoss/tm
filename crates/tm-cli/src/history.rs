@@ -240,13 +240,12 @@ fn link_line(
     (link_type, target, present): (&str, Uuid, bool),
     names: &mut Names<'_>,
 ) -> Result<String, CliError> {
-    let known = tm_core::link::link_type(link_type);
-    let outward = known.map_or(link_type, |known| known.outward);
-    let inward = known.map_or(link_type, |known| known.inward);
-    let (other, name) = if entry.subject == issue {
-        (target, outward)
-    } else {
-        (entry.subject, inward)
+    let known = names.store.schemes().here().link_type(link_type);
+    let (other, name) = match known {
+        Some(known) if entry.subject == issue => (target, known.outward.to_owned()),
+        Some(known) => (entry.subject, known.inward.to_owned()),
+        None if entry.subject == issue => (target, link_type.to_owned()),
+        None => (entry.subject, link_type.to_owned()),
     };
     let verb = if present { "linked" } else { "unlinked" };
     Ok(format!("{verb}: {name} {}", names.key(other)?))

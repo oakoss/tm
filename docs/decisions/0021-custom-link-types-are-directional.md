@@ -30,6 +30,8 @@ Chosen option: **directional only**, because it keeps replay free of the Scheme 
 - **No two types share a name**, built-in or custom, as `tm_core::link::by_name` reads names: its id, outward name or inward name, without case and with `_` or `-` read as a space. A name always means one type.
 - **A custom Link type's readiness behaviour comes from the Scheme when read**, as a Status category does (ADR 0007); it is never stored in the projection.
 - **The Scheme checks a Link type when this Replica writes the Link**, as it checks other Scheme ids. A pulled Link whose type the Scheme does not define is kept and read as a directional Link with no readiness behaviour.
+- **Link types are the Workspace's** (amended 2026-12-21, TM-225): only the Workspace's Scheme file defines them, since a Link can join two Projects whose Schemes would otherwise disagree on what it holds back; a repo file's Project table refuses them.
+- **What each readiness holds back** (amended 2026-12-21, TM-225), for a Link from A to B: `blocks`, B while A is open; `waits for all children`, B while A or any Issue below A is open; `conditional on failure`, B while A is open or done, B being a fallback that becomes ready once A is cancelled, cancelled being the only failure a Scheme knows; `none`, nothing. Every behaviour but `none` counts as blocking wherever `blocks` did, and in the cycle check, so a cycle through any mix of them is refused.
 
 ### Consequences
 

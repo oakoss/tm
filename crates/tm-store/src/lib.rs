@@ -1378,7 +1378,7 @@ impl Store {
         let Some(project) = apply::issue_project(&self.conn, source)? else {
             // A missing source holds no Link, so a type or pairing that cannot
             // be written is the error to report.
-            validate::link_shape(link_type, from, to)?;
+            validate::link_shape(self.schemes.here(), link_type, from, to)?;
             return Err(StoreError::UnknownIssue(source));
         };
         Ok(Draft {
@@ -1937,7 +1937,7 @@ impl Store {
     pub fn links(&self, issue: Uuid) -> Result<Vec<LinkView>, StoreError> {
         self.read(|store| {
             apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
-            read::links(&store.conn, issue)
+            read::links(&store.conn, store.schemes.here(), issue)
         })
     }
 

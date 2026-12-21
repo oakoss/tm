@@ -1,14 +1,102 @@
+use std::fs;
+
 use serde_json::json;
 use tm_core::Actor;
 use tm_store::Store;
 
-use crate::support::{Scratch, initialized, text, tm, tm_json as run};
+use crate::support::{Scratch, initialized, text, tm, tm_json as run, workspace_dir};
 
 fn count(store: &Store, sql: &str) -> i64 {
     store
         .connection()
         .query_row(sql, [], |row| row.get(0))
         .unwrap()
+}
+
+#[test]
+fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    for title in ["a", "b"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
+    let scheme = workspace_dir(&scratch, &repo).join("scheme.toml");
+    let defined = "[link_types.waits_for]\noutward = \"waits for\"\ninward = \"is waited for by\"\nreadiness = \"blocks\"\n";
+    fs::write(&scheme, defined).unwrap();
+
+    let (code, doc) = run(
+        &scratch,
+        &repo,
+        &["link", "TM-1", "is", "waited", "for", "by", "TM-2"],
+    );
+    assert_eq!(code, Some(0), "{doc}");
+    assert_eq!(doc["data"]["link"]["type"], "waits_for");
+    assert_eq!(doc["data"]["link"]["name"], "is waited for by");
+    let (_, doc) = run(&scratch, &repo, &["show", "TM-2"]);
+    assert_eq!(doc["data"]["links"][0]["name"], "waits for", "{doc}");
+    let history = text(&tm(&scratch, &repo, &["history", "TM-1"]).stdout);
+    assert!(
+        history.contains("linked: is waited for by TM-2"),
+        "{history}"
+    );
+    let shown = text(&tm(&scratch, &repo, &["scheme"]).stdout);
+    assert!(
+        shown.contains(
+            "Link type waits_for: waits for / is waited for by, readiness blocks (from the Workspace's Scheme)\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Link type relates_to: relates to / relates to\n"),
+        "{shown}"
+    );
+    let primed = text(&tm(&scratch, &repo, &["prime"]).stdout);
+    assert!(
+        primed.contains("  Link types: waits_for (waits for / is waited for by, blocks)\n"),
+        "{primed}"
+    );
+
+    let file = scratch.0.join("records.jsonl");
+    fs::write(&file, tm(&scratch, &repo, &["export"]).stdout).unwrap();
+    let (code, doc) = run(
+        &scratch,
+        &repo,
+        &["import", "--records", file.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(0), "an own export round-trips: {doc}");
+
+    fs::write(&scheme, "").unwrap();
+    let (_, doc) = run(&scratch, &repo, &["show", "TM-2"]);
+    assert_eq!(
+        doc["data"]["links"][0]["name"], "waits_for",
+        "an unknown type is named by its id"
+    );
+    let (code, doc) = run(
+        &scratch,
+        &repo,
+        &["import", "--records", file.to_str().unwrap()],
+    );
+    assert_eq!(code, Some(1));
+    assert!(
+        doc["message"]
+            .as_str()
+            .unwrap()
+            .contains("define it under [link_types.waits_for] in the Workspace's Scheme file"),
+        "{doc}"
+    );
+    let (code, doc) = run(&scratch, &repo, &["link", "TM-2", "waits", "for", "TM-1"]);
+    assert_eq!(
+        (code, &doc["error"]),
+        (Some(1), &json!("invalid_value")),
+        "{doc}"
+    );
+    let out = tm(&scratch, &repo, &["unlink", "TM-2", "waits_for", "TM-1"]);
+    assert!(
+        !out.status.success(),
+        "no name resolves to a type the Scheme dropped"
+    );
 }
 
 #[test]
