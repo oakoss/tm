@@ -508,6 +508,65 @@ pub(crate) fn checks(conn: &Connection, issue: Uuid) -> Result<Vec<CheckView>, S
     Ok(checks)
 }
 
+/// A Gate on an Issue that has not been lifted (ADR 0023).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateView {
+    /// The id of the operation that added it.
+    pub id: Uuid,
+    #[serde(flatten)]
+    pub gate: tm_core::gate::Gate,
+    /// Whether it holds the Issue back at the time it was read.
+    pub holds: bool,
+}
+
+/// `issue`'s Gates not lifted, oldest first, judged at `now_ms`.
+pub(crate) fn gates(
+    conn: &Connection,
+    issue: Uuid,
+    now_ms: i64,
+) -> Result<Vec<GateView>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT op_id, until_ms FROM gates WHERE issue_id = ?1 AND NOT lifted
+         ORDER BY hlc, op_id",
+    )?;
+    let mut rows = stmt.query([issue.as_bytes()])?;
+    let mut gates = Vec::new();
+    while let Some(row) = rows.next()? {
+        let gate = tm_core::gate::Gate::Timer {
+            until_ms: row.get(1)?,
+        };
+        gates.push(GateView {
+            id: uuid_from(&row.get::<_, Vec<u8>>(0)?)?,
+            holds: gate.holds_at(now_ms),
+            gate,
+        });
+    }
+    Ok(gates)
+}
+
+/// The rows of [`crate::query::holding_gates`], by Issue.
+pub(crate) fn holding_gates(
+    conn: &Connection,
+    (sql, params): (String, Vec<rusqlite::types::Value>),
+) -> Result<HashMap<Uuid, Vec<GateView>>, StoreError> {
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut gates: HashMap<Uuid, Vec<GateView>> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        gates
+            .entry(uuid_from(&row.get::<_, Vec<u8>>(0)?)?)
+            .or_default()
+            .push(GateView {
+                id: uuid_from(&row.get::<_, Vec<u8>>(1)?)?,
+                gate: tm_core::gate::Gate::Timer {
+                    until_ms: row.get(2)?,
+                },
+                holds: true,
+            });
+    }
+    Ok(gates)
+}
+
 /// `issue`'s open question: its latest question not retracted, ordered as
 /// [`comments`] orders them.
 pub(crate) fn open_question(

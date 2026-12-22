@@ -4,6 +4,7 @@ pub mod actor;
 pub mod duration;
 pub mod entities;
 pub mod filter;
+pub mod gate;
 pub mod hlc;
 pub mod kind;
 pub mod link;

@@ -80,7 +80,8 @@ pub use memory::{Memory, Remembered};
 pub use next::Next;
 pub use notifications::Notification;
 pub use read::{
-    CheckView, CommentRole, CommentView, Direction, IssueView, LinkView, Settled, shown_key,
+    CheckView, CommentRole, CommentView, Direction, GateView, IssueView, LinkView, Settled,
+    shown_key,
 };
 pub use ready::Ready;
 pub use record::{
@@ -1672,7 +1673,8 @@ impl Store {
         if let Some(missing) = missing {
             return Err(missing.into());
         }
-        let (sql, params) = query::compile(&resolved, self.schemes.holding()?);
+        let holding = self.schemes.holding()?.at(self.utc_ms()?);
+        let (sql, params) = query::compile(&resolved, holding);
         let mut stmt = self.conn.prepare(&sql)?;
         let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| {
             row.get::<_, Vec<u8>>(0)
@@ -1981,6 +1983,19 @@ impl Store {
         self.read(|store| {
             apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
             read::checks(&store.conn, issue)
+        })
+    }
+
+    /// `issue`'s Gates not lifted, each judged against this Replica's clock.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::UnknownIssue`], or any SQLite failure.
+    pub fn gates(&self, issue: Uuid) -> Result<Vec<GateView>, StoreError> {
+        let now_ms = self.utc_ms()?;
+        self.read(|store| {
+            apply::issue_project(&store.conn, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
+            read::gates(&store.conn, issue, now_ms)
         })
     }
 

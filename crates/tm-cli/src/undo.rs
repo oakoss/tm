@@ -292,6 +292,11 @@ fn describe(
             let check = Uuid::parse_str(elem).map_or_else(|_| elem.to_owned(), short);
             format!("{issue} Check {check}: text restored")
         }
+        (field, Some(elem)) if field == tm_core::gate::FIELD => {
+            let change = if present { "lifted" } else { "put back" };
+            let gate = Uuid::parse_str(elem).map_or_else(|_| elem.to_owned(), short);
+            format!("{issue} Gate {gate}: {change}")
+        }
         (field, Some(elem)) => {
             let change = if present { "added" } else { "removed" };
             format!("{issue} {field} {}: {change}", printable(elem))

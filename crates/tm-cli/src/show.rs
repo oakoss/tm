@@ -81,6 +81,24 @@ pub(crate) fn render(here: &Here, id: Uuid) -> Result<Output, CliError> {
     render_with(&here.store, id, Comments::default(), None)
 }
 
+/// `id`'s Links, each with the Issue at its other end when it can be read.
+fn linked(store: &Store, id: Uuid) -> Result<Vec<(LinkView, Option<IssueView>)>, CliError> {
+    let links = store.links(id)?;
+    let others: Vec<Uuid> = links.iter().map(|link| link.other).collect();
+    let others: HashMap<Uuid, IssueView> = store
+        .issues(&others)?
+        .into_iter()
+        .map(|other| (other.id, other))
+        .collect();
+    Ok(links
+        .into_iter()
+        .map(|link| {
+            let other = others.get(&link.other).cloned();
+            (link, other)
+        })
+        .collect())
+}
+
 /// `named` is a comment printed whatever `limit` leaves out.
 pub(crate) fn render_with(
     store: &Store,
@@ -98,29 +116,17 @@ pub(crate) fn render_with(
         let referred = referred(store, &view)?;
         let now_ms = store.utc_ms()?;
         let claim = store.claim_state_at(id, now_ms)?;
-        let links = store.links(id)?;
-        let others: Vec<Uuid> = links.iter().map(|link| link.other).collect();
-        let others: HashMap<Uuid, IssueView> = store
-            .issues(&others)?
-            .into_iter()
-            .map(|other| (other.id, other))
-            .collect();
-        let links: Vec<(LinkView, Option<IssueView>)> = links
-            .into_iter()
-            .map(|link| {
-                let other = others.get(&link.other).cloned();
-                (link, other)
-            })
-            .collect();
+        let links = linked(store, id)?;
         let comments = shown_comments(store, &view, limit, named)?;
         let children = count_children(store.schemes(), &store.children(id)?);
         let membership = membership(store, &view)?;
         let (version, sessions) = (store.issue_version(id)?, store.sessions(id)?);
-        let rest = (children, membership, version, sessions, store.checks(id)?);
+        let records = (store.checks(id)?, store.gates(id)?);
+        let rest = (children, membership, version, sessions, records);
         let found = (view, project, referred);
         Ok::<_, CliError>((found, (claim, now_ms), links, (comments, rest)))
     })?;
-    let ((comments, earlier), (children, membership, version, sessions, checks)) = below;
+    let ((comments, earlier), (children, membership, version, sessions, (checks, gates))) = below;
     let scheme = store.schemes().of(view.project);
     let moves = moves_to(scheme, &view);
     let mut fields = view.fields.clone();
@@ -144,6 +150,7 @@ pub(crate) fn render_with(
             .map(|lapsed| claim_json(lapsed, now_ms)),
         "links": links.iter().map(|(link, other)| link_json(link, other.as_ref())).collect::<Vec<_>>(),
         "checks": checks,
+        "gates": gates,
         "comments": &comments_json(&comments)[earlier..],
         "earlier_comments": earlier,
         "children": children.json(),
@@ -183,6 +190,7 @@ pub(crate) fn render_with(
         let _ = writeln!(text, "{line}");
     }
     write_checks(&mut text, &checks);
+    write_gates(&mut text, &gates);
     crate::session::write_section(&mut text, &sessions, now_ms);
     write_comments(&mut text, &name, &comments, earlier);
     let (text, mentions) = by_name(store, &view, &comments[earlier..], &text)?;
@@ -250,6 +258,23 @@ fn write_checks(text: &mut String, checks: &[tm_store::CheckView]) {
         let mark = if check.done { "x" } else { " " };
         let id = crate::output::short(check.id);
         let _ = writeln!(text, "  [{mark}] {}  ({id})", printable(&check.text));
+    }
+}
+
+fn write_gates(text: &mut String, gates: &[tm_store::GateView]) {
+    for gate in gates {
+        let tm_core::gate::Gate::Timer { until_ms } = gate.gate;
+        let verb = if gate.holds {
+            "holds it back"
+        } else {
+            "held it back"
+        };
+        let _ = writeln!(
+            text,
+            "Gate: {verb} until {}  ({})",
+            crate::output::local_time(until_ms),
+            crate::output::short(gate.id)
+        );
     }
 }
 

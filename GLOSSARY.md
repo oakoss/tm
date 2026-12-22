@@ -31,7 +31,7 @@ An Issue a conditional-on-failure Link points at, which becomes ready only when 
 _Avoid_: Contingency, backup Issue
 
 **Gate**:
-A blocker that waits on an outside event, such as a pull request merging, rather than on another Issue.
+A blocker that waits on an outside event, such as a time passing or a pull request merging, rather than on another Issue; a record on its Issue until lifted.
 _Avoid_: Check, condition
 
 **Question**:

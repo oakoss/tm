@@ -43,13 +43,14 @@ fn list(
     json: bool,
 ) -> Result<Output, CliError> {
     let filter = open_unless_named(&filter.join(" "), all);
-    let (total, views, projects, blockers) = here.store.read(|store| {
+    let (total, views, projects, (blockers, gates)) = here.store.read(|store| {
         let ids = find(here, &filter)?;
         let shown = &ids[..limit.map_or(ids.len(), |limit| limit.min(ids.len()))];
         let views = store.issues(shown)?;
         let projects = project_keys(store, &views)?;
         let blockers = named(store, store.open_blockers(shown)?)?;
-        Ok::<_, CliError>((ids.len(), views, projects, blockers))
+        let gates = store.holding_gates()?;
+        Ok::<_, CliError>((ids.len(), views, projects, (blockers, gates)))
     })?;
 
     // Only the form printed is built: at thousands of rows, the other costs
@@ -60,6 +61,7 @@ fn list(
             .map(|view| {
                 let mut issue = IssueJson::of(view, &projects);
                 issue.blocked_by = blockers.get(&view.id).map(Vec::as_slice);
+                issue.gated_by = gates.get(&view.id).map(Vec::as_slice);
                 issue
             })
             .collect();
@@ -74,8 +76,12 @@ fn list(
     let mut text = String::new();
     for view in &views {
         let _ = write!(text, "{}", line(view));
-        if let Some(found) = blockers.get(&view.id) {
-            let _ = write!(text, "  [blocked by {}]", joined(found));
+        let holders: Vec<String> = (blockers.get(&view.id).map(|found| joined(found)))
+            .into_iter()
+            .chain(gates.get(&view.id).into_iter().flatten().map(gate_holder))
+            .collect();
+        if !holders.is_empty() {
+            let _ = write!(text, "  [blocked by {}]", holders.join(", "));
         }
         text.push('\n');
     }
@@ -233,6 +239,11 @@ pub(crate) fn joined(named: &[Named]) -> String {
         .join(", ")
 }
 
+fn gate_holder(gate: &tm_store::GateView) -> String {
+    let tm_core::gate::Gate::Timer { until_ms } = gate.gate;
+    format!("a Gate until {}", crate::output::local_time(until_ms))
+}
+
 /// The key of each Project `views` belong to.
 pub(crate) fn project_keys(
     store: &Store,
@@ -303,6 +314,9 @@ pub(crate) struct IssueJson<'a> {
     /// Only `tm list` gives the open Issues blocking each.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) blocked_by: Option<&'a [Named]>,
+    /// Only `tm list` gives the Gates holding each back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) gated_by: Option<&'a [tm_store::GateView]>,
     category: &'a Option<Category>,
     #[serde(serialize_with = "without_rank")]
     fields: &'a BTreeMap<String, Value>,
@@ -324,6 +338,7 @@ impl<'a> IssueJson<'a> {
     ) -> Self {
         Self {
             blocked_by: None,
+            gated_by: None,
             category: &view.category,
             fields: &view.fields,
             id: view.id,

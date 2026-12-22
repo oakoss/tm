@@ -24,6 +24,8 @@ pub(crate) struct Holding {
     /// What a fallback's source matches while it holds the fallback back:
     /// not cancelled, as [`crate::Schemes`] places each Issue's category.
     pub(crate) unfailed: Vec<Condition>,
+    /// The reader's clock, against which a timer Gate holds (ADR 0023).
+    pub(crate) now_ms: i64,
 }
 
 impl Holding {
@@ -34,7 +36,13 @@ impl Holding {
             children: scheme.link_type_ids(Readiness::WaitsForChildren),
             failure: scheme.link_type_ids(Readiness::OnFailure),
             unfailed: Vec::new(),
+            now_ms: 0,
         }
+    }
+
+    pub(crate) const fn at(mut self, now_ms: i64) -> Self {
+        self.now_ms = now_ms;
+        self
     }
 
     /// Every holding type, as a Link of it is stored.
@@ -193,9 +201,9 @@ pub(crate) fn compile(resolved: &Resolved, holding: Holding) -> (String, Vec<Sql
 }
 
 /// The ready queue's ids: `todo`'s Issues, unarchived, held by no Claim
-/// unlapsed at `now_ms` and waiting on no one, that no Issue matching `open`
-/// holds back through a `holding` Link type, most urgent first and then
-/// oldest.
+/// unlapsed at `now_ms`, waiting on no one and held by no Gate open then, that
+/// no Issue matching `open` holds back through a `holding` Link type, most
+/// urgent first and then oldest.
 pub(crate) fn ready(
     todo: &Resolved,
     open: &Resolved,
@@ -203,7 +211,7 @@ pub(crate) fn ready(
     now_ms: i64,
 ) -> (String, Vec<Sql>) {
     let mut b = Builder {
-        holding,
+        holding: holding.at(now_ms),
         ..Builder::default()
     };
     b.push("SELECT id, project, type, status FROM issues WHERE archived = 0");
@@ -217,6 +225,8 @@ pub(crate) fn ready(
     b.push(" AND id NOT IN (SELECT issue_id FROM field_values WHERE field = ");
     b.param(Sql::Text(WAITING_ON.to_owned()));
     b.push(")");
+    b.push(" AND NOT ");
+    gated(&mut b);
     // Each candidate's own blockers by `links_by_dst`, each looked up by id:
     // listing every open Issue first cost most of the query at 10,000 Issues.
     // The innermost `issues` is its own scope, so the conditions' bare column
@@ -589,9 +599,38 @@ fn any_session(b: &mut Builder, values: &[Literal]) {
     b.push(")");
 }
 
+/// The unary `+` keeps the plan from starting at the open Issues, which far
+/// outnumber the Gates.
+pub(crate) fn holding_gates(open: &Resolved, now_ms: i64) -> (String, Vec<Sql>) {
+    let mut b = Builder::default();
+    b.push("SELECT issue_id, op_id, until_ms FROM gates WHERE NOT lifted AND until_ms > ");
+    b.param(Sql::Integer(now_ms));
+    b.push(" AND +issue_id IN ");
+    open_ids(&mut b, &open.conditions);
+    b.push(" ORDER BY hlc, op_id");
+    (b.sql, b.params)
+}
+
+/// `EXISTS` an open Gate on the Issue at the reader's clock.
+fn gated(b: &mut Builder) {
+    b.push(
+        "EXISTS (SELECT 1 FROM gates WHERE gates.issue_id = issues.id AND NOT lifted \
+         AND until_ms > ",
+    );
+    b.param(Sql::Integer(b.holding.now_ms));
+    b.push(")");
+}
+
 /// `[NOT] (0 OR …)`.
 fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
     b.push(if negated { "NOT (0" } else { "(0" });
+    if blocked {
+        b.push(" OR (");
+        gated(b);
+        b.push(" AND id IN ");
+        open_ids(b, open);
+        b.push(")");
+    }
     let blocks = b.holding.blocks.clone();
     for (asked, end) in [(blocked, "dst"), (blocking, "src")] {
         if asked {

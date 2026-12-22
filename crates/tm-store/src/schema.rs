@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 25;
+pub(crate) const PROJECTION_VERSION: i64 = 26;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -210,6 +210,7 @@ DROP TABLE IF EXISTS memories;
 DROP TABLE IF EXISTS shortlist_actors;
 DROP TABLE IF EXISTS shortlist_versions;
 DROP TABLE IF EXISTS shortlists;
+DROP TABLE IF EXISTS gates;
 DROP TABLE IF EXISTS checks;
 DROP TABLE IF EXISTS comments;
 DROP TABLE IF EXISTS links;
@@ -347,6 +348,19 @@ CREATE TABLE checks (
 ) STRICT;
 
 CREATE INDEX checks_by_issue ON checks (issue_id, hlc);
+
+-- A Gate's lift is decided under `field_versions`, as a Check's removal is.
+-- A timer holds while `until_ms` is ahead of the reader's clock (ADR 0023).
+CREATE TABLE gates (
+  op_id BLOB PRIMARY KEY,
+  issue_id BLOB NOT NULL REFERENCES issues (id),
+  type TEXT NOT NULL,
+  until_ms INTEGER,
+  hlc INTEGER NOT NULL,
+  lifted INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX gates_by_issue ON gates (issue_id);
 
 -- Full-text indexes holding their own copy of the text, keyed by id, since
 -- a VACUUM may renumber the rowids of issues and comments.

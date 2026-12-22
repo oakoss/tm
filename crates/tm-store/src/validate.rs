@@ -198,7 +198,9 @@ pub(crate) fn check(
         change @ (Change::AddCheck { .. }
         | Change::TickCheck { .. }
         | Change::EditCheck { .. }
-        | Change::RemoveCheck { .. }) => check_check(tx, issue_id, change),
+        | Change::RemoveCheck { .. }
+        | Change::AddGate { .. }
+        | Change::LiftGate { .. }) => check_check(tx, issue_id, change),
         Change::Link {
             link_type,
             target,
@@ -211,30 +213,37 @@ pub(crate) fn check(
                 present,
             })
         }
-        Change::Remove { field, elem, .. } => {
-            // A held element can be removed even when the Scheme does not allow it.
-            let def = scheme.field(&field);
-            let stored = match def.map(|def| def.field_type) {
-                Some(FieldType::Labels) => elem.trim().to_lowercase(),
-                _ => elem.clone(),
-            };
-            if let Some(present) = stored_member(tx, issue_id, &field, &stored)? {
-                return Ok(Change::Remove {
-                    label: def.map_or_else(|| field.clone(), |def| def.label.clone()),
-                    field,
-                    elem: stored,
-                    elem_label: present.display,
-                });
-            }
-            let (def, elem, elem_label) = member(scheme, &field, &elem)?;
-            Ok(Change::Remove {
-                field,
-                label: def.label.clone(),
-                elem,
-                elem_label,
-            })
-        }
+        Change::Remove { field, elem, .. } => check_remove(tx, scheme, issue_id, (field, elem)),
     }
+}
+
+/// A held element can be removed even when the Scheme does not allow it.
+fn check_remove(
+    tx: &Transaction<'_>,
+    scheme: &Scheme,
+    issue_id: Uuid,
+    (field, elem): (String, String),
+) -> Result<Change, StoreError> {
+    let def = scheme.field(&field);
+    let stored = match def.map(|def| def.field_type) {
+        Some(FieldType::Labels) => elem.trim().to_lowercase(),
+        _ => elem.clone(),
+    };
+    if let Some(present) = stored_member(tx, issue_id, &field, &stored)? {
+        return Ok(Change::Remove {
+            label: def.map_or_else(|| field.clone(), |def| def.label.clone()),
+            field,
+            elem: stored,
+            elem_label: present.display,
+        });
+    }
+    let (def, elem, elem_label) = member(scheme, &field, &elem)?;
+    Ok(Change::Remove {
+        field,
+        label: def.label.clone(),
+        elem,
+        elem_label,
+    })
 }
 
 /// Who wrote comment `comment` on `issue_id`, and the human it was written
@@ -258,7 +267,8 @@ fn comment_author(
     })
 }
 
-/// A new Check needs text; a tick or removal names one on this Issue.
+/// A new Check needs text; a tick, removal or lift names a Check or Gate on
+/// this Issue.
 fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<Change, StoreError> {
     let check = match &change {
         Change::AddCheck { text } | Change::EditCheck { text, .. } if text.trim().is_empty() => {
@@ -268,7 +278,11 @@ fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<C
                 valid: Vec::new(),
             });
         }
-        Change::AddCheck { .. } => return Ok(change),
+        Change::AddCheck { .. } | Change::AddGate { .. } => return Ok(change),
+        Change::LiftGate { gate, .. } => {
+            check_gate(tx, issue_id, *gate)?;
+            return Ok(change);
+        }
         Change::TickCheck { check, .. }
         | Change::EditCheck { check, .. }
         | Change::RemoveCheck { check, .. } => *check,
@@ -287,6 +301,21 @@ fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<C
         valid: Vec::new(),
     })?;
     Ok(change)
+}
+
+fn check_gate(tx: &Transaction<'_>, issue_id: Uuid, gate: Uuid) -> Result<(), StoreError> {
+    let found = tx
+        .query_row(
+            "SELECT 1 FROM gates WHERE op_id = ?1 AND issue_id = ?2",
+            params![gate.as_bytes(), issue_id.as_bytes()],
+            |_| Ok(()),
+        )
+        .optional()?;
+    found.ok_or_else(|| StoreError::Invalid {
+        field: tm_core::gate::FIELD.into(),
+        reason: format!("Issue {issue_id} has no Gate {gate}"),
+        valid: Vec::new(),
+    })
 }
 
 /// A comment is edited only to new text. A blank or retracted one is the

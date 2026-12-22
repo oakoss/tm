@@ -303,6 +303,7 @@ fn show_gives_an_issues_fields_parent_labels_and_claim() {
           "type": "task",
           "updated": "[ms]"
         },
+        "gates": [],
         "id": "[id]",
         "key": "TM-2",
         "lapsed_claim": null,

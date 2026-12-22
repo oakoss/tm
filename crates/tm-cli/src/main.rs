@@ -16,6 +16,7 @@ mod field_flag;
 mod fields;
 mod fix;
 mod follow;
+mod gate;
 mod git;
 mod guide;
 mod handoff;
@@ -95,6 +96,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "notifications",
             "link",
             "unlink",
+            "gate",
             "tui",
         ],
     ),
@@ -229,8 +231,8 @@ enum Command {
     },
     /// List the work that can start now, most urgent first.
     ///
-    /// Unclaimed todo Issues no open Issue blocks, each with what it would
-    /// unblock, in the Project this directory maps to.
+    /// Unclaimed todo Issues that no open Issue blocks and no Gate holds, each
+    /// with what it would unblock, in the Project this directory maps to.
     Ready {
         /// Show at most this many.
         #[arg(long)]
@@ -280,6 +282,11 @@ enum Command {
     /// A Check is an item that shows the work is done, ticked by hand.
     /// `tm show` lists them with the end of each one's id, which names it here.
     Check(check::Check),
+    /// Hold an Issue back until a time, or lift a Gate.
+    ///
+    /// An Issue a Gate holds leaves the ready queue, counts as blocked, and
+    /// `tm next` passes it over until the time passes or the Gate is lifted.
+    Gate(gate::GateArgs),
     /// Record a plan file on an Issue, or print the one it holds.
     ///
     /// A snapshot outlives the file, and each one stays in `tm history`.
@@ -410,8 +417,8 @@ enum Command {
     /// A Short-list is an ordered list of what to do next. A member that
     /// cannot be taken next stays on its list, marked with why: blocked,
     /// claimed, started, archived, an epic, in triage, waiting on an answer,
-    /// unable to start under its Workflow, or missing fields its first active
-    /// Status requires.
+    /// gated, unable to start under its Workflow, or missing fields its first
+    /// active Status requires.
     Shortlist(shortlist::Shortlists),
     /// Ask a person a question the Issue waits on and take other work.
     ///
@@ -787,6 +794,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
             comment::run(&issue, &body, edit.as_deref())
         }
         Some(Command::Check(args)) => check::run(args),
+        Some(Command::Gate(args)) => gate::run(&args),
         Some(Command::Plan(args)) => plan::run(&args),
         Some(Command::Doctor) => doctor::run(),
         Some(Command::Fix(args)) => fix::run(&args),
