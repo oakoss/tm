@@ -119,6 +119,7 @@ fn create_answers_in_a_fixed_shape() {
           }
         },
         "shortlist": null,
+        "snoozed": false,
         "started": [],
         "version": 16,
         "violations": []
@@ -222,6 +223,7 @@ fn move_answers_in_a_fixed_shape() {
         "sessions": [],
         "sets": {},
         "shortlist": null,
+        "snoozed": false,
         "started": [],
         "version": 12,
         "violations": []
@@ -518,6 +520,7 @@ fn undo_answers_in_a_fixed_shape() {
             "sessions": [],
             "sets": {},
             "shortlist": null,
+            "snoozed": false,
             "version": 12,
             "violations": []
           }

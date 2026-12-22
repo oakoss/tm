@@ -7,6 +7,7 @@ mod claim;
 mod codex;
 mod comment;
 mod create;
+mod defer;
 mod edit;
 mod export;
 mod follow;

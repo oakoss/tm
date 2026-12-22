@@ -137,10 +137,17 @@ impl IssueView {
     #[must_use]
     pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
         let snooze = Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)?;
-        let open = matches!(self.category, Some(Category::Todo | Category::Triage))
-            && self.fields.get("archived") != Some(&json!(true));
         let updated_ms = self.fields.get("updated")?.as_i64()?;
-        (open && snooze.holds(now_ms, self.snooze_ms?, updated_ms)).then_some(snooze)
+        let holds = snooze.holds(now_ms, self.snooze_ms?, updated_ms);
+        (holds && self.waits_to_start() && !self.archived()).then_some(snooze)
+    }
+
+    pub(crate) fn waits_to_start(&self) -> bool {
+        matches!(self.category, Some(Category::Todo | Category::Triage))
+    }
+
+    pub(crate) fn archived(&self) -> bool {
+        self.fields.get("archived") == Some(&json!(true))
     }
 
     /// Whom the Issue's open question waits on, set by `tm ask`.

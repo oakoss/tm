@@ -1,14 +1,67 @@
-//! Ending a snooze when its Issue leaves todo, whatever moves it.
+//! Snoozing an Issue, and ending its snooze when it leaves todo, whatever
+//! moves it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension as _, Transaction};
 use tm_core::scheme::Category;
-use tm_core::snooze::FIELD;
-use tm_core::{Change, Op};
+use tm_core::snooze::{FIELD, Snooze};
+use tm_core::{Actor, Change, Op};
 use uuid::Uuid;
 
-use crate::{Draft, Provenance, Schemes, StoreError};
+use crate::{Draft, Provenance, Schemes, Store, StoreError, Written, read};
+
+impl Store {
+    /// Snoozes `issue`, replacing any snooze it has, or with `None` ends the
+    /// one it has; nothing is written when there is none to end.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] for a snooze of a started, finished or
+    /// archived Issue, or as [`Store::append_all`].
+    pub fn snooze(
+        &mut self,
+        actor: &Actor,
+        issue: Uuid,
+        snooze: Option<Snooze>,
+    ) -> Result<Written<Vec<Op>>, StoreError> {
+        let (schemes, actor) = (self.schemes.clone(), actor.clone());
+        self.append_with(Vec::new(), |tx, _| {
+            let scheme = schemes.of_issue(tx, issue)?;
+            let view = read::unkeyed(tx, scheme, issue)?.ok_or(StoreError::UnknownIssue(issue))?;
+            let value = if let Some(snooze) = snooze {
+                refuse_unsnoozable(&view)?;
+                snooze.to_string().into()
+            } else if view.fields.contains_key(FIELD) {
+                serde_json::Value::Null
+            } else {
+                return Ok(Vec::new());
+            };
+            Ok(vec![Draft {
+                actor,
+                project: view.project,
+                subject: issue,
+                change: crate::set(FIELD, value),
+            }])
+        })
+    }
+}
+
+fn refuse_unsnoozable(view: &read::IssueView) -> Result<(), StoreError> {
+    let state = if view.archived() {
+        "archived"
+    } else if view.waits_to_start() {
+        return Ok(());
+    } else {
+        let status = view.fields.get("status").and_then(|status| status.as_str());
+        status.unwrap_or_default()
+    };
+    Err(StoreError::Invalid {
+        field: FIELD.into(),
+        reason: format!("holds back work not yet started, and the Issue is {state}"),
+        valid: Vec::new(),
+    })
+}
 
 /// The writes that clear the snooze of each Issue `ops` took out of todo.
 /// One in Triage keeps a snooze the batch gave it, or one no Status write

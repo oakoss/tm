@@ -7,6 +7,7 @@ mod claim;
 mod comment;
 mod covering;
 mod create;
+mod defer;
 mod diff;
 mod doctor;
 mod edit;
@@ -54,6 +55,7 @@ mod tui;
 mod undo;
 mod views;
 mod watch;
+mod when;
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -97,6 +99,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "link",
             "unlink",
             "gate",
+            "defer",
             "tui",
         ],
     ),
@@ -287,6 +290,12 @@ enum Command {
     /// An Issue a Gate holds leaves the ready queue, counts as blocked, and
     /// `tm next` passes it over until the time passes or the Gate is lifted.
     Gate(gate::GateArgs),
+    /// Snooze an Issue until a time or its next activity.
+    ///
+    /// A snoozed Issue leaves the ready queue and `tm next` passes it over,
+    /// but it still blocks what it blocks. Starting it, or moving it out of
+    /// todo any other way, ends the snooze.
+    Defer(defer::Defer),
     /// Record a plan file on an Issue, or print the one it holds.
     ///
     /// A snapshot outlives the file, and each one stays in `tm history`.
@@ -795,6 +804,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         }
         Some(Command::Check(args)) => check::run(args),
         Some(Command::Gate(args)) => gate::run(&args),
+        Some(Command::Defer(args)) => defer::run(&args),
         Some(Command::Plan(args)) => plan::run(&args),
         Some(Command::Doctor) => doctor::run(),
         Some(Command::Fix(args)) => fix::run(&args),
