@@ -4,14 +4,15 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
-use tm_core::Hlc;
+use tm_core::hlc::MAX_MS;
+use tm_core::{Change, Hlc};
 use tm_store::{Store, StoreError};
 use uuid::Uuid;
 
 use crate::rebuild::{Action, ISSUES, action, change, member, new_list, play_list};
 use crate::support::{
-    ManualClock, TempDir, claude, draft, dump, field, held, jace, new_issue, open, remote_op,
-    set_field, unpassed,
+    ManualClock, TempDir, claude, draft, dump, field, held, insert_acked, jace, new_issue, open,
+    remote_op, set_field, unpassed,
 };
 
 const WORKSPACE: Uuid = Uuid::from_u128(0x0190_a000_0000_7000_8000_0000_0000_0001);
@@ -509,25 +510,96 @@ fn a_damaged_or_foreign_file_is_refused_by_line() {
     );
 }
 
+/// No server caps the rank of what it never received, so only a clock past
+/// it lets a later write win.
 #[test]
-fn the_clock_moves_past_a_restored_log_but_not_far_ahead() {
-    let (dir, other) = (TempDir::new(), TempDir::new());
-    let mut store = source(&dir, &ManualClock::at(10_000_000));
-    new_issue(&mut store);
-    let file = export(&store);
+fn writes_after_a_restore_win_whatever_clock_wrote_the_log() {
+    for ahead_ms in [-900, 0, 60_000, 10_000_000] {
+        let (dir, other) = (TempDir::new(), TempDir::new());
+        let mut store = source(&dir, &ManualClock::at(1_000 + ahead_ms));
+        let issue = new_issue(&mut store);
+        let change = Change::Comment { body: "c".into() };
+        let comment = unpassed(store.append(draft(issue, change)).unwrap()).op_id;
 
-    let behind = ManualClock::at(1_000);
-    let mut copy = empty(&other.db(), &behind, WORKSPACE);
-    copy.restore(&mut file.as_slice()).unwrap();
-    let issue = new_issue(&mut copy);
-    let written = unpassed(
+        let mut copy = empty(&other.db(), &ManualClock::at(1_000), WORKSPACE);
+        copy.restore(&mut export(&store).as_slice()).unwrap();
+        let mut write = |change| unpassed(copy.append(draft(issue, change)).unwrap()).op_id;
+        write(set_field("title", json!("after")));
+        write(Change::EditComment {
+            comment,
+            body: "corrected".into(),
+        });
+        let undone = write(set_field("priority", json!("high")));
+        unpassed(copy.undo(&jace(), undone).unwrap().1);
+
+        for rebuilt in [false, true] {
+            if rebuilt {
+                copy.rebuild().unwrap();
+            }
+            let case = format!("{ahead_ms} ms ahead, rebuilt: {rebuilt}");
+            assert_eq!(field(&copy, issue, "title"), Some(json!("after")), "{case}");
+            assert_eq!(copy.comments(issue).unwrap()[0].body, "corrected", "{case}");
+            assert_eq!(
+                field(&copy, issue, "priority"),
+                Some(json!("none")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_operation_at_the_clocks_limit_is_refused_and_one_before_it_can_be_edited() {
+    let (dir, other) = (TempDir::new(), TempDir::new());
+    let clock = ManualClock::at(1_000);
+    let mut store = source(&dir, &clock);
+    let issue = new_issue(&mut store);
+    let records = lines(&export(&store));
+    let last = records
+        .iter()
+        .rposition(|record| record["_type"] == "op")
+        .unwrap();
+    let mut copy = empty(&other.db(), &clock, WORKSPACE);
+    let mut restore = |ms| {
+        let title = set_field("title", json!("late"));
+        let mut op = remote_op(7, issue, &title, Hlc::new(ms, u16::MAX), 0);
+        op.utc_ms = 1_000;
+        let mut line = op_line(&records[last], &op);
+        line["field"] = json!("title");
+        let mut late = records.clone();
+        late.insert(last + 1, line);
+        copy.restore(&mut to_bytes(&late).as_slice())
+    };
+    let err = restore(MAX_MS).unwrap_err();
+    assert!(
+        matches!(&err, StoreError::InvalidExport { line, reason } if *line == last + 2 && reason.contains("limit")),
+        "{err}"
+    );
+    restore(MAX_MS - 1).unwrap();
+    unpassed(
         copy.append(draft(issue, set_field("title", json!("after"))))
             .unwrap(),
     );
-    assert!(
-        written.hlc > Hlc::new(1_000 + 5 * 60 * 1000, u16::MAX),
-        "capped at now plus the drift, then ticked: {:?}",
-        written.hlc
-    );
-    assert!(written.hlc < Hlc::new(10_000_000, 0));
+    assert_eq!(field(&copy, issue, "title"), Some(json!("after")));
+}
+
+#[test]
+fn a_restores_clock_passes_what_a_server_received_only_by_its_capped_rank() {
+    let fast = Hlc::new(90_000_000, 0);
+    for received_ms in [1_000, 10_000_000] {
+        let (dir, other) = (TempDir::new(), TempDir::new());
+        let store = source(&dir, &ManualClock::at(1_000));
+        let issue = Uuid::now_v7();
+        let create = remote_op(8, issue, &Change::Create, fast, 0);
+        insert_acked(&store, &create, 1, received_ms);
+
+        let mut copy = empty(&other.db(), &ManualClock::at(1_000), WORKSPACE);
+        copy.restore(&mut export(&store).as_slice()).unwrap();
+        let titled = draft(issue, set_field("title", json!("after")));
+        let written = unpassed(copy.append(titled).unwrap());
+        let rank = fast.capped(u64::try_from(received_ms).unwrap());
+        assert!(written.hlc > rank, "{received_ms}: {:?}", written.hlc);
+        assert!(written.hlc < fast, "{received_ms}: {:?}", written.hlc);
+        assert_eq!(field(&copy, issue, "title"), Some(json!("after")));
+    }
 }
