@@ -1005,8 +1005,8 @@ impl Store {
                 [Uuid::now_v7().as_bytes()],
             )?;
         }
-        // Raised to this Replica's own maximum only: other Replicas' clocks
-        // reach the local clock solely through the capped `Hlc::observe`.
+        // Raised to this Replica's own maximum only: another's clock may be
+        // far ahead, so only a pull or a restore decides how much to adopt.
         tx.execute(
             "INSERT INTO meta (k, v)
              SELECT 'last_hlc', coalesce(max(hlc), 0) FROM ops
@@ -2430,8 +2430,7 @@ fn uncarried_refusal(
 }
 
 /// The clock's last value. The log bounds it as well as `last_hlc`, so a lost
-/// or stale clock state never moves it back; only this Replica's operations
-/// count, since others reach the clock solely through the capped `observe`.
+/// or stale clock state never moves it back past this Replica's own writes.
 fn last_hlc(tx: &Transaction<'_>) -> Result<Hlc, StoreError> {
     let last: i64 = tx.query_row(
         "SELECT max(

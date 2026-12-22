@@ -9,6 +9,7 @@ use std::io::{BufRead, Write};
 
 use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use tm_core::hlc::MAX_MS;
 use tm_core::op::CURRENT_VERSION;
 use tm_core::{Hlc, Op, ProjectId};
 use uuid::Uuid;
@@ -99,6 +100,13 @@ impl OpRecord {
             session: self.session.clone(),
         }
     }
+
+    /// The clock a conflict ranks it by, which a later write must pass to win.
+    fn ranked_clock(&self) -> Result<Hlc, StoreError> {
+        let hlc = Hlc::from_raw(self.hlc);
+        let received = self.server_received_ms.map(crate::rust_int).transpose()?;
+        Ok(received.map_or(hlc, |ms| hlc.capped(ms)))
+    }
 }
 
 /// What an export wrote.
@@ -171,7 +179,7 @@ impl Store {
     /// Restores an export into this store: into one with no operations, or
     /// one already holding exactly them, which writes nothing. Operations are
     /// inserted verbatim and hash-checked, the projections rebuilt, and the
-    /// clock advanced past them under the drift cap, in one transaction.
+    /// clock advanced past every rank they hold (ADR 0006), in one transaction.
     ///
     /// # Errors
     ///
@@ -191,7 +199,6 @@ impl Store {
                 given: header.workspace,
             });
         }
-        let (_, now_ms) = self.now()?;
         self.last_write = None;
         let tx = self
             .conn
@@ -219,12 +226,10 @@ impl Store {
             })?;
         }
         let unapplied = rebuild_in(&tx)?;
-        let newest = ops
-            .iter()
-            .map(|(_, record)| Hlc::from_raw(record.hlc))
-            .max()
-            .unwrap_or(Hlc::ZERO);
-        let clock = crate::last_hlc(&tx)?.observe(newest, now_ms);
+        let mut clock = crate::last_hlc(&tx)?;
+        for (_, record) in &ops {
+            clock = clock.max(record.ranked_clock()?);
+        }
         tx.execute(
             "UPDATE meta SET v = ?1 WHERE k = 'last_hlc'",
             [sql_int(clock.raw())?],
@@ -407,6 +412,13 @@ fn check_op(record: &OpRecord, seen: &mut HashSet<Uuid>) -> Result<(), String> {
     }
     if !seen.insert(record.op_id) {
         return Err(format!("operation {} appears twice", record.op_id));
+    }
+    // Past it the clock cannot tick, so nothing written later could win.
+    if Hlc::from_raw(record.hlc).ms() >= MAX_MS {
+        return Err(format!(
+            "operation {}'s clock is at its limit",
+            record.op_id
+        ));
     }
     // Held to what a write may record, so the restored store can export it.
     crate::check_wall(crate::WallTime {

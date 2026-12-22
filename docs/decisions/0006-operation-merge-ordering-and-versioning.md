@@ -22,7 +22,7 @@ Each operation records three kinds of time, none standing in for another:
 
 - The clock is written in-house and its state lives in the store, read and written in the same `BEGIN IMMEDIATE` transaction as the operation. Every examined HLC crate keeps state in process memory, and `tm` runs as many short-lived processes.
 - When the counter would pass 0xFFFF, the clock moves to the next millisecond with counter 0, so the integer stays ordered.
-- A pulled operation is always applied, but advances the local clock only up to now + 5 minutes; the clock never moves backwards. `tm sync status` reports measured skew.
+- A pulled operation is always applied, but advances the local clock only up to now + 5 minutes; the clock never moves backwards. A restored export is not a pull: it advances the clock past the rank of every operation in it, the capped `hlc` for one a server received and the raw one for any other, so a later write wins. `tm sync status` reports measured skew.
 - `op_id` is a UUIDv7 used as identity and as the final tie-break; its embedded time is never read, because it is ordered only within one process.
 - History shows "theirs" as `utc_ms` at the recorded offset and "yours" in the viewer's zone. Offsets, not zone names, are recorded.
 
