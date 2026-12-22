@@ -229,6 +229,70 @@ fn an_issue_reference_reaches_a_later_line_and_round_trips() {
 }
 
 #[test]
+fn a_snooze_that_still_holds_round_trips_and_one_activity_ended_does_not() {
+    const UNTIL: &str = "2031-01-01T00:00:00Z";
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_900_000_000_000);
+    let mut store = store(&dir, &clock);
+    let [timed, active, ended] = [(); 3].map(|()| new_issue(&mut store));
+    store.link(&jace(), "blocks", active, timed).unwrap();
+    let mut write = |issue, change| {
+        clock.advance(1_000);
+        unpassed(store.append(draft(issue, change)).unwrap());
+    };
+    let comment = || Change::Comment { body: "c".into() };
+    write(active, comment());
+    write(timed, set_field("snooze", json!(UNTIL)));
+    write(active, set_field("snooze", json!("activity")));
+    write(ended, set_field("snooze", json!("activity")));
+    write(ended, comment());
+
+    let mut out = Vec::new();
+    store.export(&mut out, 1).unwrap();
+    let before = ops(&store);
+    store.import_records(&mut out.as_slice(), &jace()).unwrap();
+    assert_eq!(ops(&store), before, "its own export writes nothing");
+
+    let other = TempDir::new();
+    clock.advance(5_000);
+    let mut elsewhere = open(&other.db(), &clock);
+    elsewhere.set_workspace_id(Uuid::now_v7()).unwrap();
+    let copied = elsewhere
+        .import_records(&mut out.as_slice(), &jace())
+        .unwrap();
+    let held = |issue: Uuid| {
+        let here = self::issue(&copied, &format!("tm:{issue}"));
+        let view = elsewhere.issue(here).unwrap().unwrap();
+        let snooze = view.snoozed(elsewhere.utc_ms().unwrap());
+        snooze.map(|snooze| snooze.to_string())
+    };
+    assert_eq!(held(timed).as_deref(), Some(UNTIL));
+    assert_eq!(held(active).as_deref(), Some("activity"));
+    assert_eq!(held(ended), None);
+}
+
+#[test]
+fn a_record_without_a_snooze_leaves_tms_and_one_that_drops_its_own_clears_it() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let mut lines = vec![records()[1].clone()];
+    let parent = import(&mut store, &lines).unwrap().records[0].issue;
+    let snooze = draft(parent, set_field("snooze", json!("activity")));
+    let snoozed = unpassed(store.append(snooze).unwrap()).op_id;
+    let again = import(&mut store, &lines).unwrap();
+    assert_eq!(again.records[0].conflicts, []);
+    assert_eq!(field(&store, parent, "snooze"), Some(json!("activity")));
+    unpassed(store.undo(&jace(), snoozed).unwrap().1);
+
+    lines[0]["snooze"] = json!("2031-01-01T00:00:00Z");
+    import(&mut store, &lines).unwrap();
+    assert!(field(&store, parent, "snooze").is_some());
+    lines[0].as_object_mut().unwrap().remove("snooze");
+    import(&mut store, &lines).unwrap();
+    assert_eq!(field(&store, parent, "snooze"), None);
+}
+
+#[test]
 fn a_dropped_reference_clears_beside_a_type_that_does_not_carry_it() {
     let dir = TempDir::new();
     let mut scheme = support::scheme();
@@ -519,6 +583,8 @@ fn a_record_that_cannot_say_what_it_means_is_refused() {
         (json!({"fields": {"title": "shadow"}}), "title"),
         (json!({"fields": {"waiting_on": "kim"}}), "waiting_on"),
         (json!({"labels": ["Backend", "backend"]}), "labels"),
+        (json!({"snooze": "soon"}), "snooze"),
+        (json!({"snooze": "activity", "status": "done"}), "snooze"),
         (
             json!({"links": [{"type": "a/b", "target": "beads:z"}]}),
             "links",

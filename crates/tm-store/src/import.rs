@@ -17,8 +17,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tm_core::op::{CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENTS_FIELD};
-use tm_core::scheme::{FieldType, WAITING_ON};
-use tm_core::{Actor, Change, Op, ProjectId, Scheme, link};
+use tm_core::scheme::{Category, FieldType, WAITING_ON};
+use tm_core::{Actor, Change, Op, ProjectId, Scheme, link, snooze};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
@@ -603,6 +603,17 @@ pub(crate) fn repeated_check(record: &IssueRecord) -> Option<&str> {
 
 /// What a record gets wrong on its own, refused before anything is written.
 fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError> {
+    if let (Some(_), Some(issue_type), Some(status)) =
+        (&record.snooze, &record.issue_type, &record.status)
+        && let Some(Category::Active | Category::Done | Category::Cancelled) =
+            scheme.category(issue_type, status)
+    {
+        return Err(StoreError::Invalid {
+            field: snooze::FIELD.into(),
+            reason: format!("holds back work not yet started, and the Issue is {status}"),
+            valid: Vec::new(),
+        });
+    }
     for (name, value) in &record.fields {
         let invalid = |reason: &str| StoreError::Invalid {
             field: name.clone(),
@@ -755,6 +766,7 @@ fn wanted(record: &IssueRecord, field: &str) -> Value {
         "priority" => text(&record.priority),
         "assignee" => text(&record.assignee),
         "archived" => Value::Bool(record.archived),
+        snooze::FIELD => text(&record.snooze),
         other => record.fields.get(other).cloned().unwrap_or(Value::Null),
     };
     normal(field, value)
@@ -802,9 +814,13 @@ fn single_fields(scheme: &Scheme, record: &IssueRecord) -> Vec<String> {
         .fields
         .keys()
         .filter(|field| !is_set(scheme, field) && !in_pass_two(scheme, record, field));
+    // Only a record that gives a snooze compares it, so one from a tracker
+    // without snoozes leaves tm's alone.
+    let snooze = record.snooze.as_ref().map(|_| snooze::FIELD.to_owned());
     SCALARS
         .iter()
         .map(|field| (*field).to_owned())
+        .chain(snooze)
         .chain(custom.cloned())
         .collect()
 }

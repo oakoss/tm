@@ -34,6 +34,10 @@ _Avoid_: Contingency, backup Issue
 A blocker that waits on an outside event, such as a time passing or a pull request merging, rather than on another Issue; a record on its Issue until lifted.
 _Avoid_: Check, condition
 
+**Snooze**:
+A choice to put an Issue off until a time or its next activity, set with `tm defer`; it leaves the ready queue but is not blocked, and starting it ends the Snooze.
+_Avoid_: Defer date, Gate, hold
+
 **Question**:
 A decision only a person can make that an Issue waits on, asked with `tm ask`, which may offer options, and settled with `tm answer` or, by its asker, `tm withdraw`; the Issue is waiting on that person, held back by a human Gate, until then.
 _Avoid_: Blocker, request, prompt

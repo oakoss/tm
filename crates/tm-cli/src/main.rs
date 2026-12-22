@@ -234,8 +234,9 @@ enum Command {
     },
     /// List the work that can start now, most urgent first.
     ///
-    /// Unclaimed todo Issues that no open Issue blocks and no Gate holds, each
-    /// with what it would unblock, in the Project this directory maps to.
+    /// Unclaimed todo Issues that no open Issue blocks, no Gate holds and no
+    /// snooze puts off, each with what it would unblock, in the Project this
+    /// directory maps to.
     Ready {
         /// Show at most this many.
         #[arg(long)]
@@ -426,7 +427,7 @@ enum Command {
     /// A Short-list is an ordered list of what to do next. A member that
     /// cannot be taken next stays on its list, marked with why: blocked,
     /// claimed, started, archived, an epic, in triage, waiting on an answer,
-    /// gated, unable to start under its Workflow, or missing fields its first
+    /// gated, snoozed, unable to start under its Workflow, or missing fields its first
     /// active Status requires.
     Shortlist(shortlist::Shortlists),
     /// Ask a person a question the Issue waits on and take other work.

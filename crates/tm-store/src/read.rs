@@ -136,10 +136,18 @@ impl IssueView {
     /// leave one that still has the field.
     #[must_use]
     pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
+        let ended = |until: &Snooze| matches!(until, Snooze::Until(ms) if *ms <= now_ms);
+        self.unended_snooze()
+            .filter(|snooze| !ended(snooze) && !self.archived())
+    }
+
+    /// Its snooze, unless activity or a start ended it; one until a time is
+    /// given whatever the clock says.
+    pub(crate) fn unended_snooze(&self) -> Option<Snooze> {
         let snooze = Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)?;
         let updated_ms = self.fields.get("updated")?.as_i64()?;
-        let holds = snooze.holds(now_ms, self.snooze_ms?, updated_ms);
-        (holds && self.waits_to_start() && !self.archived()).then_some(snooze)
+        let holds = snooze.holds(i64::MIN, self.snooze_ms?, updated_ms);
+        (holds && self.waits_to_start()).then_some(snooze)
     }
 
     pub(crate) fn waits_to_start(&self) -> bool {
