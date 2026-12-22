@@ -1,0 +1,27 @@
+# The Minimal Preset from tm init. Edit it with tm scheme edit, which shows
+# what a change would break first.
+
+[projects.KEY.remove]
+types = ["story", "sub_task", "spike", "design"]
+workflows = ["default"]
+
+[projects.KEY.workflows.minimal]
+start = "todo"
+statuses = [
+  { id = "todo", label = "Todo", category = "todo" },
+  { id = "in_progress", label = "In Progress", category = "active" },
+  { id = "done", label = "Done", category = "done" },
+  { id = "cancelled", label = "Cancelled", category = "cancelled" },
+]
+
+[projects.KEY.types.epic]
+label = "Epic"
+workflow = "minimal"
+
+[projects.KEY.types.task]
+label = "Task"
+workflow = "minimal"
+
+[projects.KEY.types.bug]
+label = "Bug"
+workflow = "minimal"

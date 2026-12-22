@@ -411,6 +411,30 @@ fn a_repo_file_spelled_in_another_case_is_reported() {
 }
 
 #[test]
+fn a_scheme_file_git_lacks_is_among_the_files_to_commit() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    fs::create_dir_all(repo.join(".config/tm")).unwrap();
+    fs::write(repo.join(".config/tm/scheme.toml"), "").unwrap();
+    let made = tm(&scratch, &repo, &["init", "--key", "TM", "--yes"]);
+    assert!(made.status.success(), "{made:?}");
+    assert!(
+        text(&made.stdout).contains("Commit .config/tm/scheme.toml and .config/tm.toml and"),
+        "{made:?}"
+    );
+
+    let repo = fixture(&scratch, "tracked");
+    fs::create_dir_all(repo.join(".config/tm")).unwrap();
+    fs::write(repo.join(".config/tm/scheme.toml"), "").unwrap();
+    git(&scratch, &repo, &["add", ".config/tm/scheme.toml"]);
+    let made = tm(&scratch, &repo, &["init", "--key", "TM", "--yes"]);
+    assert!(
+        text(&made.stdout).contains("Commit .config/tm.toml and"),
+        "{made:?}"
+    );
+}
+
+#[test]
 fn a_config_spelled_in_another_case_is_refused() {
     let scratch = Scratch::new();
     let repo = fixture(&scratch, "repo");
@@ -1033,7 +1057,7 @@ fn an_agent_needs_yes_and_is_told_to_add_lines_to_an_existing_file() {
     assert!(!refused.status.success());
     assert!(
         text(&refused.stderr).contains(
-            "confirm with --yes, or a person runs tm init from their own terminal to be asked"
+            "a person runs tm init from their own terminal to be asked, and offered a Preset"
         ),
         "{refused:?}"
     );

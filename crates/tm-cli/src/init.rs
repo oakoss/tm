@@ -6,15 +6,20 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use tm_core::Scheme;
+use tm_store::scheme_file::{self, REPO_FILE as SCHEME_FILE};
 use tm_store::workspace::{self, BranchPrefix, RepoFile, Workspace, WorkspaceError};
 use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::output::Output;
-use crate::prompt::{ask, human, print_now, prompt, stopped};
+use crate::preset::{self, Preset};
+use crate::prompt::{Prompt, ask, human, print_now, prompt, stopped};
 use crate::{fields, here, identity, instructions, recover};
 
 const REPO_FILE: &str = ".config/tm.toml";
+/// Holds [`SCHEME_FILE`].
+const SCHEME_DIR: &str = ".config/tm";
 
 pub(crate) struct Init {
     pub(crate) key: Option<String>,
@@ -41,6 +46,23 @@ fn left_behind(err: CliError, path: &Path) -> CliError {
     err.with("left_behind", paths)
 }
 
+/// `err` naming `path` when `removed`, the attempt to remove it, failed. A
+/// directory holding something else is not this run's to remove.
+fn undone(mut err: CliError, path: &Path, removed: io::Result<()>) -> CliError {
+    use io::ErrorKind::{DirectoryNotEmpty, NotFound};
+    match removed {
+        Err(why) if !matches!(why.kind(), NotFound | DirectoryNotEmpty) => {
+            let _ = write!(
+                err.message,
+                "; {} was left behind ({why}), so remove it",
+                path.display()
+            );
+            left_behind(err, path)
+        }
+        _ => err,
+    }
+}
+
 /// Runs `tm init` in the working directory. Everything that can be checked
 /// is checked before the file is shown; nothing is written until it is
 /// confirmed, and the Workspace is made before the file that names it and
@@ -59,13 +81,13 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
     check_not_below_home_repo(&cwd, &root).map_err(refused)?;
     let identity = identity::required_in(identity::env, &root)?;
     let config_dir = root.join(".config");
-    check_config_dir(&root, &config_dir).map_err(refused)?;
-    check_not_ignored(&root).map_err(refused)?;
+    check_dir(&config_dir, REPO_FILE).map_err(refused)?;
+    check_not_ignored(&root, REPO_FILE).map_err(refused)?;
     let asks = init.asks(json);
     let (key, name) = project(&root, init, asks).map_err(refused)?;
     let workspace_id = Uuid::now_v7();
     let workspace_dir = Workspace::at(&home, workspace_id).dir;
-    let scheme = tm_store::scheme_file::read(&workspace_dir, Some(&root), &[&key], &key)?;
+    let (scheme, preset) = scheme(&root, &workspace_dir, &key, asks.then_some(prompt))?;
     let beads = recover::beads(
         &root,
         (&key, &name[..]),
@@ -78,10 +100,14 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
         paths: Vec::new(),
         claim_expiry: None,
         branch_prefix: BranchPrefix::Auto,
-        views: Vec::new(),
+        views: preset.map_or_else(Vec::new, Preset::views),
     };
-    let text = file.render();
-    confirmed(&text, init.yes, json).map_err(refused)?;
+    // The Scheme first, so no repo file ever maps a Project without it.
+    let mut files: Vec<(&'static str, String)> = (preset.iter())
+        .map(|preset| (SCHEME_FILE, preset.scheme(&key)))
+        .collect();
+    files.push((REPO_FILE, file.render()));
+    confirmed(&files, init.yes, json).map_err(refused)?;
     let lines = lines(&root, asks);
     let made_config = match fs::create_dir(&config_dir) {
         Ok(()) => true,
@@ -90,14 +116,21 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
     };
     // Removes only the empty `.config` this run made; `remove_dir` cannot
     // delete anything else.
-    let undo_config = || {
+    let undo_config = |err: CliError| {
         if made_config {
-            let _ = fs::remove_dir(&config_dir);
+            undone(err, &config_dir, fs::remove_dir(&config_dir))
+        } else {
+            err
         }
     };
     // The repo may have changed while the prompt waited.
-    let still_fits = check_config_dir(&root, &config_dir)
-        .and_then(|()| check_not_ignored(&root))
+    let still_fits = check_dir(&config_dir, REPO_FILE)
+        .and_then(|()| preset.map_or(Ok(()), |_| check_dir(&root.join(SCHEME_DIR), SCHEME_FILE)))
+        .and_then(|()| {
+            files
+                .iter()
+                .try_for_each(|(file, _)| check_not_ignored(&root, file))
+        })
         .map_err(refused)
         .and_then(|()| match workspace::discover(&cwd)? {
             Some(found) => Err(refused(format!(
@@ -107,35 +140,18 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
             None => Ok(()),
         });
     if let Err(err) = still_fits {
-        undo_config();
-        return Err(err);
+        return Err(undo_config(err));
     }
     let (workspace, mut store) = match Workspace::create(&home, file.workspace) {
         Ok((workspace, store)) => (workspace, store.with_scheme(scheme)),
         Err(err) => {
-            undo_config();
-            return Err(err.into());
+            return Err(undo_config(err.into()));
         }
     };
-    let target = root.join(REPO_FILE);
     let finished = store
         .create_project(&identity.actor, &key, &name)
         .map_err(CliError::from)
-        .and_then(|(_, op)| write_new(&target, &text).map(|()| op.op_id))
-        .and_then(|batch| {
-            check_git_sees(&root, REPO_FILE)
-                .map(|()| batch)
-                .map_err(|err| match fs::remove_file(&target) {
-                    Ok(()) => refused(err),
-                    Err(cleanup) => left_behind(
-                        refused(format!(
-                            "{err}; {} was left behind ({cleanup}), so remove it",
-                            target.display()
-                        )),
-                        &target,
-                    ),
-                })
-        });
+        .and_then(|(_, op)| write_files(&root, &files).map(|()| op.op_id));
     let batch = match finished {
         Ok(batch) => batch,
         Err(err) => {
@@ -143,30 +159,93 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
             return Err(clean_up_after(err, &workspace, undo_config));
         }
     };
-    let mut created = created(&workspace, &key, &target, batch);
+    let wrote: Vec<&str> = files.iter().map(|(file, _)| *file).collect();
+    let mut created = created(&workspace, &key, (&root, &wrote), batch);
     created.warnings = identity.warnings;
     recover::write_beads(&mut created, &mut store, beads, &identity.actor);
     created.warnings.extend(here::publish(&store, &workspace));
     drop(store);
-    Ok(with_lines(created, lines, &[REPO_FILE]))
+    let mut commit = wrote;
+    if preset.is_none() && untracked(&root, SCHEME_FILE) {
+        commit.insert(0, SCHEME_FILE);
+    }
+    Ok(with_lines(created, lines, &commit))
 }
 
-fn created(workspace: &Workspace, key: &str, target: &Path, batch: Uuid) -> Output {
+fn created(
+    workspace: &Workspace,
+    key: &str,
+    (root, wrote): (&Path, &[&str]),
+    batch: Uuid,
+) -> Output {
     Output::new(
         format!(
-            "Created Workspace {} at {} with Project {key}, and wrote {REPO_FILE}\n",
+            "Created Workspace {} at {} with Project {key}, and wrote {}\n",
             workspace.id,
-            workspace.dir.display()
+            workspace.dir.display(),
+            wrote.join(" and ")
         ),
         json!({
             "created": true,
             "workspace": workspace.id,
             "dir": workspace.dir.display().to_string(),
             "project": key,
-            "file": target.display().to_string(),
+            "file": root.join(REPO_FILE).display().to_string(),
             "batch": batch,
         }),
     )
+}
+
+/// The Scheme the new Project starts under, and the Preset a person chose for
+/// it. A repo that already has a Scheme file is offered none.
+fn scheme(
+    root: &Path,
+    workspace_dir: &Path,
+    key: &str,
+    prompt: Option<impl Prompt>,
+) -> Result<(Scheme, Option<&'static Preset>), CliError> {
+    let mut texts = scheme_file::read_texts(workspace_dir, Some(root))?;
+    let mut preset = None;
+    if let (Some((_, text @ None)), Some(mut prompt)) = (&mut texts.repo, prompt) {
+        preset = preset::choose(&mut prompt).map_err(refused)?;
+        if let Some(preset) = preset {
+            check_dir(&root.join(SCHEME_DIR), SCHEME_FILE)
+                .and_then(|()| check_not_ignored(root, SCHEME_FILE))
+                .map_err(refused)?;
+            *text = Some(preset.scheme(key));
+        }
+    }
+    let scheme = texts.resolve_all(&[key])?.of(key).scheme;
+    Ok((scheme, preset))
+}
+
+/// Writes each of `files`, new to the repo at `root`, and checks git shares
+/// it. A failure removes what this call wrote.
+fn write_files(root: &Path, files: &[(&'static str, String)]) -> Result<(), CliError> {
+    let scheme_dir = root.join(SCHEME_DIR);
+    let makes_dir = files.iter().any(|(file, _)| *file == SCHEME_FILE);
+    let made_dir = makes_dir
+        && match fs::create_dir(&scheme_dir) {
+            Ok(()) => true,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => false,
+            Err(err) => return Err(io_failed(&scheme_dir, failed(&scheme_dir, &err))),
+        };
+    let mut wrote: Vec<PathBuf> = Vec::new();
+    let written = files.iter().try_for_each(|(file, text)| {
+        let target = root.join(file);
+        write_new(&target, text)?;
+        wrote.push(target);
+        check_git_sees(root, file).map_err(refused)
+    });
+    written.map_err(|mut err| {
+        for target in wrote.iter().rev() {
+            err = undone(err, target, fs::remove_file(target));
+        }
+        if made_dir {
+            err = undone(err, &scheme_dir, fs::remove_dir(&scheme_dir));
+        }
+        err
+    })
 }
 
 /// tm's instruction lines for the repo at `root`, put to a person when
@@ -180,10 +259,10 @@ fn lines(root: &Path, asks: bool) -> instructions::Offer {
 }
 
 /// `output` with the instruction lines written on a yes and reported, and
-/// the files to commit, `wrote` among them.
-fn with_lines(mut output: Output, mut offer: instructions::Offer, wrote: &[&str]) -> Output {
+/// the files to commit, `needed` among them.
+fn with_lines(mut output: Output, mut offer: instructions::Offer, needed: &[&str]) -> Output {
     offer.write();
-    let mut commit = wrote.to_vec();
+    let mut commit = needed.to_vec();
     commit.extend(offer.needs_commit());
     instructions::report(&mut output, offer);
     if !commit.is_empty() {
@@ -197,9 +276,9 @@ fn with_lines(mut output: Output, mut offer: instructions::Offer, wrote: &[&str]
 fn clean_up_after(
     mut err: CliError,
     workspace: &Workspace,
-    undo_config: impl FnOnce(),
+    undo_config: impl FnOnce(CliError) -> CliError,
 ) -> CliError {
-    undo_config();
+    err = undo_config(err);
     if let Err(cleanup) = fs::remove_dir_all(&workspace.dir) {
         err.message = format!(
             "{}; Workspace {} at {} was left behind ({cleanup}) and nothing names it, so remove it",
@@ -532,51 +611,55 @@ fn words(name: &str) -> Vec<String> {
     words
 }
 
-/// `.config` must be a real directory named exactly that, or absent: git does
-/// not track a file reached through a symlink, and records `.Config` as a
-/// different path than the `.config` a case-sensitive clone looks for.
-fn check_config_dir(root: &Path, config_dir: &Path) -> Result<(), String> {
-    let metadata = match fs::symlink_metadata(config_dir) {
+/// `dir`, which `file` goes in, must be a real directory named exactly that,
+/// or absent: git does not track a file reached through a symlink, and
+/// records `.Config` as a different path than the `.config` a case-sensitive
+/// clone looks for.
+fn check_dir(dir: &Path, file: &str) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(dir) {
         Ok(metadata) => metadata,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(failed(config_dir, &err)),
+        Err(err) => return Err(failed(dir, &err)),
     };
-    let exact = fs::read_dir(root)
-        .map_err(|err| failed(root, &err))?
-        .filter_map(Result::ok)
-        .any(|entry| entry.file_name() == ".config");
-    if !exact {
-        return Err(format!(
-            "{} holds a .config spelled in another case; tm init writes {REPO_FILE}, and git tells the two apart",
-            root.display()
-        ));
+    if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) {
+        let exact = fs::read_dir(parent)
+            .map_err(|err| failed(parent, &err))?
+            .filter_map(Result::ok)
+            .any(|entry| entry.file_name() == name);
+        if !exact {
+            return Err(format!(
+                "{} holds a {} spelled in another case; tm init writes {file}, and git tells the two apart",
+                parent.display(),
+                name.display()
+            ));
+        }
     }
     if metadata.is_symlink() {
         return Err(format!(
-            "{} is a symlink; tm init writes {REPO_FILE} only into a real directory git can track",
-            config_dir.display()
+            "{} is a symlink; tm init writes {file} only into a real directory git can track",
+            dir.display()
         ));
     }
     if !metadata.is_dir() {
         return Err(format!(
-            "{} is not a directory; tm init writes {REPO_FILE}",
-            config_dir.display()
+            "{} is not a directory; tm init writes {file}",
+            dir.display()
         ));
     }
     Ok(())
 }
 
-/// Refuses when git would ignore the repo file, since no clone would get it.
-fn check_not_ignored(root: &Path) -> Result<(), String> {
+/// Refuses when git would ignore `file`, since no clone would get it.
+fn check_not_ignored(root: &Path, file: &str) -> Result<(), String> {
     // Without --verbose, `git check-ignore` exits 0 only when the path ends up
     // ignored; with it, a `!` rule that lets the file through also matches.
-    let ignored = git(root, &["check-ignore", "--quiet", "--", REPO_FILE])?;
+    let ignored = git(root, &["check-ignore", "--quiet", "--", file])?;
     match ignored.status.code() {
         Some(1) => Ok(()),
         Some(0) => {
-            let rule = git(root, &["check-ignore", "--verbose", "--", REPO_FILE])?;
+            let rule = git(root, &["check-ignore", "--verbose", "--", file])?;
             Err(format!(
-                "git ignores {REPO_FILE} ({}), so no clone would see it; change that rule first",
+                "git ignores {file} ({}), so no clone would see it; change that rule first",
                 String::from_utf8_lossy(&rule.stdout).trim()
             ))
         }
@@ -626,6 +709,13 @@ fn check_git_sees(root: &Path, relative: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `file` is in the repo at `root` but not yet in git, and not
+/// ignored.
+fn untracked(root: &Path, file: &str) -> bool {
+    let args = ["ls-files", "--others", "--exclude-standard", "--", file];
+    git(root, &args).is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+}
+
 fn git(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     crate::git::output(root, args).map_err(|err| format!("cannot run git {}: {err}", args[0]))
 }
@@ -638,13 +728,9 @@ fn git_failed(command: &str, output: &std::process::Output) -> String {
     )
 }
 
-fn diff(text: &str) -> String {
-    crate::diff::unified(REPO_FILE, None, text)
-}
-
-/// Shows the file and asks, unless `--yes` confirms it already. JSON mode
+/// Shows the files and asks, unless `--yes` confirms them already. JSON mode
 /// shows and asks nothing.
-fn confirmed(text: &str, yes: bool, json: bool) -> Result<(), String> {
+fn confirmed(files: &[(&'static str, String)], yes: bool, json: bool) -> Result<(), String> {
     if json {
         return if yes {
             Ok(())
@@ -652,24 +738,29 @@ fn confirmed(text: &str, yes: bool, json: bool) -> Result<(), String> {
             Err(format!("{REPO_FILE} not written: confirm with --yes"))
         };
     }
+    let diff: String = (files.iter())
+        .map(|(file, text)| crate::diff::unified(file, None, text))
+        .collect();
     if yes {
-        return print_now(&diff(text));
+        return print_now(&diff);
     }
     if !human() {
-        print_now(&diff(text))?;
+        print_now(&diff)?;
         let why = if identity::agent_detected(identity::env) {
             "confirm with --yes, or a person runs tm init from their own terminal to be \
-             asked, since a command run in the Agent's session, Claude Code's ! included, \
-             counts as the Agent"
+             asked, and offered a Preset, since a command run in the Agent's session, \
+             Claude Code's ! included, counts as the Agent"
         } else {
-            "confirm with --yes when not a person at a terminal"
+            "confirm with --yes when not a person at a terminal, who is also offered a Preset"
         };
         return Err(format!("{REPO_FILE} not written: {why}"));
     }
-    if ask(&diff(text), &format!("Write {REPO_FILE}?"))? {
+    let names: Vec<&str> = files.iter().map(|(file, _)| *file).collect();
+    let names = names.join(" and ");
+    if ask(&diff, &format!("Write {names}?"))? {
         Ok(())
     } else {
-        Err(format!("{REPO_FILE} not written"))
+        Err(format!("{names} not written"))
     }
 }
 
@@ -717,7 +808,30 @@ fn write_new(target: &PathBuf, text: &str) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Init, default_key, named};
+    use std::io::{Error, ErrorKind};
+    use std::path::Path;
+
+    use super::{Init, default_key, named, refused, undone};
+
+    #[test]
+    fn only_what_this_run_could_not_remove_is_named() {
+        let after = |removed| undone(refused("no".into()), Path::new("/r/tm"), removed);
+        for quiet in [
+            Ok(()),
+            Err(Error::from(ErrorKind::NotFound)),
+            Err(Error::from(ErrorKind::DirectoryNotEmpty)),
+        ] {
+            let err = after(quiet);
+            assert_eq!(err.message, "no");
+            assert!(!err.details.contains_key("left_behind"));
+        }
+        let err = after(Err(Error::from(ErrorKind::PermissionDenied)));
+        assert_eq!(
+            err.message,
+            "no; /r/tm was left behind (permission denied), so remove it"
+        );
+        assert_eq!(err.details["left_behind"], serde_json::json!(["/r/tm"]));
+    }
 
     #[test]
     fn only_a_person_without_json_or_yes_is_asked() {
