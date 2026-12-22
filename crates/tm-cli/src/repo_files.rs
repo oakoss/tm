@@ -40,9 +40,18 @@ fn parents(name: &str) -> impl Iterator<Item = &str> {
 /// Removes something [`write`] made.
 type Remove = fn(&Path) -> io::Result<()>;
 
-/// Writes each of `files` with the directories it needs, and checks git
-/// shares it. A failure removes what this call made.
-pub(crate) fn write(root: &Path, files: &[NewFile]) -> Result<(), CliError> {
+/// Writes each of `files` with the directories it needs once all are
+/// [`check_shareable`], checks git shares it, then runs `last`, for a change
+/// to a file that stays the owner's. A failure of any of them removes what
+/// this call made.
+pub(crate) fn write(
+    root: &Path,
+    files: &[NewFile],
+    last: impl FnOnce() -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    (files.iter())
+        .try_for_each(|file| check_shareable(root, &file.name))
+        .map_err(refused)?;
     let mut made: Vec<(PathBuf, Remove)> = Vec::new();
     let written = files.iter().try_for_each(|file| {
         for dir in parents(&file.name) {
@@ -58,12 +67,12 @@ pub(crate) fn write(root: &Path, files: &[NewFile]) -> Result<(), CliError> {
         made.push((target, |file| fs::remove_file(file)));
         check_git_sees(root, &file.name).map_err(refused)
     });
-    written.map_err(|err| {
+    written.and_then(|()| last()).map_err(|err| {
         (made.iter().rev()).fold(err, |err, (path, remove)| undone(err, path, remove(path)))
     })
 }
 
-fn io_failed(path: &Path, message: String) -> CliError {
+pub(crate) fn io_failed(path: &Path, message: String) -> CliError {
     CliError::new("io", message).with("path", path.display().to_string())
 }
 

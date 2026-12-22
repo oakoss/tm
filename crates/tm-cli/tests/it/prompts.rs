@@ -308,6 +308,291 @@ fn a_preset_that_cannot_be_written_leaves_nothing_behind() {
     );
 }
 
+const KEEP: &str = "Preset (Enter to keep the types and Statuses TM has): ";
+
+/// Runs `init` in the mapped `repo`, choosing `preset`, and returns what
+/// came before the question that writes `files`, with the session waiting on
+/// its answer.
+fn choose_in_mapped(
+    scratch: &Scratch,
+    repo: &Path,
+    preset: &str,
+    files: &str,
+) -> (String, PtySession) {
+    let mut pty = tm_pty(scratch, repo, &["init"]);
+    pty.exp_string(KEEP).unwrap();
+    pty.send_line(preset).unwrap();
+    let shown = pty.exp_string(&format!("Write {files}? [y/N] ")).unwrap();
+    (shown, pty)
+}
+
+fn finish(pty: &mut PtySession, answer: &str) -> String {
+    pty.send_line(answer).unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    pty.exp_eof().unwrap()
+}
+
+const BOTH: &str = ".config/tm/scheme.toml and .config/tm.toml";
+
+#[test]
+fn a_mapped_repo_is_shown_what_a_preset_breaks_and_keeps_its_own_view() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    for issue_type in ["spike", "task"] {
+        let made = tm(
+            &scratch,
+            &repo,
+            &["create", "--type", issue_type, "--title", "one"],
+        );
+        assert!(made.status.success(), "{made:?}");
+    }
+    let path = repo.join(".config/tm.toml");
+    let mine = format!(
+        "{}\n# Mine.\n[[views]]\nname = \"Board\"\nfilter = \"label:x\"\n",
+        std::fs::read_to_string(&path).unwrap()
+    );
+    std::fs::write(&path, &mine).unwrap();
+
+    let (shown, mut pty) = choose_in_mapped(&scratch, &repo, "jira-style", BOTH);
+    assert!(
+        shown.contains("makes 1 Issue non-conforming") && shown.contains("spike, which TM-1 is"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("View \"Board\" is left out: .config/tm.toml already has"),
+        "{shown}"
+    );
+    let rest = finish(&mut pty, "n");
+    exited(&pty, 0);
+    assert!(rest.contains(&format!("{BOTH} not written")), "{rest}");
+    assert!(!repo.join(".config/tm").exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+
+    let (_, mut pty) = choose_in_mapped(&scratch, &repo, "jira-style", BOTH);
+    let rest = finish(&mut pty, "y");
+    exited(&pty, 0);
+    assert!(rest.contains(&format!("Wrote {BOTH}\r\n")), "{rest}");
+    assert!(rest.contains(&format!("Commit {BOTH}\r\n")), "{rest}");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.starts_with(&mine), "{written}");
+    let views = RepoFile::parse(&written).unwrap().views;
+    assert!(views.iter().all(|view| view.project.is_none()), "{views:?}");
+    let views: Vec<_> = (views.iter())
+        .map(|view| (view.name.as_str(), view.filter.as_str()))
+        .collect();
+    assert_eq!(
+        views,
+        [("Board", "label:x"), ("Backlog", "category:triage")]
+    );
+    let doctor = tm(&scratch, &repo, &["doctor"]);
+    let said = format!("{doctor:?}");
+    assert!(said.contains("TM-1") && !said.contains("TM-2"), "{said}");
+    assert!(
+        !said.contains("the Scheme changed since"),
+        "the person was shown it: {said}"
+    );
+
+    let mut pty = tm_pty(&scratch, &repo, &["init"]);
+    let asked = pty.exp_string("Add tm's lines to AGENTS.md?").unwrap();
+    assert!(!asked.contains("Preset"), "{asked}");
+}
+
+/// A mapped repo, its repo file and its Workspace's directory.
+fn mapped(scratch: &Scratch) -> (PathBuf, PathBuf, PathBuf) {
+    let (repo, _store, _) = initialized(scratch);
+    let path = repo.join(".config/tm.toml");
+    let file = RepoFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let workspace = Workspace::at(&scratch.home(), file.workspace).dir;
+    (repo, path, workspace)
+}
+
+const SCHEME: &str = ".config/tm/scheme.toml";
+const NO_SPIKE: &str = "[remove]\ntypes = [\"spike\"]\n";
+
+#[test]
+fn minimal_changes_only_the_scheme_file_of_a_mapped_repo() {
+    let scratch = Scratch::new();
+    let (repo, path, _) = mapped(&scratch);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let (_, mut pty) = choose_in_mapped(&scratch, &repo, "1", SCHEME);
+    let rest = finish(&mut pty, "y");
+    exited(&pty, 0);
+    assert!(rest.contains(&format!("Commit {SCHEME}\r\n")), "{rest}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// Each change made while tm asks stops the write, naming what changed, with
+/// no Scheme file left behind.
+#[test]
+fn what_changed_while_tm_asks_stops_a_mapped_repos_preset() {
+    type Meanwhile = fn(&Path, &Path);
+    let remap: Meanwhile = |path, _| {
+        let text = std::fs::read_to_string(path).unwrap();
+        std::fs::write(path, text.replace("\"TM\"", "\"WEB\"")).unwrap();
+    };
+    let rescheme: Meanwhile = |_, workspace| {
+        std::fs::write(workspace.join("scheme.toml"), NO_SPIKE).unwrap();
+    };
+    let link: Meanwhile = |path, _| {
+        let real = path.with_file_name("real.toml");
+        std::fs::rename(path, &real).unwrap();
+        std::os::unix::fs::symlink(real, path).unwrap();
+    };
+    let link_dir: Meanwhile = |path, workspace| {
+        std::os::unix::fs::symlink(workspace, path.with_file_name("tm")).unwrap();
+    };
+    for (preset, files, meanwhile, why) in [
+        ("1", SCHEME, remap, "tm.toml changed after tm asked"),
+        ("2", BOTH, remap, "tm.toml changed after tm asked"),
+        ("1", SCHEME, rescheme, "Workspace's Scheme file changed"),
+        ("2", BOTH, link, "is a symlink, so tm leaves it alone"),
+        ("1", SCHEME, link_dir, ".config/tm is a symlink"),
+    ] {
+        let scratch = Scratch::new();
+        let (repo, path, workspace) = mapped(&scratch);
+        let (_, mut pty) = choose_in_mapped(&scratch, &repo, preset, files);
+        meanwhile(&path, &workspace);
+        let after = std::fs::read_to_string(&path).unwrap();
+        let linked = path.is_symlink();
+        pty.send_line("y").unwrap();
+        let rest = pty.exp_eof().unwrap();
+        exited(&pty, 1);
+        assert!(rest.contains(why), "{why}: {rest}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after, "{why}");
+        assert_eq!(path.is_symlink(), linked, "{why}");
+        assert!(!repo.join(SCHEME).exists(), "{why}: {rest}");
+    }
+}
+
+#[test]
+fn a_repo_file_tm_may_not_change_keeps_its_views_and_gets_the_scheme() {
+    for (link, why) in [(true, "is a symlink"), (false, "is read-only")] {
+        let scratch = Scratch::new();
+        let (repo, path, _) = mapped(&scratch);
+        let before = std::fs::read_to_string(&path).unwrap();
+        if link {
+            let real = path.with_file_name("real.toml");
+            std::fs::rename(&path, &real).unwrap();
+            std::os::unix::fs::symlink(real, &path).unwrap();
+        } else {
+            let mut mode = std::fs::metadata(&path).unwrap().permissions();
+            mode.set_readonly(true);
+            std::fs::set_permissions(&path, mode).unwrap();
+        }
+        let (shown, mut pty) = choose_in_mapped(&scratch, &repo, "2", SCHEME);
+        assert!(shown.contains(why), "{shown}");
+        finish(&mut pty, "y");
+        exited(&pty, 0);
+        assert_eq!(path.is_symlink(), link);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(repo.join(SCHEME).exists());
+    }
+}
+
+/// Where no Preset can be written, `init` says why and finishes.
+#[test]
+fn a_mapped_repo_that_can_take_no_preset_is_not_asked() {
+    type Setup = fn(&Path, &Path);
+    let broken: Setup = |_, workspace| {
+        std::fs::write(workspace.join("scheme.toml"), "types = [\n").unwrap();
+    };
+    let ignored: Setup = |repo, _| {
+        std::fs::write(repo.join(".gitignore"), ".config/tm/\n").unwrap();
+    };
+    let file: Setup = |repo, _| std::fs::write(repo.join(".config/tm"), "").unwrap();
+    for (setup, why) in [
+        (broken, "scheme.toml:1"),
+        (ignored, "git ignores .config/tm/scheme.toml"),
+        (file, ".config/tm is not a directory"),
+    ] {
+        let scratch = Scratch::new();
+        let (repo, _, workspace) = mapped(&scratch);
+        setup(&repo, &workspace);
+        let mut pty = tm_pty(&scratch, &repo, &["init"]);
+        let asked = pty.exp_string("Add tm's lines to AGENTS.md?").unwrap();
+        assert!(!asked.contains("Preset (Enter"), "{why}: {asked}");
+        pty.send_line("n").unwrap();
+        let rest = pty.exp_eof().unwrap();
+        exited(&pty, 0);
+        assert!(
+            rest.contains(why) && rest.contains("no Preset is offered until that is put right"),
+            "{why}: {rest}"
+        );
+    }
+}
+
+#[test]
+fn a_repo_file_below_the_git_root_gets_its_projects_preset_beside_it() {
+    let scratch = Scratch::new();
+    let (repo, mut store, _) = initialized(&scratch);
+    store
+        .create_project(&tm_core::Actor::human("jace"), "WEB", "web")
+        .unwrap();
+    drop(store);
+    let app = repo.join("app");
+    std::fs::create_dir_all(app.join("web")).unwrap();
+    let mapped = std::fs::read_to_string(repo.join(".config/tm.toml")).unwrap();
+    std::fs::remove_dir_all(repo.join(".config")).unwrap();
+    std::fs::write(
+        app.join(".tm.toml"),
+        format!("{mapped}\n[[paths]]\nprefix = \"web\"\nproject = \"WEB\"\n"),
+    )
+    .unwrap();
+    let mut pty = tm_pty(&scratch, &app.join("web"), &["init"]);
+    pty.exp_string("Statuses WEB has): ").unwrap();
+    pty.send_line("2").unwrap();
+    pty.exp_string("Write app/.config/tm/scheme.toml and app/.tm.toml? [y/N] ")
+        .unwrap();
+    finish(&mut pty, "y");
+    exited(&pty, 0);
+    let scheme = std::fs::read_to_string(app.join(".config/tm/scheme.toml")).unwrap();
+    assert!(scheme.contains("[projects.WEB.types.epic]"), "{scheme}");
+    let file = std::fs::read_to_string(app.join(".tm.toml")).unwrap();
+    for view in RepoFile::parse(&file).unwrap().views {
+        assert_eq!(view.project.as_deref(), Some("WEB"), "{}", view.name);
+    }
+}
+
+#[test]
+fn a_mapped_repo_keeps_what_it_has_on_enter_or_when_no_preset_fits() {
+    let scratch = Scratch::new();
+    let (repo, path, workspace) = mapped(&scratch);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init"]);
+    pty.exp_string(KEEP).unwrap();
+    let rest = finish(&mut pty, "");
+    exited(&pty, 0);
+    assert!(!rest.contains("Commit"), "{rest}");
+
+    // The end of input is no choice either.
+    let mut pty = tm_pty(&scratch, &repo, &["init"]);
+    pty.exp_string(KEEP).unwrap();
+    pty.send_control('d').unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md?").unwrap();
+    pty.send_line("n").unwrap();
+    pty.exp_eof().unwrap();
+    exited(&pty, 0);
+
+    std::fs::write(workspace.join("scheme.toml"), NO_SPIKE).unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init"]);
+    let asked = pty.exp_string("Add tm's lines to AGENTS.md?").unwrap();
+    assert!(!asked.contains("Preset (Enter"), "{asked}");
+    pty.send_line("n").unwrap();
+    let rest = pty.exp_eof().unwrap();
+    exited(&pty, 0);
+    for name in ["Minimal", "Jira-style"] {
+        assert!(
+            rest.contains(&format!("The {name} Preset is left out")),
+            "{rest}"
+        );
+    }
+    assert!(!repo.join(".config/tm").exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
 #[test]
 fn end_of_input_at_each_question_writes_nothing() {
     for answered in 0..4 {

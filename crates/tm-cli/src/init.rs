@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::output::Output;
-use crate::preset::{self, Preset};
+use crate::preset::{self, Choices, Preset};
 use crate::prompt::{Prompt, ask, human, print_now, prompt, stopped};
 use crate::repo_files::{self, NewFile, check_git_sees, check_shareable, failed, left_behind};
 use crate::{fields, here, identity, instructions, recover};
@@ -66,7 +66,7 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
         paths: Vec::new(),
         claim_expiry: None,
         branch_prefix: BranchPrefix::Auto,
-        views: preset.map_or_else(Vec::new, Preset::views),
+        views: preset.map_or_else(Vec::new, |preset| preset.views(None)),
     };
     // The Scheme first, so no repo file ever maps a Project without it.
     let mut files: Vec<NewFile> = (preset.iter())
@@ -82,9 +82,6 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
     confirmed(&files, init.yes, json).map_err(refused)?;
     let lines = lines(&root, asks);
     // The repo may have changed while the prompt waited.
-    (files.iter())
-        .try_for_each(|file| check_shareable(&root, &file.name))
-        .map_err(refused)?;
     if let Some(found) = workspace::discover(&cwd)? {
         return Err(refused(format!(
             "{} appeared while waiting; {REPO_FILE} not written",
@@ -96,7 +93,7 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
     let finished = store
         .create_project(&identity.actor, &key, &name)
         .map_err(CliError::from)
-        .and_then(|(_, op)| repo_files::write(&root, &files).map(|()| op.op_id));
+        .and_then(|(_, op)| repo_files::write(&root, &files, || Ok(())).map(|()| op.op_id));
     let batch = match finished {
         Ok(batch) => batch,
         Err(err) => {
@@ -112,6 +109,9 @@ pub(crate) fn run(init: &Init, json: bool) -> Result<Output, CliError> {
     let mut commit: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
     if preset.is_none() && repo_files::untracked(&root, SCHEME_FILE) {
         commit.insert(0, SCHEME_FILE);
+    }
+    if !asks && !root.join(SCHEME_FILE).exists() {
+        point_at_presets(&mut created);
     }
     Ok(with_lines(created, lines, &commit))
 }
@@ -150,15 +150,33 @@ fn scheme(
 ) -> Result<(Scheme, Option<&'static Preset>), CliError> {
     let mut texts = scheme_file::read_texts(workspace_dir, Some(root))?;
     let mut preset = None;
-    if let (Some((_, text @ None)), Some(mut prompt)) = (&mut texts.repo, prompt) {
-        preset = preset::choose(&mut prompt).map_err(refused)?;
+    if let (Some((_, None)), Some(mut prompt)) = (&texts.repo, prompt) {
+        let choices = Choices::over(&texts, &[key], key);
+        let keeps = "for tm's built-in types and Statuses";
+        preset = preset::choose(&choices, keeps, &mut prompt).map_err(refused)?;
         if let Some(preset) = preset {
             check_shareable(root, SCHEME_FILE).map_err(refused)?;
-            *text = Some(preset.scheme(key));
+            texts = preset.applied(&texts, key);
         }
     }
     let scheme = texts.resolve_all(&[key])?.of(key).scheme;
     Ok((scheme, preset))
+}
+
+/// Whether the repo mapped from `dir` has no Scheme file, rather than one tm
+/// cannot read.
+fn lacks_scheme(workspace: &Workspace, dir: &Path) -> bool {
+    scheme_file::read_texts(&workspace.dir, Some(dir))
+        .is_ok_and(|texts| matches!(texts.repo, Some((_, None))))
+}
+
+/// Tells whoever was not asked how a person chooses a Preset.
+fn point_at_presets(output: &mut Output) {
+    output.text.push_str(
+        "To choose a Preset's types and Statuses, a person runs tm init, without --yes, from \
+         their own terminal\n",
+    );
+    output.data["choose_preset"] = json!("tm init");
 }
 
 /// tm's instruction lines for the repo at `root`, put to a person when
@@ -243,7 +261,8 @@ fn check_not_below_home_repo(cwd: &Path, root: &Path) -> Result<(), String> {
 
 /// Reports the mapping a repo file already makes, after checking that git
 /// shares the file and that its Workspace and every Project it names exist,
-/// and offers tm's instruction lines.
+/// and offers a Preset where there is no Scheme file, then tm's instruction
+/// lines.
 fn already_mapped(
     home: &Path,
     found: &workspace::Found,
@@ -297,12 +316,52 @@ fn already_mapped(
             "file": found.path.display().to_string(),
         }),
     );
+    let mut commit = Vec::new();
     if let Some(restored) = restored {
+        // A clone joining the repo's Workspace is not where its Scheme is
+        // chosen, so none is offered.
         mapped.text.insert_str(0, &restored.text);
         mapped.data["restored"] = restored.data;
         mapped.warnings = restored.warnings;
+    } else if asks && !found.dir.join(SCHEME_FILE).exists() {
+        drop(store);
+        commit = offer_preset(&mut mapped, &root)?;
+    } else if !asks && lacks_scheme(&workspace, &found.dir) {
+        point_at_presets(&mut mapped);
     }
-    Ok(with_lines(mapped, lines(&root, asks), &[]))
+    let commit: Vec<&str> = commit.iter().map(String::as_str).collect();
+    Ok(with_lines(mapped, lines(&root, asks), &commit))
+}
+
+/// Offers a Preset to the mapped repo at `root`, adding what came of it to
+/// `mapped`; the files it wrote.
+fn offer_preset(mapped: &mut Output, root: &Path) -> Result<Vec<String>, CliError> {
+    let (here, fault) = here::read_past_scheme()?;
+    let blocked = match fault {
+        Some(fault) => Err(fault.to_string()),
+        None => preset::scheme_name(&here, root)
+            .and_then(|name| check_shareable(root, &name).map(|()| name)),
+    };
+    let scheme_name = match blocked {
+        Ok(name) => name,
+        Err(why) => {
+            mapped.warnings.extend(here.warnings);
+            (mapped.warnings).push(format!(
+                "{why}; no Preset is offered until that is put right"
+            ));
+            return Ok(Vec::new());
+        }
+    };
+    // The end of input keeps what the repo has, as Enter does.
+    let mut typed = |question: &str| Ok(prompt(question)?.or_else(|| Some(String::new())));
+    match preset::offer(&here, (root, scheme_name), &mut typed, ask) {
+        Ok(offered) => {
+            mapped.warnings.extend(here.warnings);
+            mapped.text.push_str(&offered.text);
+            Ok(offered.wrote)
+        }
+        Err(err) => Err(err.warned(here.warnings)),
+    }
 }
 
 /// The Workspace `found` names. One this machine lacks is restored from an

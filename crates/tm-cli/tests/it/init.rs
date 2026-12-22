@@ -411,6 +411,36 @@ fn a_repo_file_spelled_in_another_case_is_reported() {
 }
 
 #[test]
+fn whoever_is_not_asked_is_told_who_chooses_a_preset() {
+    const POINTER: &str = "To choose a Preset's types and Statuses, a person runs tm init";
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    // Made, then already mapped.
+    for _ in 0..2 {
+        let out = tm(&scratch, &repo, &["init", "--key", "TM", "--yes"]);
+        assert!(text(&out.stdout).contains(POINTER), "{out:?}");
+    }
+    let out = tm(&scratch, &repo, &["init", "--json"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["data"]["choose_preset"], "tm init");
+
+    fs::create_dir(repo.join(".config/tm")).unwrap();
+    fs::write(repo.join(".config/tm/scheme.toml"), "").unwrap();
+    let out = tm(&scratch, &repo, &["init", "--yes"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!text(&out.stdout).contains(POINTER), "{out:?}");
+
+    #[cfg(unix)]
+    {
+        let scheme = repo.join(".config/tm/scheme.toml");
+        fs::remove_file(&scheme).unwrap();
+        std::os::unix::fs::symlink("gone", scheme).unwrap();
+        let out = tm(&scratch, &repo, &["init", "--yes"]);
+        assert!(!text(&out.stdout).contains(POINTER), "{out:?}");
+    }
+}
+
+#[test]
 fn a_scheme_file_git_lacks_is_among_the_files_to_commit() {
     let scratch = Scratch::new();
     let repo = fixture(&scratch, "repo");

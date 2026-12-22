@@ -487,7 +487,8 @@ enum Command {
     ///
     /// A person at a terminal is offered a Preset, types, Statuses and Views
     /// to start from, unless the repo has a .config/tm/scheme.toml, which is
-    /// where a Preset goes; --yes installs none.
+    /// where a Preset goes; --yes installs none. Run again in a repo already
+    /// mapped, it offers one with what it would do to the Issues there.
     ///
     /// It also offers a pointer to `tm guide` for AGENTS.md or CLAUDE.md,
     /// written only on a yes from a person at a terminal, which an Agent is

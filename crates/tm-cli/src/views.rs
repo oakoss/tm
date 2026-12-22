@@ -88,7 +88,11 @@ pub(crate) fn changed(before: &str, edit: &ViewEdit, file: &str) -> Result<Strin
     if tables.is_empty() {
         doc.remove("views");
     }
-    let after = doc.to_string();
+    let mut after = doc.to_string();
+    // toml_edit writes every line ending as \n.
+    if before.contains("\r\n") && !before.replace("\r\n", "").contains('\n') {
+        after = after.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
     match RepoFile::parse(&after) {
         Ok(written) if written == expected => Ok(after),
         _ => Err(format!(
@@ -271,6 +275,24 @@ project = "WEB"
         );
         assert!(!after.contains("[views.swimlanes]"), "{after}");
         assert!(after.contains("# The last one."), "{after}");
+    }
+
+    #[test]
+    fn a_change_keeps_the_files_line_endings() {
+        let crlf = FILE.replace('\n', "\r\n");
+        let bugs = views().remove(2);
+        for (was, becomes) in [
+            (None, renamed(&bugs, "New")),
+            (Some(bugs.clone()), renamed(&bugs, "Defects")),
+        ] {
+            let edit = ViewEdit {
+                was,
+                becomes: Some(becomes),
+            };
+            let after = changed(&crlf, &edit, "tm.toml").unwrap();
+            let unix = changed(FILE, &edit, "tm.toml").unwrap();
+            assert_eq!(after, unix.replace('\n', "\r\n"));
+        }
     }
 
     #[test]

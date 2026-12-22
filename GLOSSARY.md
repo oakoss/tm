@@ -181,7 +181,7 @@ A named, ordered list of Issues in a Project that says what to do next and in wh
 _Avoid_: Queue, inbox, to-do list
 
 **Preset**:
-A named bundle of Scheme, Workflows, Views and automation rules offered when a Project is set up.
+A named bundle of Scheme, Workflows, Views and automation rules offered when a Project is set up, or later while its repo has no Scheme file.
 _Avoid_: Template, profile
 
 **Scheme**:
