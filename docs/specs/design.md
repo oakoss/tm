@@ -38,7 +38,10 @@
 - **Projects** nest freely; a repo maps to a Project through one file, `.config/tm.toml` (or `.tm.toml` at the root, never both). Without the file, the Workspace maps repos by git remote URL. Monorepos map path prefixes to Projects.
 - **Per-machine values never go in a tracked file**, the repo file and the repo's Scheme file included: sync server URLs, hostnames, tokens and paths live in the Workspace or user config, and no command writes them into a tracked file.
 - **Config layers**: Workspace defaults, then Project overrides from the repo. Config can be one file or split with `include`, kept under `.config/tm/` in a repo. The Scheme is its own file in each layer, `scheme.toml` in the Workspace directory and `.config/tm/scheme.toml` in a repo, merged by id ([ADR 0022](../decisions/0022-the-scheme-is-read-from-a-workspace-file-and-a-repo-file.md)).
-- **Setup wizard**: `tm init` offers **Presets** (for example Minimal, Solo + agents, Jira-style, Release-managed). A Preset only writes config, so everything stays editable.
+- **Setup wizard**: `tm init` offers a person setting up a new repo **Presets**. A Preset only writes config, the repo's Scheme file and Views in its repo file, shown with the rest before the yes that writes them, so everything stays editable; Enter keeps the built-in Scheme, and a repo that already has a Scheme file is offered none. An Agent, a script and `--yes` are asked nothing and install none.
+  - **Minimal**: epic, task and bug, in Todo, In Progress, Done or Cancelled, with any move allowed.
+  - **Jira-style**: epic, story, task, bug and sub-task, with stories, tasks and bugs under epics and sub-tasks under those three. Work moves one step at a time through Backlog (its triage Status), To Do, In Progress, In Review and Done, and back; In Progress may go straight to Done. Any but Done may be Cancelled, which reopens to To Do. A bug starts from a Steps, Expected and Actual template and cannot start until its description is written. It adds a Backlog View and a Board of To Do through Done, which leaves the Backlog out.
+  - Solo + agents and Release-managed are not built.
 
 ## Issues
 

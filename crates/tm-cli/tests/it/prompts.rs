@@ -8,7 +8,7 @@ use tm_store::Store;
 use tm_store::workspace::{BranchPrefix, RepoFile, Workspace};
 use uuid::Uuid;
 
-use crate::support::{Scratch, fixture, initialized, jace, tm, tm_pty};
+use crate::support::{Scratch, fixture, git, initialized, jace, tm, tm_pty};
 
 /// `tm` at a terminal on another machine: the same repo, `home` as `TM_HOME`.
 fn elsewhere(scratch: &Scratch, home: &Path, repo: &Path, args: &[&str]) -> PtySession {
@@ -31,6 +31,13 @@ fn exported(scratch: &Scratch, name: &str) -> (std::path::PathBuf, std::path::Pa
     let file = scratch.0.join(name);
     std::fs::write(&file, &out.stdout).unwrap();
     (repo, file)
+}
+
+const PRESET: &str = "Preset (Enter for tm's built-in types and Statuses): ";
+
+fn answer_preset(tm: &mut PtySession, typed: &str) {
+    tm.exp_string(PRESET).unwrap();
+    tm.send_line(typed).unwrap();
 }
 
 /// Asserts `tm` exited with `code`.
@@ -73,6 +80,7 @@ fn enter_takes_the_suggested_key_and_name() {
     tm.send_line("").unwrap();
     tm.exp_string("Project name [repo]: ").unwrap();
     tm.send_line("").unwrap();
+    answer_preset(&mut tm, "");
     tm.exp_string("+project = \"REP\"").unwrap();
     tm.exp_string("Write .config/tm.toml? [y/N] ").unwrap();
     tm.send_line("y").unwrap();
@@ -94,11 +102,225 @@ fn enter_takes_the_suggested_key_and_name() {
         agents.contains("tm guide"),
         "a yes adds tm's lines: {agents}"
     );
+    assert!(!repo.join(".config/tm").exists(), "no Preset, no Scheme");
+}
+
+#[test]
+fn a_preset_chosen_at_init_is_the_projects_scheme_and_views() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "ops", "--name", "repo"]);
+    answer_preset(&mut pty, "kanban");
+    pty.exp_string("\"kanban\" is not a Preset").unwrap();
+    answer_preset(&mut pty, "2");
+    pty.exp_string("+[projects.OPS.workflows.software]")
+        .unwrap();
+    pty.exp_string("+name = \"Board\"").unwrap();
+    pty.exp_string("Write .config/tm/scheme.toml and .config/tm.toml? [y/N] ")
+        .unwrap();
+    pty.send_line("y").unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    let rest = pty.exp_eof().unwrap();
+    exited(&pty, 0);
+    assert!(
+        rest.contains("Commit .config/tm/scheme.toml and .config/tm.toml\r\n"),
+        "{rest}"
+    );
+
+    let repo_file = std::fs::read_to_string(repo.join(".config/tm.toml")).unwrap();
+    let views = RepoFile::parse(&repo_file).unwrap().views;
+    let views: Vec<(&str, &str, Vec<&str>)> = (views.iter())
+        .map(|view| {
+            let columns = view.columns.iter().map(|column| column.status.as_str());
+            (view.name.as_str(), view.filter.as_str(), columns.collect())
+        })
+        .collect();
+    assert_eq!(
+        views,
+        [
+            (
+                "Board",
+                "",
+                vec!["todo", "in_progress", "in_review", "done"]
+            ),
+            ("Backlog", "category:triage", vec![]),
+        ]
+    );
+    let run = |args: &[&str]| tm(&scratch, &repo, args);
+    assert!(
+        run(&["create", "--type", "bug", "--title", "b"])
+            .status
+            .success()
+    );
+    for (args, refused) in [
+        (
+            &["move", "OPS-1", "done"][..],
+            "status cannot go from todo to done",
+        ),
+        (&["start", "OPS-1"], "still its type's Description template"),
+        (
+            &["create", "--type", "spike", "--title", "s"],
+            "type is not a type",
+        ),
+    ] {
+        let out = run(args);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && said.contains(refused), "{said}");
+    }
+}
+
+#[test]
+fn the_minimal_preset_takes_a_bd_export_with_types_it_lacks() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    std::fs::create_dir(repo.join(".beads")).unwrap();
+    let beads = scratch.0.join("beads.jsonl");
+    std::fs::write(
+        &beads,
+        "{\"id\": \"b-1\", \"title\": \"one\", \"issue_type\": \"feature\"}\n",
+    )
+    .unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "minimal");
+    pty.exp_string("Path to a bd export to import (Enter to skip): ")
+        .unwrap();
+    pty.send_line(beads.to_str().unwrap()).unwrap();
+    pty.exp_string("? [y/N] ").unwrap();
+    pty.send_line("y").unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    pty.exp_eof().unwrap();
+    exited(&pty, 0);
+
+    let shown = tm(&scratch, &repo, &["show", "TM-1"]);
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert!(shown.contains("\ntype: task\n"), "{shown}");
+    assert!(shown.contains("labels: beads-type:feature\n"), "{shown}");
+    let moved = tm(&scratch, &repo, &["move", "TM-1", "triage"]);
+    let said = String::from_utf8_lossy(&moved.stderr).into_owned();
+    assert!(
+        said.contains("one of: todo, in_progress, done, cancelled"),
+        "a category the Workflow lacks lists its Statuses: {said}"
+    );
+}
+
+#[test]
+fn a_preset_is_not_written_through_a_link_made_while_tm_asks() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let outside = scratch.0.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "1");
+    pty.exp_string("? [y/N] ").unwrap();
+    std::fs::create_dir(repo.join(".config")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".config/tm")).unwrap();
+    pty.send_line("y").unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    let rest = pty.exp_eof().unwrap();
+    assert!(rest.contains(".config/tm is a symlink"), "{rest}");
+    exited(&pty, 1);
+    nothing_written(&scratch, &repo);
+}
+
+/// Answers `init` with the Minimal Preset and a yes, `meanwhile` run while
+/// it waits for that yes.
+fn install_minimal(scratch: &Scratch, repo: &Path, meanwhile: impl FnOnce()) -> PtySession {
+    let mut pty = tm_pty(scratch, repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "1");
+    pty.exp_string("? [y/N] ").unwrap();
+    meanwhile();
+    pty.send_line("y").unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    pty
+}
+
+#[test]
+fn a_scheme_written_before_the_repo_file_fails_is_removed() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    std::fs::create_dir(repo.join(".config")).unwrap();
+    std::fs::write(repo.join(".config/TM.toml"), "old\n").unwrap();
+    git(&scratch, &repo, &["add", ".config/TM.toml"]);
+    std::fs::remove_dir_all(repo.join(".config")).unwrap();
+    let mut pty = install_minimal(&scratch, &repo, || {});
+    let rest = pty.exp_eof().unwrap();
+    exited(&pty, 1);
+    assert!(rest.contains(".config/tm.toml"), "{rest}");
+    assert!(!repo.join(".config").exists(), "{rest}");
+    nothing_written(&scratch, &repo);
+}
+
+#[test]
+fn a_preset_is_refused_where_its_directory_is_spelled_in_another_case() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    std::fs::create_dir_all(repo.join(".config/TM")).unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "1");
+    if !repo.join(".config/tm").exists() {
+        // A case-sensitive disk holds both.
+        pty.exp_string("? [y/N] ").unwrap();
+        return;
+    }
+    let rest = pty.exp_eof().unwrap();
+    assert!(
+        rest.contains("holds a tm spelled in another case"),
+        "{rest}"
+    );
+    exited(&pty, 1);
+    nothing_written(&scratch, &repo);
+}
+
+#[test]
+fn a_preset_that_cannot_be_written_leaves_nothing_behind() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    std::fs::write(repo.join(".gitignore"), ".config/tm/\n").unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "1");
+    let rest = pty.exp_eof().unwrap();
+    assert!(
+        rest.contains("git ignores .config/tm/scheme.toml"),
+        "{rest}"
+    );
+    exited(&pty, 1);
+    nothing_written(&scratch, &repo);
+
+    std::fs::remove_file(repo.join(".gitignore")).unwrap();
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut pty, "1");
+    pty.exp_string("? [y/N] ").unwrap();
+    std::fs::create_dir_all(repo.join(".config/tm")).unwrap();
+    std::fs::write(repo.join(".config/tm/scheme.toml"), "# theirs\n").unwrap();
+    pty.send_line("y").unwrap();
+    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
+        .unwrap();
+    pty.send_line("n").unwrap();
+    pty.exp_eof().unwrap();
+    exited(&pty, 1);
+    nothing_written(&scratch, &repo);
+    let kept = std::fs::read_to_string(repo.join(".config/tm/scheme.toml")).unwrap();
+    assert_eq!(kept, "# theirs\n", "one that appeared meanwhile is kept");
+
+    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    let asked = pty.exp_string("Write .config/tm.toml? [y/N] ").unwrap();
+    assert!(
+        !asked.contains("Preset"),
+        "a repo with a Scheme is offered none"
+    );
 }
 
 #[test]
 fn end_of_input_at_each_question_writes_nothing() {
-    for answered in 0..3 {
+    for answered in 0..4 {
         let scratch = Scratch::new();
         let repo = fixture(&scratch, "repo");
         let mut tm = tm_pty(&scratch, &repo, &["init"]);
@@ -111,6 +333,7 @@ fn end_of_input_at_each_question_writes_nothing() {
                 "Project name [repo]: ",
                 "stopped at the prompt; nothing written",
             ),
+            (PRESET, "stopped at the prompt; nothing written"),
             (
                 "Write .config/tm.toml? [y/N] ",
                 ".config/tm.toml not written",
@@ -135,6 +358,7 @@ fn a_repo_file_that_appears_while_tm_asks_is_kept() {
     let scratch = Scratch::new();
     let repo = fixture(&scratch, "repo");
     let mut tm = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut tm, "");
     tm.exp_string("Write .config/tm.toml? [y/N] ").unwrap();
     let theirs = RepoFile {
         workspace: Uuid::now_v7(),
@@ -180,6 +404,7 @@ fn a_refused_key_is_asked_again_and_the_typed_one_is_written() {
     tm.send_line("ops").unwrap();
     tm.exp_string("Project name [repo]: ").unwrap();
     tm.send_line("").unwrap();
+    answer_preset(&mut tm, "");
     tm.exp_string("+project = \"OPS\"").unwrap();
     tm.exp_string("Write .config/tm.toml? [y/N] ").unwrap();
     tm.send_line("y").unwrap();
@@ -284,6 +509,7 @@ fn a_bd_export_chosen_at_the_prompt_is_imported_and_published() {
     );
 
     let mut tm = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
+    answer_preset(&mut tm, "");
     tm.exp_string("Path to a bd export to import (Enter to skip): ")
         .unwrap();
     tm.send_line(&beads).unwrap();

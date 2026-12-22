@@ -37,6 +37,7 @@ mod next;
 mod notifications;
 mod output;
 mod plan;
+mod preset;
 mod prime;
 mod prompt;
 mod ready;
@@ -482,6 +483,10 @@ enum Command {
     /// Create this repo's Workspace and map the repo to it.
     ///
     /// The map is .config/tm.toml, written after showing the file.
+    ///
+    /// A person at a terminal is offered a Preset, types, Statuses and Views
+    /// to start from, unless the repo has a .config/tm/scheme.toml, which is
+    /// where a Preset goes; --yes installs none.
     ///
     /// It also offers a pointer to `tm guide` for AGENTS.md or CLAUDE.md,
     /// written only on a yes from a person at a terminal, which an Agent is

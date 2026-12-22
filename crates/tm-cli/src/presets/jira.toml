@@ -1,0 +1,81 @@
+# The Jira-style Preset from tm init. Edit it with tm scheme edit, which
+# shows what a change would break first.
+
+[projects.KEY.remove]
+types = ["spike", "design"]
+workflows = ["default"]
+
+[projects.KEY.workflows.software]
+start = "todo"
+statuses = [
+  { id = "triage", label = "Backlog", category = "triage" },
+  { id = "todo", label = "To Do", category = "todo" },
+  { id = "in_progress", label = "In Progress", category = "active" },
+  { id = "in_review", label = "In Review", category = "active" },
+  { id = "done", label = "Done", category = "done" },
+  { id = "cancelled", label = "Cancelled", category = "cancelled" },
+]
+transitions = [
+  { from = "triage", to = ["todo", "cancelled"] },
+  { from = "todo", to = ["triage", "in_progress", "cancelled"] },
+  { from = "in_progress", to = ["todo", "in_review", "done", "cancelled"] },
+  { from = "in_review", to = ["in_progress", "done", "cancelled"] },
+  { from = "done", to = ["in_progress"] },
+  { from = "cancelled", to = ["todo"] },
+]
+
+# As software, but a bug needs a description before work on it starts.
+[projects.KEY.workflows.bug]
+start = "todo"
+statuses = [
+  { id = "triage", label = "Backlog", category = "triage" },
+  { id = "todo", label = "To Do", category = "todo" },
+  { id = "in_progress", label = "In Progress", category = "active", requires = [
+    "description",
+  ] },
+  { id = "in_review", label = "In Review", category = "active", requires = [
+    "description",
+  ] },
+  { id = "done", label = "Done", category = "done" },
+  { id = "cancelled", label = "Cancelled", category = "cancelled" },
+]
+transitions = [
+  { from = "triage", to = ["todo", "cancelled"] },
+  { from = "todo", to = ["triage", "in_progress", "cancelled"] },
+  { from = "in_progress", to = ["todo", "in_review", "done", "cancelled"] },
+  { from = "in_review", to = ["in_progress", "done", "cancelled"] },
+  { from = "done", to = ["in_progress"] },
+  { from = "cancelled", to = ["todo"] },
+]
+
+[projects.KEY.types.epic]
+label = "Epic"
+workflow = "software"
+parents = []
+
+[projects.KEY.types.story]
+label = "Story"
+workflow = "software"
+parents = ["epic"]
+
+[projects.KEY.types.task]
+label = "Task"
+workflow = "software"
+parents = ["epic"]
+
+[projects.KEY.types.bug]
+label = "Bug"
+workflow = "bug"
+parents = ["epic"]
+description_template = """
+Steps
+
+Expected
+
+Actual
+"""
+
+[projects.KEY.types.sub_task]
+label = "Sub-task"
+workflow = "software"
+parents = ["story", "task", "bug"]
