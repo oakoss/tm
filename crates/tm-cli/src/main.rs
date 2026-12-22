@@ -42,6 +42,7 @@ mod prime;
 mod prompt;
 mod ready;
 mod recover;
+mod repo_files;
 mod scan;
 mod scheme_check;
 mod scheme_edit;

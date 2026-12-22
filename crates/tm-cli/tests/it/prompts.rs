@@ -213,15 +213,10 @@ fn a_preset_is_not_written_through_a_link_made_while_tm_asks() {
     let repo = fixture(&scratch, "repo");
     let outside = scratch.0.join("outside");
     std::fs::create_dir(&outside).unwrap();
-    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
-    answer_preset(&mut pty, "1");
-    pty.exp_string("? [y/N] ").unwrap();
-    std::fs::create_dir(repo.join(".config")).unwrap();
-    std::os::unix::fs::symlink(&outside, repo.join(".config/tm")).unwrap();
-    pty.send_line("y").unwrap();
-    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
-        .unwrap();
-    pty.send_line("n").unwrap();
+    let mut pty = install_minimal(&scratch, &repo, || {
+        std::fs::create_dir(repo.join(".config")).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(".config/tm")).unwrap();
+    });
     let rest = pty.exp_eof().unwrap();
     assert!(rest.contains(".config/tm is a symlink"), "{rest}");
     exited(&pty, 1);
@@ -295,15 +290,10 @@ fn a_preset_that_cannot_be_written_leaves_nothing_behind() {
     nothing_written(&scratch, &repo);
 
     std::fs::remove_file(repo.join(".gitignore")).unwrap();
-    let mut pty = tm_pty(&scratch, &repo, &["init", "--key", "TM", "--name", "repo"]);
-    answer_preset(&mut pty, "1");
-    pty.exp_string("? [y/N] ").unwrap();
-    std::fs::create_dir_all(repo.join(".config/tm")).unwrap();
-    std::fs::write(repo.join(".config/tm/scheme.toml"), "# theirs\n").unwrap();
-    pty.send_line("y").unwrap();
-    pty.exp_string("Add tm's lines to AGENTS.md? [y/N] ")
-        .unwrap();
-    pty.send_line("n").unwrap();
+    let mut pty = install_minimal(&scratch, &repo, || {
+        std::fs::create_dir_all(repo.join(".config/tm")).unwrap();
+        std::fs::write(repo.join(".config/tm/scheme.toml"), "# theirs\n").unwrap();
+    });
     pty.exp_eof().unwrap();
     exited(&pty, 1);
     nothing_written(&scratch, &repo);
