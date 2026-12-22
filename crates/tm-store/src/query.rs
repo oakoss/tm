@@ -200,28 +200,21 @@ pub(crate) fn compile(resolved: &Resolved, holding: Holding) -> (String, Vec<Sql
     (b.sql, b.params)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Queue {
-    Ready,
-    /// What only a snooze keeps out of `Ready`.
-    Snoozed,
-}
-
-/// `queue`'s Issues: `todo`'s, unarchived, held by no Claim
-/// unlapsed at `now_ms`, waiting on no one and held by no Gate open then, that
-/// no Issue matching `open` holds back through a `holding` Link type, most
-/// urgent first and then oldest.
+/// [`crate::Store::ready`]'s queue among `todo`, with what only a snooze
+/// keeps out of it marked `snoozed`.
 pub(crate) fn ready(
     todo: &Resolved,
     open: &Resolved,
     holding: Holding,
-    (queue, now_ms): (Queue, i64),
+    now_ms: i64,
 ) -> (String, Vec<Sql>) {
     let mut b = Builder {
         holding: holding.at(now_ms),
         ..Builder::default()
     };
-    b.push("SELECT id, project, type, status, snooze FROM issues WHERE archived = 0");
+    b.push("SELECT id, project, type, status, snooze_ms, ");
+    snoozed_now(&mut b);
+    b.push(" AS snoozed FROM issues WHERE archived = 0");
     for condition in &todo.conditions {
         b.push(" AND ");
         condition_sql(&mut b, condition);
@@ -234,11 +227,6 @@ pub(crate) fn ready(
     b.push(")");
     b.push(" AND NOT ");
     gated(&mut b);
-    b.push(match queue {
-        Queue::Ready => " AND NOT ",
-        Queue::Snoozed => " AND ",
-    });
-    snoozed_now(&mut b);
     // Each candidate's own blockers by `links_by_dst`, each looked up by id:
     // listing every open Issue first cost most of the query at 10,000 Issues.
     // The innermost `issues` is its own scope, so the conditions' bare column

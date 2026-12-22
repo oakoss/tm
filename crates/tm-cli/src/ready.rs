@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::snooze::Snooze;
 use tm_core::{Actor, ProjectId};
-use tm_store::{IssueView, Member, Shortlist, Store};
+use tm_store::{IssueView, Member, Shortlist, Snoozed, Store};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -87,8 +87,7 @@ pub(crate) struct Snoozes {
 }
 
 impl Snoozes {
-    pub(crate) fn read(store: &Store, project: Option<ProjectId>) -> Result<Self, CliError> {
-        let snoozed = store.snoozed_in(project)?;
+    pub(crate) fn of(store: &Store, snoozed: Snoozed) -> Result<Self, CliError> {
         let next = match snoozed.next {
             Some((id, until_ms)) => {
                 let key = store.issue(id)?.and_then(|view| view.key);
@@ -129,7 +128,9 @@ impl Queue {
         limit: Option<usize>,
         project: Option<ProjectId>,
     ) -> Result<Self, CliError> {
-        let mut ready = store.ready_in(project)?;
+        let queue = store.queue_in(project)?;
+        let snoozed = Snoozes::of(store, queue.snoozed)?;
+        let mut ready = store.unblocking(queue.ready)?;
         let total = ready.len();
         ready.truncate(limit.unwrap_or(total));
         let ids: Vec<Uuid> = ready.iter().map(|ready| ready.issue).collect();
@@ -150,7 +151,6 @@ impl Queue {
         }
         let projects = project_keys(store, &views)?;
         let on = shortlists_of(store, &views)?;
-        let snoozed = Snoozes::read(store, project)?;
         Ok(Self {
             total,
             views,

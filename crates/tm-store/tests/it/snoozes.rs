@@ -7,12 +7,12 @@ use tm_core::filter::Context;
 use tm_core::gate::Gate;
 use tm_core::snooze::{FIELD, Snooze};
 use tm_core::{Change, Hlc};
-use tm_store::{Draft, Store, StoreError};
+use tm_store::{Draft, Queue, Store, StoreError};
 use uuid::Uuid;
 
 use crate::support::{
-    ManualClock, TempDir, claude, draft, field, insert_acked, jace, new_issue, open, remote_op,
-    set_field, unpassed,
+    ManualClock, OTHER, TempDir, claude, draft, field, insert_acked, jace, new_issue, open,
+    remote_op, set_field, unpassed,
 };
 
 const AT_5_000: &str = "1970-01-01T00:00:05Z";
@@ -58,11 +58,13 @@ fn only_what_a_snooze_alone_keeps_out_counts_as_snoozed_from_the_queue() {
     );
     write(&mut store, gated, FIELD, json!("1970-01-01T00:00:03Z"));
     assert_eq!(ready(&store), [free]);
-    let counted = store.snoozed_in(None).unwrap();
+    let counted = store.queue_in(None).unwrap().snoozed;
     assert_eq!((counted.total, counted.next), (3, Some((sooner, 5_000))));
+    let elsewhere = store.queue_in(Some(OTHER)).unwrap();
+    assert_eq!(elsewhere, Queue::default(), "another Project's queue");
 
     clock.set(5_000);
-    let counted = store.snoozed_in(None).unwrap();
+    let counted = store.queue_in(None).unwrap().snoozed;
     assert_eq!((counted.total, counted.next), (2, Some((later, 9_000))));
     assert!(!ready(&store).contains(&gated), "its Gate still holds");
     clock.set(8_000);

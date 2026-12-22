@@ -213,7 +213,8 @@ fn gather(
     let mut active = store.find("category:active", Context { me: None })?;
     let active_total = active.len();
     active.truncate(ACTIVE_SHOWN);
-    let (ready, total, passed) = ready_queue(store, project, ready_shown)?;
+    let queue = store.queue_in(project)?;
+    let (ready, total, passed) = ready_shown_of(store, queue.ready, ready_shown)?;
     let ids: Vec<Uuid> = claims
         .held
         .iter()
@@ -237,7 +238,7 @@ fn gather(
         claimed,
         active: (active, active_total),
         ready: (ready, total, passed),
-        snoozed: Snoozes::read(store, project)?,
+        snoozed: Snoozes::of(store, queue.snoozed)?,
         projects,
     })
 }
@@ -396,15 +397,14 @@ fn waiting_section(
     json!({ "on": human, "issues": issues })
 }
 
-/// The first `shown` ready Issues, how many are ready and how many of those
+/// The first `shown` of `ready`, how many are ready and how many of those
 /// are on a Short-list, which are passed over: a list holds them for its
 /// Actors, and the session's own lists show above.
-fn ready_queue(
+fn ready_shown_of(
     store: &Store,
-    project: Option<ProjectId>,
+    ready: Vec<Uuid>,
     shown: usize,
 ) -> Result<(Vec<Uuid>, usize, usize), CliError> {
-    let ready = store.ready_ids_in(project)?;
     let total = ready.len();
     let listed: HashSet<Uuid> = store
         .find("has:shortlist", Context { me: None })?

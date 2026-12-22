@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
-use tm_core::snooze::Snooze;
 use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
@@ -20,8 +19,15 @@ pub struct Ready {
     pub via: BTreeMap<Uuid, String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queue {
+    /// In [`Store::ready`]'s order.
+    pub ready: Vec<Uuid>,
+    pub snoozed: Snoozed,
+}
+
 /// The Issues that would be ready but for a snooze.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Snoozed {
     pub total: usize,
     /// The first to come back at a time, and when.
@@ -50,8 +56,17 @@ impl Store {
     /// As [`Store::ready`].
     pub fn ready_in(&self, project: Option<ProjectId>) -> Result<Vec<Ready>, StoreError> {
         // One read, so what each unblocks is judged on the queue's own state.
+        self.read(|store| store.unblocking(store.queue_in(project)?.ready))
+    }
+
+    /// `ready`, a [`Queue`]'s, each with what it unblocks; call it in the same
+    /// [`Store::read`] as the queue.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ready`].
+    pub fn unblocking(&self, ready: Vec<Uuid>) -> Result<Vec<Ready>, StoreError> {
         self.read(|store| {
-            let ready = store.ready_ids_in(project)?;
             let blocks = store.blocks_between_open()?;
             let mut blockers: HashMap<Uuid, usize> = HashMap::new();
             for (_, dst) in blocks.keys() {
@@ -80,38 +95,13 @@ impl Store {
         })
     }
 
-    /// [`Store::ready_in`]'s Issues in its order, without what each unblocks,
-    /// which takes reading every `blocks` Link between open Issues.
+    /// [`Store::ready_in`]'s queue without what each Issue unblocks, which
+    /// takes reading every `blocks` Link between open Issues.
     ///
     /// # Errors
     ///
     /// As [`Store::ready`].
-    pub fn ready_ids_in(&self, project: Option<ProjectId>) -> Result<Vec<Uuid>, StoreError> {
-        let ready = self.queued(project, query::Queue::Ready)?;
-        Ok(ready.into_iter().map(|(id, _)| id).collect())
-    }
-
-    /// What only its snooze keeps out of [`Store::ready_in`]'s queue.
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::ready`].
-    pub fn snoozed_in(&self, project: Option<ProjectId>) -> Result<Snoozed, StoreError> {
-        let snoozed = self.queued(project, query::Queue::Snoozed)?;
-        Ok(Snoozed {
-            total: snoozed.len(),
-            next: (snoozed.into_iter())
-                .filter_map(|(id, until_ms)| Some((id, until_ms?)))
-                .min_by_key(|(_, until_ms)| *until_ms),
-        })
-    }
-
-    /// `queue`'s Issues in order, each with when a snooze until a time ends.
-    fn queued(
-        &self,
-        project: Option<ProjectId>,
-        queue: query::Queue,
-    ) -> Result<Vec<(Uuid, Option<i64>)>, StoreError> {
+    pub fn queue_in(&self, project: Option<ProjectId>) -> Result<Queue, StoreError> {
         let now_ms = self.utc_ms()?;
         self.read(|store| {
             let category = |filter: &str| {
@@ -130,10 +120,10 @@ impl Store {
             }
             let open = category(OPEN)?;
             let holding = store.schemes.holding()?;
-            let (sql, params) = query::ready(&todo, &open, holding, (queue, now_ms));
+            let (sql, params) = query::ready(&todo, &open, holding, now_ms);
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
-            let mut ready = Vec::new();
+            let mut queue = Queue::default();
             // Each Project's Scheme as Issues are labelled with it, looked up once.
             let mut schemes: HashMap<ProjectId, &Scheme> = HashMap::new();
             while let Some(row) = rows.next()? {
@@ -148,20 +138,27 @@ impl Store {
                     scheme
                 };
                 // Workflow transitions are no column, so these are judged as read.
-                if !crate::membership::cannot_start_as(
+                if crate::membership::cannot_start_as(
                     scheme,
                     issue_type.as_deref(),
                     status.as_deref(),
                 ) {
-                    let snooze: Option<String> = row.get("snooze")?;
-                    let until_ms = match snooze.as_deref().and_then(Snooze::parse) {
-                        Some(Snooze::Until(until_ms)) => Some(until_ms),
-                        Some(Snooze::Activity) | None => None,
-                    };
-                    ready.push((uuid_from(&row.get::<_, Vec<u8>>("id")?)?, until_ms));
+                    continue;
+                }
+                let id = uuid_from(&row.get::<_, Vec<u8>>("id")?)?;
+                if !row.get::<_, bool>("snoozed")? {
+                    queue.ready.push(id);
+                    continue;
+                }
+                let snoozed = &mut queue.snoozed;
+                snoozed.total += 1;
+                if let Some(until_ms) = row.get::<_, Option<i64>>("snooze_ms")?
+                    && snoozed.next.is_none_or(|(_, first)| until_ms < first)
+                {
+                    snoozed.next = Some((id, until_ms));
                 }
             }
-            Ok(ready)
+            Ok(queue)
         })
     }
 
@@ -312,7 +309,7 @@ mod tests {
             &resolve("category:todo"),
             &resolve(OPEN),
             store.schemes.holding().unwrap(),
-            (query::Queue::Ready, 0),
+            0,
         );
         let plan: Vec<String> = store
             .conn

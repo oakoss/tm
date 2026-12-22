@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use tm_core::Actor;
 
-use crate::support::{Scratch, initialized, text, tm};
+use crate::support::{Scratch, initialized, jace, text, tm};
 
 struct Repo {
     scratch: Scratch,
@@ -96,6 +96,25 @@ fn a_comment_ends_a_snooze_until_activity() {
         shown.contains("\nsnooze: ended, was until its next activity\n"),
         "{shown}"
     );
+    assert_eq!(repo.json(&["show", "TM-1"])["data"]["snoozed"], false);
+    assert!(!repo.run(&["list"]).contains("[snoozed"));
+    let listed = repo.json(&["list"])["data"]["issues"][0].clone();
+    assert_eq!(listed.get("snoozed"), None, "{listed}");
+}
+
+#[test]
+fn a_date_is_its_start_in_local_time() {
+    let repo = Repo::with(&["t"]);
+    let out = jace(
+        &repo.scratch,
+        &repo.dir,
+        &["--json", "defer", "TM-1", "--until", "2099-01-05"],
+    )
+    .env("TZ", "America/Chicago")
+    .output()
+    .unwrap();
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["data"]["snooze"], "2099-01-05T06:00:00Z", "{said}");
 }
 
 #[test]
