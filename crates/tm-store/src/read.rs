@@ -135,9 +135,15 @@ impl IssueView {
     /// leave one that still has the field.
     #[must_use]
     pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
-        let snooze = self.stored_snooze()?;
-        (snooze.holds(now_ms, self.active_since_snooze) && self.in_todo() && !self.archived())
-            .then_some(snooze)
+        self.unended_snooze(now_ms).filter(|_| !self.archived())
+    }
+
+    /// [`IssueView::snoozed`], archived or not: archiving suspends a snooze
+    /// without ending it.
+    #[must_use]
+    pub fn unended_snooze(&self, now_ms: i64) -> Option<Snooze> {
+        self.stored_snooze()
+            .filter(|snooze| snooze.holds(now_ms, self.active_since_snooze) && self.in_todo())
     }
 
     /// The snooze a record carries: one activity ended would hold again where

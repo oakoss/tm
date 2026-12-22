@@ -103,6 +103,18 @@ fn a_comment_ends_a_snooze_until_activity() {
 }
 
 #[test]
+fn archiving_suspends_a_snooze_without_ending_it() {
+    let repo = Repo::with(&["t"]);
+    repo.run(&["defer", "TM-1", "--until", "2099-01-05T12:00:00Z"]);
+    repo.run(&["edit", "TM-1", "--set", "archived=true"]);
+    let shown = repo.run(&["show", "TM-1"]);
+    assert!(shown.contains("\nsnooze: until 2099-01-05 "), "{shown}");
+    assert_eq!(repo.json(&["show", "TM-1"])["data"]["snoozed"], false);
+    repo.run(&["edit", "TM-1", "--set", "archived=false"]);
+    assert_eq!(repo.json(&["show", "TM-1"])["data"]["snoozed"], true);
+}
+
+#[test]
 fn a_date_is_its_start_in_local_time() {
     let repo = Repo::with(&["t"]);
     let out = jace(

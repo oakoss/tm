@@ -172,7 +172,9 @@ pub(crate) fn render_with(
     for (field, value) in fields.iter().filter(|(field, _)| *field != "title") {
         match (field.as_str(), value.as_str()) {
             (PLAN, Some(plan)) => write_plan(&mut text, &name, plan),
-            (snooze::FIELD, Some(stored)) => write_snooze(&mut text, stored, snoozed),
+            (snooze::FIELD, Some(stored)) => {
+                write_snooze(&mut text, stored, view.unended_snooze(now_ms).is_none());
+            }
             _ => write_field(&mut text, scheme, field, value, referred.get(field)),
         }
         if field == "status" && !moves.is_empty() {
@@ -252,9 +254,9 @@ fn write_plan(text: &mut String, name: &str, plan: &str) {
 }
 
 /// The snooze `stored`, which stays on the Issue once it has ended.
-fn write_snooze(text: &mut String, stored: &str, holds: bool) {
+fn write_snooze(text: &mut String, stored: &str, ended: bool) {
     if let Some(snooze) = Snooze::parse(stored) {
-        let verb = if holds { "" } else { "ended, was " };
+        let verb = if ended { "ended, was " } else { "" };
         let _ = writeln!(text, "snooze: {verb}{}", crate::output::snooze_end(snooze));
     }
 }
