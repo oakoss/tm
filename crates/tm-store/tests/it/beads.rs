@@ -358,17 +358,21 @@ fn a_bead_with_no_owner_is_reported_and_closed_by_its_creator() {
 
 #[test]
 fn a_label_the_bead_already_holds_is_not_added_twice() {
-    let dir = TempDir::new();
-    let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000));
-    let input = lines(
-        &[json!({"id": "b-1", "title": "one", "issue_type": "feature",
-                               "labels": ["Beads-Type:feature"]})],
-    );
-    let imported = import(&mut store, &input).unwrap();
-    assert_eq!(
-        labels(&store, issue(&imported, "b-1")),
-        ["Beads-Type:feature"]
-    );
+    let mut storyless = tm_core::Scheme::built_in();
+    storyless.types.retain(|known| known.id != "story");
+    for scheme in [tm_core::Scheme::built_in(), storyless] {
+        let dir = TempDir::new();
+        let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000)).with_scheme(scheme);
+        let input = lines(
+            &[json!({"id": "b-1", "title": "one", "issue_type": "feature",
+                                   "labels": ["Beads-Type:feature"]})],
+        );
+        let imported = import(&mut store, &input).unwrap();
+        assert_eq!(
+            labels(&store, issue(&imported, "b-1")),
+            ["Beads-Type:feature"]
+        );
+    }
 }
 
 #[test]
@@ -470,6 +474,90 @@ fn a_status_lands_on_the_first_of_its_category_in_the_types_workflow() {
             .all(|record| record.batches.is_empty()),
         "{again:?}"
     );
+}
+
+#[test]
+fn a_type_the_scheme_lacks_becomes_task_or_its_first_type_and_keeps_its_name_as_a_label() {
+    let input = lines(&[
+        json!({"id": "b-1", "title": "a", "issue_type": "feature"}),
+        json!({"id": "b-2", "title": "b", "issue_type": "spike", "status": "closed"}),
+        json!({"id": "b-3", "title": "c", "issue_type": "bug"}),
+        json!({"id": "b-4", "title": "d", "issue_type": "decision"}),
+    ]);
+    for (kept, types) in [
+        (vec!["epic", "task", "bug"], ["task", "task", "bug", "task"]),
+        (vec!["epic", "bug"], ["bug", "bug", "bug", "bug"]),
+        (vec!["epic"], ["epic", "epic", "epic", "epic"]),
+    ] {
+        let mut scheme = renamed_statuses();
+        scheme
+            .types
+            .retain(|known| kept.contains(&known.id.as_str()));
+        let dir = TempDir::new();
+        let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000)).with_scheme(scheme);
+        let imported = import(&mut store, &input).unwrap();
+        let ids = ["b-1", "b-2", "b-3", "b-4"].map(|id| issue(&imported, id));
+        assert_eq!(
+            ids.map(|id| field(&store, id, "type")),
+            types.map(Value::from)
+        );
+        let closed = if types[1] == "task" {
+            "shipped"
+        } else {
+            "done"
+        };
+        assert_eq!(field(&store, ids[1], "status"), closed, "by its new type");
+        assert_eq!(labels(&store, ids[0]), ["beads-type:feature"]);
+        assert_eq!(labels(&store, ids[1]), ["beads-type:spike"]);
+        assert_eq!(labels(&store, ids[3]), ["beads-type:decision"]);
+        let bug: &[&str] = if types[2] == "bug" {
+            &[]
+        } else {
+            &["beads-type:bug"]
+        };
+        assert_eq!(labels(&store, ids[2]), bug);
+
+        let again = import(&mut store, &input).unwrap().imported;
+        let wrote = |record: &tm_store::RecordOutcome| !record.batches.is_empty();
+        assert!(!again.records.iter().any(wrote), "{again:?}");
+    }
+}
+
+#[test]
+fn a_type_follows_the_scheme_when_it_changes_between_imports() {
+    let mut minimal = tm_core::Scheme::built_in();
+    minimal
+        .types
+        .retain(|known| ["epic", "task", "bug"].contains(&known.id.as_str()));
+    // A label of the person's own does not stand in for the type's.
+    let input = lines(&[json!({"id": "b-1", "title": "a", "issue_type": "spike",
+                               "labels": ["beads-type:custom"]})]);
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000));
+    for (scheme, issue_type, held) in [
+        (
+            tm_core::Scheme::built_in(),
+            "spike",
+            vec!["beads-type:custom"],
+        ),
+        (
+            minimal,
+            "task",
+            vec!["beads-type:custom", "beads-type:spike"],
+        ),
+        (
+            tm_core::Scheme::built_in(),
+            "spike",
+            vec!["beads-type:custom"],
+        ),
+    ] {
+        store = store.with_scheme(scheme);
+        let imported = import(&mut store, &input).unwrap();
+        assert_eq!(imported.imported.records[0].conflicts, []);
+        let id = issue(&imported, "b-1");
+        assert_eq!(field(&store, id, "type"), issue_type);
+        assert_eq!(labels(&store, id), held);
+    }
 }
 
 #[test]

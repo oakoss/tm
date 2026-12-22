@@ -391,6 +391,29 @@ fn html_entities_an_agent_wrote_are_decoded_and_other_ampersands_kept() {
 }
 
 #[test]
+fn a_sub_task_becomes_a_task_where_the_scheme_has_none_and_keeps_its_parent() {
+    let mut scheme = tm_core::Scheme::built_in();
+    scheme.types.retain(|known| known.id != "sub_task");
+    let dir = TempDir::new();
+    let path = trekker(&dir);
+    let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000)).with_scheme(scheme);
+    let imported = import(&mut store, &path).unwrap();
+    let relabelled: Vec<_> = (imported.imported.records.iter())
+        .map(|record| store.issue(record.issue).unwrap().unwrap())
+        .filter(|view| {
+            view.sets
+                .get("labels")
+                .is_some_and(|labels| labels.contains_key("trekker-type:sub_task"))
+        })
+        .collect();
+    assert_eq!(relabelled.len(), 4, "{relabelled:?}");
+    for view in relabelled {
+        assert_eq!(view.fields["type"], "task");
+        assert!(view.fields.contains_key("parent"), "{view:?}");
+    }
+}
+
+#[test]
 fn each_status_lands_on_the_first_of_its_category_in_a_renamed_workflow() {
     use tm_core::scheme::{Category, Status, Transitions, Workflow};
     let status = |id: &str, category| Status {

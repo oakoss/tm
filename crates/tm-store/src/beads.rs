@@ -113,7 +113,7 @@ impl Store {
         mut export: BeadsExport,
         runner: &Actor,
     ) -> Result<BeadsImported, StoreError> {
-        place_statuses(&self.conn, &self.schemes, &mut export.issues)?;
+        fit_scheme(&self.conn, &self.schemes, "beads", &mut export.issues)?;
         let imported = self.write_records(&Parsed::issues(export.issues), runner)?;
         Ok(BeadsImported {
             imported,
@@ -321,13 +321,13 @@ fn tm_type(kind: &str) -> &str {
     }
 }
 
-/// Moves each record's Status, an id of the default Workflow, to the first
-/// Status of its category in the Workflow its type has in its Project's
-/// Scheme. One whose Workflow has none keeps the id, which the write refuses
-/// naming it.
-pub(crate) fn place_statuses(
+/// Fits each record from `system`, its type and Status ids of the default
+/// Scheme, to its Project's Scheme. A Status whose category the type's
+/// Workflow lacks keeps its id, which the write refuses naming it.
+pub(crate) fn fit_scheme(
     conn: &Connection,
     schemes: &Schemes,
+    system: &str,
     issues: &mut [(usize, IssueRecord)],
 ) -> Result<(), StoreError> {
     let built_in = Scheme::built_in();
@@ -336,9 +336,24 @@ pub(crate) fn place_statuses(
     };
     for (_, issue) in issues {
         let scheme = schemes.of_key(conn, &issue.project)?;
-        let (Some(issue_type), Some(status)) = (&issue.issue_type, &mut issue.status) else {
+        let (Some(issue_type), Some(status)) = (&mut issue.issue_type, &mut issue.status) else {
             continue;
         };
+        if scheme.issue_type(issue_type).is_none()
+            && let Some(fallback) = fallback(scheme)
+        {
+            let prefix = format!("{system}-type:");
+            // A beads type tm mapped already is labelled with its own name.
+            let named = |label: &String| {
+                (label.trim().to_lowercase())
+                    .strip_prefix(&prefix)
+                    .is_some_and(|kind| tm_type(kind) == issue_type)
+            };
+            if !issue.labels.iter().any(named) {
+                add_label(&mut issue.labels, format!("{prefix}{issue_type}"));
+            }
+            fallback.clone_into(issue_type);
+        }
         let Some(category) = default.status(status).map(|status| status.category) else {
             continue;
         };
@@ -350,6 +365,16 @@ pub(crate) fn place_statuses(
         }
     }
     Ok(())
+}
+
+/// The type an import gives an Issue whose own `scheme` lacks: task, else the
+/// first that is not epic, which holds other work rather than being it.
+fn fallback(scheme: &Scheme) -> Option<&str> {
+    let ids = || scheme.types.iter().map(|known| known.id.as_str());
+    ids()
+        .find(|id| *id == "task")
+        .or_else(|| ids().find(|id| *id != "epic"))
+        .or_else(|| ids().next())
 }
 
 /// beads' Statuses as the default Workflow's; blocking is derived from
