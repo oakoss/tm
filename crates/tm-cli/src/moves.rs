@@ -426,7 +426,8 @@ fn status(workflow: &Workflow, issue_type: &str, target: &str) -> Result<String,
     }
     let category = Category::ALL
         .into_iter()
-        .find(|category| category.id().eq_ignore_ascii_case(target));
+        .find(|category| category.id().eq_ignore_ascii_case(target))
+        .filter(|category| workflow.of_category(*category).next().is_some());
     let allowed: Vec<String> = match category {
         Some(category) => workflow
             .of_category(category)
