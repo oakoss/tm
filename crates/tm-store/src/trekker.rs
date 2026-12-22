@@ -9,7 +9,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row};
 use serde::Serialize;
 use tm_core::{Actor, entities, link};
 
-use crate::beads::{add_label, place_statuses};
+use crate::beads::{add_label, fit_scheme};
 use crate::import::Parsed;
 use crate::record::{CommentRecord, IssueRecord, LinkRecord};
 use crate::{RecordsImported, Store, StoreError};
@@ -88,7 +88,7 @@ impl Store {
         runner: &Actor,
     ) -> Result<TrekkerImported, StoreError> {
         let mut export = read_trekker(path, project)?;
-        place_statuses(&self.conn, &self.schemes, &mut export.issues)?;
+        fit_scheme(&self.conn, &self.schemes, "trekker", &mut export.issues)?;
         let imported = self.write_records(&Parsed::issues(export.issues), runner)?;
         Ok(TrekkerImported {
             imported,
