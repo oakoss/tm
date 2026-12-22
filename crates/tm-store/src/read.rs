@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::scheme::{Category, FieldType, PRIORITY_RANKS, Scheme, WAITING_ON, Workflow};
+use tm_core::snooze::{self, Snooze};
 use tm_core::violation::{self, Held, Violation};
 use uuid::Uuid;
 
@@ -31,6 +32,9 @@ pub struct IssueView {
     /// How it breaks its Project's Scheme; it stays editable all the same.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<Violation>,
+    /// What [`IssueView::snoozed`] judges the `snooze` field by.
+    #[serde(skip)]
+    pub snooze_ms: Option<i64>,
 }
 
 /// An Issue as text names it: its Key, else its id.
@@ -127,6 +131,18 @@ impl IssueView {
         scheme.workflow(self.issue_type()?)
     }
 
+    /// The snooze that still holds at `now_ms`, as `is:snoozed` judges it;
+    /// `None` once the Issue is started, finished or archived, as a merge can
+    /// leave one that still has the field.
+    #[must_use]
+    pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
+        let snooze = Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)?;
+        let open = matches!(self.category, Some(Category::Todo | Category::Triage))
+            && self.fields.get("archived") != Some(&json!(true));
+        let updated_ms = self.fields.get("updated")?.as_i64()?;
+        (open && snooze.holds(now_ms, self.snooze_ms?, updated_ms)).then_some(snooze)
+    }
+
     /// Whom the Issue's open question waits on, set by `tm ask`.
     #[must_use]
     pub fn waiting_on(&self) -> Option<&str> {
@@ -196,7 +212,7 @@ fn issues_by<'s>(
         // it without (ADR 0016).
         "SELECT i.id, i.project, i.type, i.title, i.description, i.status, i.priority,
                 i.assignee, i.reporter, i.parent_id, i.archived, i.created_ms, i.updated_ms,
-                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank)
+                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank), i.snooze, i.snooze_ms
          FROM issues i
          LEFT JOIN shortlists l
            ON l.id = i.shortlist AND l.deleted = 0 AND l.project = i.project
@@ -312,6 +328,9 @@ fn built_in<'s>(
         fields.insert("shortlist".into(), json!(uuid_from(&list)?.to_string()));
         fields.insert("shortlist_rank".into(), json!(row.get::<_, String>(14)?));
     }
+    if let Some(snooze) = row.get::<_, Option<String>>(15)? {
+        fields.insert(snooze::FIELD.into(), json!(snooze));
+    }
     Ok(IssueView {
         id,
         key: None,
@@ -320,6 +339,7 @@ fn built_in<'s>(
         fields,
         sets: BTreeMap::new(),
         violations: Vec::new(),
+        snooze_ms: row.get(16)?,
     })
 }
 

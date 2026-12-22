@@ -479,6 +479,7 @@ mod tests {
             violations: vec![Violation::MissingField {
                 field: "title".into(),
             }],
+            snooze_ms: None,
         };
         let projects = HashMap::from([(project, Some("TM".to_owned()))]);
         let written = serde_json::to_string(&IssueJson::of(&view, &projects)).unwrap();

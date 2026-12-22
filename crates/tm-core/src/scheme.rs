@@ -99,6 +99,8 @@ pub enum FieldType {
     Shortlist,
     /// An ordering key from [`crate::rank`].
     Rank,
+    /// A [`crate::snooze::Snooze`].
+    Snooze,
 }
 
 impl FieldType {
@@ -514,6 +516,7 @@ impl Scheme {
             Field::builtin("archived", "Archived", T::Boolean),
             Field::builtin("shortlist", "Short-list", T::Shortlist),
             Field::builtin("shortlist_rank", "Short-list rank", T::Rank),
+            Field::builtin(crate::snooze::FIELD, "Snooze", T::Snooze),
             Field::builtin("created", "Created", T::Datetime).derived(),
             Field::builtin("updated", "Updated", T::Datetime).derived(),
             // A Scheme field, not a column, so export carries it in `fields`.

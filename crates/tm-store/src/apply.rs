@@ -16,6 +16,7 @@ use tm_core::op::{
     ClaimAction, OpError,
 };
 use tm_core::scheme::{WAITING_ON, priority_rank};
+use tm_core::snooze::{self, Snooze};
 use tm_core::{Change, Hlc, Op, ProjectId, Subject, link};
 use uuid::Uuid;
 
@@ -361,6 +362,19 @@ fn set_value(
             return derive_waiting_on(tx, op.subject);
         }
         write_target(tx, op.subject, field, target)?;
+        if field == snooze::FIELD {
+            let ms = value
+                .as_str()
+                .and_then(Snooze::parse)
+                .map(|snooze| match snooze {
+                    Snooze::Until(until_ms) => until_ms,
+                    Snooze::Activity => op.utc_ms,
+                });
+            tx.execute(
+                "UPDATE issues SET snooze_ms = ?1 WHERE id = ?2",
+                params![ms, op.subject.as_bytes()],
+            )?;
+        }
     }
     Ok(())
 }
@@ -794,9 +808,25 @@ fn target(field: &str, value: &Json) -> Result<Target, StoreError> {
         ("shortlist_rank", Json::String(_)) => return Err(invalid("is not a rank")),
         ("shortlist", Json::Null) => Target::Column("shortlist", SqlValue::Null),
         ("shortlist_rank", Json::Null) => Target::Column("shortlist_rank", SqlValue::Null),
+        (snooze::FIELD, Json::String(text)) if Snooze::parse(text).is_some() => {
+            Target::Column(snooze::FIELD, SqlValue::Text(text.clone()))
+        }
+        (snooze::FIELD, Json::String(_)) => {
+            return Err(invalid("is neither an RFC 3339 time nor activity"));
+        }
+        (snooze::FIELD, Json::Null) => Target::Column(snooze::FIELD, SqlValue::Null),
         (
-            "type" | "title" | "description" | "status" | "assignee" | "priority" | "parent"
-            | "archived" | "shortlist" | "shortlist_rank",
+            "type"
+            | "title"
+            | "description"
+            | "status"
+            | "assignee"
+            | "priority"
+            | "parent"
+            | "archived"
+            | "shortlist"
+            | "shortlist_rank"
+            | snooze::FIELD,
             _,
         ) => return Err(invalid("has the wrong value type")),
         ("key" | "reporter" | "agent" | "claim" | "labels" | "created" | "updated", _) => {

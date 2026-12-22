@@ -750,7 +750,11 @@ fn can_be_required(field: &Field) -> bool {
     !field.derived
         && !matches!(
             field.name.as_str(),
-            "archived" | "shortlist" | "shortlist_rank" | tm_core::scheme::WAITING_ON
+            "archived"
+                | "shortlist"
+                | "shortlist_rank"
+                | tm_core::snooze::FIELD
+                | tm_core::scheme::WAITING_ON
         )
 }
 

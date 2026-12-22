@@ -374,7 +374,8 @@ fn scheme_field(def: &Field) -> Filterable {
         | FieldType::Status
         | FieldType::Priority
         | FieldType::Shortlist
-        | FieldType::Rank => (Kind::Later("this field type", Some(value())), None),
+        | FieldType::Rank
+        | FieldType::Snooze => (Kind::Later("this field type", Some(value())), None),
     };
     Filterable { name, kind, sort }
 }

@@ -34,6 +34,7 @@ mod schemes;
 mod session;
 mod shortlist;
 mod snapshot;
+mod snooze;
 mod trekker;
 mod undo;
 mod validate;
@@ -2194,6 +2195,7 @@ fn write_drafts(
             }
             cleared = true;
             pending.extend(shortlist::clearing(tx, schemes, &ops, &was_finished)?);
+            pending.extend(snooze::clearing(tx, schemes, &ops)?);
             continue;
         };
         let scheme = schemes.of_in(tx, draft.project)?;

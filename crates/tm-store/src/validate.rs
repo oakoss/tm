@@ -1060,6 +1060,9 @@ fn check_value(
             }
             Ok(None)
         }
+        (FieldType::Snooze, Value::String(text)) => tm_core::snooze::Snooze::parse(text)
+            .map(|_| None)
+            .ok_or_else(|| invalid(def, "is neither an RFC 3339 time nor activity", [])),
         (FieldType::Version | FieldType::Url, Value::String(text)) => shaped(def, text),
         (FieldType::Date, Value::String(date)) if is_date(date) => Ok(None),
         (FieldType::Date, Value::String(_)) => {

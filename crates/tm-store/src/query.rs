@@ -227,6 +227,8 @@ pub(crate) fn ready(
     b.push(")");
     b.push(" AND NOT ");
     gated(&mut b);
+    b.push(" AND NOT ");
+    snoozed(&mut b);
     // Each candidate's own blockers by `links_by_dst`, each looked up by id:
     // listing every open Issue first cost most of the query at 10,000 Issues.
     // The innermost `issues` is its own scope, so the conditions' bare column
@@ -622,6 +624,17 @@ fn gated(b: &mut Builder) {
     );
     b.param(Sql::Integer(b.holding.now_ms));
     b.push("))");
+}
+
+/// 1 while the Issue's snooze holds, as [`tm_core::snooze::Snooze::holds`]
+/// judges it, else 0, never null, so it can be negated.
+fn snoozed(b: &mut Builder) {
+    b.push(
+        "coalesce(CASE snooze WHEN 'activity' THEN updated_ms <= snooze_ms \
+         ELSE snooze_ms > ",
+    );
+    b.param(Sql::Integer(b.holding.now_ms));
+    b.push(" END, 0)");
 }
 
 /// `[NOT] (0 OR …)`.

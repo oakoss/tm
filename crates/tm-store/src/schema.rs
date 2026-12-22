@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 28;
+pub(crate) const PROJECTION_VERSION: i64 = 29;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -246,7 +246,10 @@ CREATE TABLE issues (
   created_ms INTEGER NOT NULL,
   updated_ms INTEGER NOT NULL,
   shortlist BLOB,
-  shortlist_rank TEXT
+  shortlist_rank TEXT,
+  snooze TEXT,
+  -- When a snooze until a time ends, or when one until activity was set.
+  snooze_ms INTEGER
 ) STRICT;
 
 CREATE INDEX issues_by_status ON issues (type, status);
