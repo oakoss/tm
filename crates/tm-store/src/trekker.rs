@@ -347,6 +347,7 @@ impl Item {
             updated_by: None,
             labels,
             archived: false,
+            snooze: None,
             parent: parent_task
                 .or(epic)
                 .map(|parent| format!("{SOURCE}{parent}")),

@@ -34,6 +34,7 @@ mod renewals;
 mod sessions;
 mod shortlists;
 mod snapshot;
+mod snoozes;
 mod support;
 mod trekker;
 mod undo;

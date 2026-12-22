@@ -38,6 +38,7 @@ pub enum PassedOver {
     Waiting,
     /// A Gate holds it back (ADR 0023).
     Gated,
+    Snoozed,
     /// Its Workflow has active Statuses but allows none from its Status.
     CannotStart,
     /// Its first active Status requires fields it lacks.
@@ -441,6 +442,9 @@ pub(crate) fn passed_over(
         .any(|gate| gate.holds && matches!(gate.gate, tm_core::gate::Gate::Timer { .. }))
     {
         passed_over.push(PassedOver::Gated);
+    }
+    if view.snoozed(now_ms).is_some() {
+        passed_over.push(PassedOver::Snoozed);
     }
     if cannot_start(scheme, view) {
         passed_over.push(PassedOver::CannotStart);

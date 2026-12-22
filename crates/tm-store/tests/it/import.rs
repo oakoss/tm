@@ -3,13 +3,13 @@
 
 use serde_json::{Value, json};
 use tm_core::Change;
-use tm_store::{RecordsImported, Store, StoreError};
+use tm_store::{Place, RecordsImported, Store, StoreError};
 use uuid::Uuid;
 
 use tm_core::Hlc;
 
 use crate::support::{
-    self, IMPORT_START, ManualClock, TempDir, draft, field, insert_acked, jace, meanwhile,
+    self, IMPORT_START, ManualClock, PROJECT, TempDir, draft, field, insert_acked, jace, meanwhile,
     new_issue, open, remote_op, set_field, unpassed,
 };
 
@@ -226,6 +226,215 @@ fn an_issue_reference_reaches_a_later_line_and_round_trips() {
     let dropped = import(&mut store, &lines).unwrap();
     assert_eq!(issue(&dropped, "beads:a.1"), child);
     assert_eq!(field(&store, child, "found_in"), None);
+}
+
+#[test]
+fn a_snooze_that_still_holds_round_trips_and_one_activity_ended_does_not() {
+    const UNTIL: &str = "2031-01-01T00:00:00Z";
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_900_000_000_000);
+    let mut store = store(&dir, &clock);
+    let [timed, active, ended] = [(); 3].map(|()| new_issue(&mut store));
+    store.link(&jace(), "blocks", active, timed).unwrap();
+    let (list, _) = store
+        .create_shortlist(&jace(), PROJECT, "docs", &["codex".to_owned()], None)
+        .unwrap();
+    store
+        .shortlist_add(&jace(), list, &[active], Place::End)
+        .unwrap();
+    let mut write = |issue, change| {
+        clock.advance(1_000);
+        unpassed(store.append(draft(issue, change)).unwrap());
+    };
+    let comment = || Change::Comment { body: "c".into() };
+    write(active, comment());
+    write(timed, set_field("snooze", json!(UNTIL)));
+    write(timed, comment());
+    write(active, set_field("snooze", json!("activity")));
+    write(ended, set_field("snooze", json!("activity")));
+    write(ended, comment());
+
+    let mut out = Vec::new();
+    store.export(&mut out, 1).unwrap();
+    let before = ops(&store);
+    let own = store.import_records(&mut out.as_slice(), &jace()).unwrap();
+    assert_eq!(ops(&store), before, "its own export writes nothing");
+    assert!(own.records.iter().all(|record| record.conflicts.is_empty()));
+
+    let other = TempDir::new();
+    clock.advance(5_000);
+    let mut elsewhere = open(&other.db(), &clock);
+    elsewhere.set_workspace_id(Uuid::now_v7()).unwrap();
+    let copied = elsewhere
+        .import_records(&mut out.as_slice(), &jace())
+        .unwrap();
+    let held = |issue: Uuid| {
+        let here = self::issue(&copied, &format!("tm:{issue}"));
+        let view = elsewhere.issue(here).unwrap().unwrap();
+        let snooze = view.snoozed(elsewhere.utc_ms().unwrap());
+        snooze.map(|snooze| snooze.to_string())
+    };
+    assert_eq!(held(timed).as_deref(), Some(UNTIL));
+    assert_eq!(held(active).as_deref(), Some("activity"));
+    assert_eq!(held(ended), None);
+}
+
+/// An import's own writes do not end an unchanged `activity`; a person's
+/// comment before the import does.
+#[test]
+fn a_reimport_ends_no_snooze_its_record_still_gives() {
+    for commented in [false, true] {
+        let dir = TempDir::new();
+        let clock = ManualClock::at(1_900_000_000_000);
+        let mut store = store(&dir, &clock);
+        let mut lines = vec![records()[1].clone()];
+        lines[0]["snooze"] = json!("activity");
+        let issue = import(&mut store, &lines).unwrap().records[0].issue;
+        clock.advance(1_000);
+        if commented {
+            let comment = Change::Comment { body: "c".into() };
+            unpassed(store.append(draft(issue, comment)).unwrap());
+        }
+        lines[0]["title"] = json!("renamed at the source");
+        lines[0]["checks"] = json!([{"id": "k1", "text": "t", "done": true}]);
+        let outcome = import(&mut store, &lines).unwrap();
+        assert_eq!(outcome.records[0].conflicts, []);
+        let view = store.issue(issue).unwrap().unwrap();
+        let held = view.snoozed(store.utc_ms().unwrap()).is_some();
+        assert_eq!(held, !commented);
+
+        let before = ops(&store);
+        import(&mut store, &lines).unwrap();
+        assert_eq!(ops(&store), before, "a third import has nothing to write");
+    }
+}
+
+/// The rename is activity, written before the snooze is compared.
+#[test]
+fn a_rename_beside_it_changes_no_snoozes_comparison() {
+    const T1: &str = "2031-01-01T00:00:00Z";
+    const T2: &str = "2032-01-01T00:00:00Z";
+    const T3: &str = "2033-01-01T00:00:00Z";
+    let snooze = |value: &str| Some(("snooze", value.to_owned()));
+    let start = || Some(("status", "in_progress".to_owned()));
+    // The source's snooze, what tm changed, the source's next snooze, the
+    // snooze tm ends with, and how many conflicts say so.
+    for (first, tm, next, kept, conflicts) in [
+        (T1, snooze("activity"), Some(T1), Some("activity"), 0),
+        (T1, snooze("activity"), Some(T2), Some("activity"), 1),
+        (T1, snooze(T3), Some(T1), Some(T3), 0),
+        (T1, start(), Some(T1), None, 0),
+        (T1, start(), None, None, 0),
+        ("activity", None, Some(T1), Some(T1), 0),
+        ("activity", None, None, None, 0),
+    ] {
+        let case = format!("{first}, then {tm:?}, then {next:?}");
+        let dir = TempDir::new();
+        let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+        let mut lines = vec![records()[1].clone()];
+        lines[0]["snooze"] = json!(first);
+        let issue = import(&mut store, &lines).unwrap().records[0].issue;
+        if let Some((name, value)) = tm {
+            let change = set_field(name, json!(value));
+            unpassed(store.append(draft(issue, change)).unwrap());
+        }
+        lines[0]["title"] = json!("renamed at the source");
+        let record = lines[0].as_object_mut().unwrap();
+        record.remove("snooze");
+        record.extend(next.map(|next| ("snooze".to_owned(), json!(next))));
+        let outcome = import(&mut store, &lines).unwrap();
+        let stored = field(&store, issue, "snooze");
+        assert_eq!(stored, kept.map(|kept| json!(kept)), "{case}");
+        assert_eq!(outcome.records[0].conflicts.len(), conflicts, "{case}");
+    }
+}
+
+/// Another record's Link and a refused import's leftovers are the import's
+/// own writes too.
+#[test]
+fn no_import_ends_a_snooze_a_record_still_gives() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let mut lines = vec![records()[1].clone(), records()[1].clone()];
+    lines[0]["snooze"] = json!("activity");
+    lines[1]["source"] = json!("beads:b");
+    let issue = import(&mut store, &lines).unwrap().records[0].issue;
+    let held = |store: &Store| {
+        let view = store.issue(issue).unwrap().unwrap();
+        view.snoozed(store.utc_ms().unwrap()).is_some()
+    };
+    lines[1]["links"] = json!([{"type": "relates_to", "target": "beads:a"}]);
+    import(&mut store, &lines).unwrap();
+    assert!(held(&store), "a Link another record gives");
+
+    lines[0]["title"] = json!("renamed at the source");
+    lines[1]["parent"] = json!("beads:missing");
+    import(&mut store, &lines).unwrap_err();
+    assert!(!held(&store), "the refusal came after the rename");
+    lines[1].as_object_mut().unwrap().remove("parent");
+    import(&mut store, &lines).unwrap();
+    assert!(held(&store), "the corrected file finishes it");
+}
+
+#[test]
+fn a_snooze_the_source_adds_to_work_tm_started_is_a_conflict() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let mut lines = vec![records()[1].clone()];
+    let issue = import(&mut store, &lines).unwrap().records[0].issue;
+    let start = draft(issue, set_field("status", json!("in_progress")));
+    unpassed(store.append(start).unwrap());
+    lines[0]["snooze"] = json!("2031-01-01T00:00:00Z");
+    let before = ops(&store);
+    let outcome = import(&mut store, &lines).unwrap();
+    assert_eq!(ops(&store), before);
+    let conflicts = &outcome.records[0].conflicts;
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert_eq!(conflicts[0].reason, Some("only todo work is snoozed"));
+}
+
+#[test]
+fn a_snooze_written_with_an_offset_compares_as_the_time_it_is() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let mut line = records()[1].clone();
+    line["snooze"] = json!("2031-01-01T00:00:00+02:00");
+    let issue = import(&mut store, &[line.clone()]).unwrap().records[0].issue;
+    let stored = field(&store, issue, "snooze");
+    assert_eq!(stored, Some(json!("2030-12-31T22:00:00Z")));
+    line["snooze"] = json!("2030-12-31T22:00:00Z");
+    let again = import(&mut store, &[line]).unwrap();
+    assert_eq!(again.records[0].conflicts, []);
+    assert_eq!(again.records[0].batches, Vec::<Uuid>::new());
+}
+
+#[test]
+fn a_record_without_a_snooze_leaves_tms_and_one_that_drops_its_own_clears_it() {
+    let dir = TempDir::new();
+    let mut store = store(&dir, &ManualClock::at(1_900_000_000_000));
+    let mut lines = vec![records()[1].clone()];
+    let parent = import(&mut store, &lines).unwrap().records[0].issue;
+    let snooze = draft(parent, set_field("snooze", json!("activity")));
+    let snoozed = unpassed(store.append(snooze).unwrap()).op_id;
+    let again = import(&mut store, &lines).unwrap();
+    assert_eq!(again.records[0].conflicts, []);
+    assert_eq!(field(&store, parent, "snooze"), Some(json!("activity")));
+    let held = |store: &Store| {
+        let view = store.issue(parent).unwrap().unwrap();
+        view.snoozed(store.utc_ms().unwrap()).is_some()
+    };
+    assert!(held(&store));
+    lines[0]["comments"] = json!([{"id": "c1", "actor": "ana", "body": "news"}]);
+    import(&mut store, &lines).unwrap();
+    assert!(!held(&store), "a comment from the source is activity");
+    unpassed(store.undo(&jace(), snoozed).unwrap().1);
+
+    lines[0]["snooze"] = json!("2031-01-01T00:00:00Z");
+    import(&mut store, &lines).unwrap();
+    assert!(field(&store, parent, "snooze").is_some());
+    lines[0].as_object_mut().unwrap().remove("snooze");
+    import(&mut store, &lines).unwrap();
+    assert_eq!(field(&store, parent, "snooze"), None);
 }
 
 #[test]
@@ -519,6 +728,10 @@ fn a_record_that_cannot_say_what_it_means_is_refused() {
         (json!({"fields": {"title": "shadow"}}), "title"),
         (json!({"fields": {"waiting_on": "kim"}}), "waiting_on"),
         (json!({"labels": ["Backend", "backend"]}), "labels"),
+        (json!({"snooze": "activity", "status": "bogus"}), "status"),
+        (json!({"snooze": "soon"}), "snooze"),
+        (json!({"snooze": "activity", "status": "done"}), "snooze"),
+        (json!({"snooze": "activity", "status": "triage"}), "snooze"),
         (
             json!({"links": [{"type": "a/b", "target": "beads:z"}]}),
             "links",
@@ -528,8 +741,13 @@ fn a_record_that_cannot_say_what_it_means_is_refused() {
         for (key, value) in change.as_object().unwrap() {
             record[key] = value.clone();
         }
+        let before = ops(&store);
         let reason = refusal(&mut store, record);
         assert!(reason.starts_with(field), "{field}: {reason}");
+        // Snoozes are written last, when a refusal would leave the rest.
+        if field == "snooze" {
+            assert_eq!(ops(&store), before, "{reason}");
+        }
     }
 
     let mut repeated = base;

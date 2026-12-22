@@ -12,10 +12,10 @@ use serde_json::Value as Json;
 use tm_core::gate::Gate;
 use tm_core::notification::Site;
 use tm_core::op::{
-    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
-    ClaimAction, OpError,
+    CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD, OpError,
 };
 use tm_core::scheme::{WAITING_ON, priority_rank};
+use tm_core::snooze::{self, Snooze};
 use tm_core::{Change, Hlc, Op, ProjectId, Subject, link};
 use uuid::Uuid;
 
@@ -178,7 +178,7 @@ pub(crate) fn apply(
             if let Some(lost) = crate::claim::apply(tx, op, &action)? {
                 return Ok(Some(lost));
             }
-            if matches!(action, ClaimAction::Renew { .. }) {
+            if crate::snooze::is_renewal(&action) {
                 return Ok(None);
             }
         }
@@ -208,8 +208,13 @@ pub(crate) fn apply(
     }
     // Every operation counts as activity, comments included.
     tx.execute(
-        "UPDATE issues SET updated_ms = max(updated_ms, ?1) WHERE id = ?2",
-        params![op.utc_ms, op.subject.as_bytes()],
+        "UPDATE issues SET updated_ms = max(updated_ms, ?1), active_hlc = max(active_hlc, ?2)
+         WHERE id = ?3",
+        params![
+            op.utc_ms,
+            sql_int(version.rank().0.raw())?,
+            op.subject.as_bytes()
+        ],
     )?;
     Ok(None)
 }
@@ -361,6 +366,20 @@ fn set_value(
             return derive_waiting_on(tx, op.subject);
         }
         write_target(tx, op.subject, field, target)?;
+        if field == snooze::FIELD {
+            let until_ms = match value.as_str().and_then(Snooze::parse) {
+                Some(Snooze::Until(until_ms)) => Some(until_ms),
+                Some(Snooze::Activity) | None => None,
+            };
+            tx.execute(
+                "UPDATE issues SET snooze_ms = ?1, snooze_hlc = ?2 WHERE id = ?3",
+                params![
+                    until_ms,
+                    sql_int(version.rank().0.raw())?,
+                    op.subject.as_bytes()
+                ],
+            )?;
+        }
     }
     Ok(())
 }
@@ -794,9 +813,25 @@ fn target(field: &str, value: &Json) -> Result<Target, StoreError> {
         ("shortlist_rank", Json::String(_)) => return Err(invalid("is not a rank")),
         ("shortlist", Json::Null) => Target::Column("shortlist", SqlValue::Null),
         ("shortlist_rank", Json::Null) => Target::Column("shortlist_rank", SqlValue::Null),
+        (snooze::FIELD, Json::String(text)) if Snooze::parse(text).is_some() => {
+            Target::Column(snooze::FIELD, SqlValue::Text(text.clone()))
+        }
+        (snooze::FIELD, Json::String(_)) => {
+            return Err(invalid("is neither an RFC 3339 time nor activity"));
+        }
+        (snooze::FIELD, Json::Null) => Target::Column(snooze::FIELD, SqlValue::Null),
         (
-            "type" | "title" | "description" | "status" | "assignee" | "priority" | "parent"
-            | "archived" | "shortlist" | "shortlist_rank",
+            "type"
+            | "title"
+            | "description"
+            | "status"
+            | "assignee"
+            | "priority"
+            | "parent"
+            | "archived"
+            | "shortlist"
+            | "shortlist_rank"
+            | snooze::FIELD,
             _,
         ) => return Err(invalid("has the wrong value type")),
         ("key" | "reporter" | "agent" | "claim" | "labels" | "created" | "updated", _) => {

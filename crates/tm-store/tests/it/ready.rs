@@ -439,7 +439,7 @@ fn an_issue_its_workflow_cannot_start_leaves_the_queue_and_its_ids() {
     let dir = TempDir::new();
     let mut store = open(&dir.db(), &ManualClock::at(1_000));
     let issue = new_issue(&mut store);
-    assert_eq!(store.ready_ids_in(None).unwrap(), [issue]);
+    assert_eq!(store.queue_in(None).unwrap().ready, [issue]);
 
     // todo leads only to cancelled, so no active Status can be reached.
     let mut stuck = scheme();
@@ -447,7 +447,7 @@ fn an_issue_its_workflow_cannot_start_leaves_the_queue_and_its_ids() {
         [("todo".to_owned(), vec!["cancelled".to_owned()])].into(),
     );
     let store = store.with_scheme(stuck);
-    assert_eq!(store.ready_ids_in(None).unwrap(), Vec::<Uuid>::new());
+    assert_eq!(store.queue_in(None).unwrap().ready, Vec::<Uuid>::new());
     assert_eq!(queue(&store), Vec::<Uuid>::new());
 }
 
@@ -463,11 +463,11 @@ fn a_project_renamed_to_a_key_awaiting_its_scheme_is_judged_by_it() {
     let schemes = tm_store::Schemes::new(base.clone(), base, BTreeMap::default(), unheld);
     let mut store = open(&dir.db(), &ManualClock::at(1_000)).with_schemes(schemes);
     let issue = new_issue(&mut store);
-    assert_eq!(store.ready_ids_in(None).unwrap(), [issue]);
+    assert_eq!(store.queue_in(None).unwrap().ready, [issue]);
 
     store
         .rename_project(&jace(), PROJECT, Some("KERN"), None)
         .unwrap();
-    assert_eq!(store.ready_ids_in(None).unwrap(), Vec::<Uuid>::new());
+    assert_eq!(store.queue_in(None).unwrap().ready, Vec::<Uuid>::new());
     assert_eq!(queue(&store), Vec::<Uuid>::new());
 }

@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::scheme::{Category, FieldType, PRIORITY_RANKS, Scheme, WAITING_ON, Workflow};
+use tm_core::snooze::{self, Snooze};
 use tm_core::violation::{self, Held, Violation};
 use uuid::Uuid;
 
@@ -31,6 +32,8 @@ pub struct IssueView {
     /// How it breaks its Project's Scheme; it stays editable all the same.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<Violation>,
+    #[serde(skip)]
+    pub active_since_snooze: bool,
 }
 
 /// An Issue as text names it: its Key, else its id.
@@ -127,6 +130,41 @@ impl IssueView {
         scheme.workflow(self.issue_type()?)
     }
 
+    /// The snooze that still holds at `now_ms`, as `is:snoozed` judges it;
+    /// `None` once the Issue is started, finished or archived, as a merge can
+    /// leave one that still has the field.
+    #[must_use]
+    pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
+        self.unended_snooze(now_ms).filter(|_| !self.archived())
+    }
+
+    /// [`IssueView::snoozed`], archived or not: archiving suspends a snooze
+    /// without ending it.
+    #[must_use]
+    pub fn unended_snooze(&self, now_ms: i64) -> Option<Snooze> {
+        self.stored_snooze()
+            .filter(|snooze| snooze.holds(now_ms, self.active_since_snooze) && self.in_todo())
+    }
+
+    /// The snooze a record carries: one activity ended would hold again where
+    /// it is imported, while one until a time ends there by itself.
+    pub(crate) fn snooze_to_export(&self) -> Option<Snooze> {
+        let ended = |snooze: &Snooze| *snooze == Snooze::Activity && self.active_since_snooze;
+        (self.stored_snooze()).filter(|snooze| self.in_todo() && !ended(snooze))
+    }
+
+    fn stored_snooze(&self) -> Option<Snooze> {
+        Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)
+    }
+
+    pub(crate) fn in_todo(&self) -> bool {
+        self.category == Some(Category::Todo)
+    }
+
+    pub(crate) fn archived(&self) -> bool {
+        self.fields.get("archived") == Some(&json!(true))
+    }
+
     /// Whom the Issue's open question waits on, set by `tm ask`.
     #[must_use]
     pub fn waiting_on(&self) -> Option<&str> {
@@ -196,7 +234,8 @@ fn issues_by<'s>(
         // it without (ADR 0016).
         "SELECT i.id, i.project, i.type, i.title, i.description, i.status, i.priority,
                 i.assignee, i.reporter, i.parent_id, i.archived, i.created_ms, i.updated_ms,
-                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank)
+                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank), i.snooze,
+                coalesce(i.active_hlc > i.snooze_hlc, 0)
          FROM issues i
          LEFT JOIN shortlists l
            ON l.id = i.shortlist AND l.deleted = 0 AND l.project = i.project
@@ -312,6 +351,9 @@ fn built_in<'s>(
         fields.insert("shortlist".into(), json!(uuid_from(&list)?.to_string()));
         fields.insert("shortlist_rank".into(), json!(row.get::<_, String>(14)?));
     }
+    if let Some(snooze) = row.get::<_, Option<String>>(15)? {
+        fields.insert(snooze::FIELD.into(), json!(snooze));
+    }
     Ok(IssueView {
         id,
         key: None,
@@ -320,6 +362,7 @@ fn built_in<'s>(
         fields,
         sets: BTreeMap::new(),
         violations: Vec::new(),
+        active_since_snooze: row.get(16)?,
     })
 }
 

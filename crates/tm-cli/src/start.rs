@@ -174,8 +174,13 @@ pub(crate) fn report(
         text.push_str(&claimed);
         release
     });
-    for change in &begun.changes {
-        if let Change::SetField { field, value, .. } = change {
+    // The store ends the snooze, so only the operations say so.
+    let unsnoozed = (ops.iter())
+        .filter(|op| op.subject == id)
+        .filter_map(|op| op.change().ok())
+        .filter(|change| change.field() == Some(tm_core::snooze::FIELD));
+    for change in begun.changes.iter().cloned().chain(unsnoozed) {
+        if let Change::SetField { field, value, .. } = &change {
             let before = issue.fields.get(field).cloned().unwrap_or(Value::Null);
             let line = edit::summary(&Changed {
                 field: field.clone(),

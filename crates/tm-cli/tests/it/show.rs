@@ -323,6 +323,7 @@ fn show_gives_an_issues_fields_parent_labels_and_claim() {
           }
         },
         "shortlist": null,
+        "snoozed": false,
         "version": 11,
         "violations": []
       },

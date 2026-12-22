@@ -28,6 +28,15 @@ Short-lists
                              work through, each member marked when it waits
   Change a list only when your human asks.
 
+Put work off
+  tm defer KEY --until 3d    snoozes a todo Issue: it leaves the ready
+                             queue until then (a duration, YYYY-MM-DD
+                             or an RFC 3339 time), or with --until-activity
+                             until its next comment or change; starting it
+                             ends the snooze
+  tm defer KEY --clear       ends it early
+  tm list is:snoozed         what is put off, and until when
+
 Start
   tm start KEY               when work starts, not when it ends: an Agent
                              claims the Issue, it moves to in_progress, and

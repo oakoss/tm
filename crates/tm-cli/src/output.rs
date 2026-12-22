@@ -148,7 +148,14 @@ pub(crate) fn span(ms: i64) -> String {
     }
 }
 
-/// An instant in this machine's time zone, to the minute.
+/// When `snooze` ends, as in "snoozed until …".
+pub(crate) fn snooze_end(snooze: tm_core::snooze::Snooze) -> String {
+    match snooze {
+        tm_core::snooze::Snooze::Until(until_ms) => format!("until {}", local_time(until_ms)),
+        tm_core::snooze::Snooze::Activity => "until its next activity".into(),
+    }
+}
+
 /// What `gate` waits for, as in "a Gate until …".
 pub(crate) fn gate_wait(gate: &tm_core::gate::Gate) -> String {
     match gate {
@@ -157,6 +164,7 @@ pub(crate) fn gate_wait(gate: &tm_core::gate::Gate) -> String {
     }
 }
 
+/// An instant in this machine's time zone, to the minute.
 pub(crate) fn local_time(utc_ms: i64) -> String {
     jiff::Timestamp::from_millisecond(utc_ms).map_or_else(
         |_| utc_ms.to_string(),

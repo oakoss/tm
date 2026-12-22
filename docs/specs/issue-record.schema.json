@@ -43,6 +43,10 @@
     },
     "labels": { "type": "array", "items": { "type": "string" } },
     "archived": { "type": "boolean" },
+    "snooze": {
+      "description": "Until when it is out of the ready queue: RFC 3339, or `activity` for its next comment or change. Only on a todo Issue.",
+      "type": "string"
+    },
     "parent": { "description": "A reference.", "type": "string" },
     "links": {
       "description": "Outward Links only.",

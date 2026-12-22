@@ -319,33 +319,40 @@ pub(crate) fn clearing(
     let mut drafts = Vec::new();
     for (issue, cause) in issues {
         let (project, fields) = held(tx, issue)?;
-        let writer = match &cause.on_behalf_of {
-            Some(human) => Actor::agent(&cause.actor, human),
-            None => Actor::human(&cause.actor),
-        };
-        let provenance = cause.source.as_ref().map(|source| Provenance {
-            source: source.clone(),
-            at: WallTime {
-                utc_ms: cause.utc_ms,
-                offset_min: cause.offset_min,
-            },
-        });
-        drafts.extend(fields.into_iter().map(|field| {
-            let draft = Draft {
-                actor: writer.clone(),
-                project,
-                subject: issue,
-                change: Change::SetField {
-                    field: field.into(),
-                    label: String::new(),
-                    value: serde_json::Value::Null,
-                    value_label: None,
-                },
-            };
-            (draft, provenance.clone())
-        }));
+        drafts.extend(
+            fields
+                .into_iter()
+                .map(|field| cleared(cause, (project, issue), field)),
+        );
     }
     Ok(drafts)
+}
+
+/// The write that clears `field` as part of what `cause` did, by its writer
+/// and with its source.
+pub(crate) fn cleared(
+    cause: &Op,
+    (project, issue): (ProjectId, Uuid),
+    field: &str,
+) -> (Draft, Option<Provenance>) {
+    let actor = match &cause.on_behalf_of {
+        Some(human) => Actor::agent(&cause.actor, human),
+        None => Actor::human(&cause.actor),
+    };
+    let provenance = cause.source.as_ref().map(|source| Provenance {
+        source: source.clone(),
+        at: WallTime {
+            utc_ms: cause.utc_ms,
+            offset_min: cause.offset_min,
+        },
+    });
+    let draft = Draft {
+        actor,
+        project,
+        subject: issue,
+        change: crate::set(field, serde_json::Value::Null),
+    };
+    (draft, provenance)
 }
 
 /// Whether `issue` is in a done or cancelled Status of `scheme`, its

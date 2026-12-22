@@ -53,6 +53,9 @@ pub struct IssueRecord {
     pub labels: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub archived: bool,
+    /// When its snooze ends: RFC 3339, or `activity` while that still holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// Outward Links only, as each is filed under its source (ADR 0009).
@@ -301,6 +304,7 @@ fn issue_record(
     view: IssueView,
     shortlist: Option<MemberRecord>,
 ) -> Result<IssueRecord, StoreError> {
+    let snooze = view.snooze_to_export().map(|snooze| snooze.to_string());
     let IssueView {
         id,
         key,
@@ -337,6 +341,7 @@ fn issue_record(
     // Membership is `shortlist`, its place by position rather than rank.
     fields.remove("shortlist");
     fields.remove("shortlist_rank");
+    fields.remove(tm_core::snooze::FIELD);
     // A record carries no question, so it carries no wait on one either.
     fields.remove(WAITING_ON);
     // What is left are the Scheme fields.
@@ -391,6 +396,7 @@ fn issue_record(
         updated_by: None,
         labels,
         archived,
+        snooze,
         parent,
         links,
         comments,
@@ -487,6 +493,7 @@ mod tests {
             updated_by: text("u"),
             labels: vec!["l".into()],
             archived: true,
+            snooze: text("activity"),
             parent: text("x:0"),
             links: vec![link.clone()],
             comments: vec![comment.clone()],

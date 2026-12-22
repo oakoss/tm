@@ -19,6 +19,21 @@ pub struct Ready {
     pub via: BTreeMap<Uuid, String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Queue {
+    /// In [`Store::ready`]'s order.
+    pub ready: Vec<Uuid>,
+    pub snoozed: Snoozed,
+}
+
+/// The Issues that would be ready but for a snooze.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Snoozed {
+    pub total: usize,
+    /// The first to come back at a time, and when.
+    pub next: Option<(Uuid, i64)>,
+}
+
 impl Store {
     /// Unarchived Issues in the todo category that no unlapsed Claim holds,
     /// no open Issue blocks and whose Workflow lets them start, most urgent
@@ -41,8 +56,17 @@ impl Store {
     /// As [`Store::ready`].
     pub fn ready_in(&self, project: Option<ProjectId>) -> Result<Vec<Ready>, StoreError> {
         // One read, so what each unblocks is judged on the queue's own state.
+        self.read(|store| store.unblocking(store.queue_in(project)?.ready))
+    }
+
+    /// `ready`, a [`Queue`]'s, each with what it unblocks; call it in the same
+    /// [`Store::read`] as the queue.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ready`].
+    pub fn unblocking(&self, ready: Vec<Uuid>) -> Result<Vec<Ready>, StoreError> {
         self.read(|store| {
-            let ready = store.ready_ids_in(project)?;
             let blocks = store.blocks_between_open()?;
             let mut blockers: HashMap<Uuid, usize> = HashMap::new();
             for (_, dst) in blocks.keys() {
@@ -71,13 +95,13 @@ impl Store {
         })
     }
 
-    /// [`Store::ready_in`]'s Issues in its order, without what each unblocks,
-    /// which takes reading every `blocks` Link between open Issues.
+    /// [`Store::ready_in`]'s queue without what each Issue unblocks, which
+    /// takes reading every `blocks` Link between open Issues.
     ///
     /// # Errors
     ///
     /// As [`Store::ready`].
-    pub fn ready_ids_in(&self, project: Option<ProjectId>) -> Result<Vec<Uuid>, StoreError> {
+    pub fn queue_in(&self, project: Option<ProjectId>) -> Result<Queue, StoreError> {
         let now_ms = self.utc_ms()?;
         self.read(|store| {
             let category = |filter: &str| {
@@ -99,7 +123,7 @@ impl Store {
             let (sql, params) = query::ready(&todo, &open, holding, now_ms);
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
-            let mut ready = Vec::new();
+            let mut queue = Queue::default();
             // Each Project's Scheme as Issues are labelled with it, looked up once.
             let mut schemes: HashMap<ProjectId, &Scheme> = HashMap::new();
             while let Some(row) = rows.next()? {
@@ -114,15 +138,27 @@ impl Store {
                     scheme
                 };
                 // Workflow transitions are no column, so these are judged as read.
-                if !crate::membership::cannot_start_as(
+                if crate::membership::cannot_start_as(
                     scheme,
                     issue_type.as_deref(),
                     status.as_deref(),
                 ) {
-                    ready.push(uuid_from(&row.get::<_, Vec<u8>>("id")?)?);
+                    continue;
+                }
+                let id = uuid_from(&row.get::<_, Vec<u8>>("id")?)?;
+                if !row.get::<_, bool>("snoozed")? {
+                    queue.ready.push(id);
+                    continue;
+                }
+                let snoozed = &mut queue.snoozed;
+                snoozed.total += 1;
+                if let Some(until_ms) = row.get::<_, Option<i64>>("snooze_ms")?
+                    && snoozed.next.is_none_or(|(_, first)| until_ms < first)
+                {
+                    snoozed.next = Some((id, until_ms));
                 }
             }
-            Ok(ready)
+            Ok(queue)
         })
     }
 

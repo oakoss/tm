@@ -200,10 +200,8 @@ pub(crate) fn compile(resolved: &Resolved, holding: Holding) -> (String, Vec<Sql
     (b.sql, b.params)
 }
 
-/// The ready queue's ids: `todo`'s Issues, unarchived, held by no Claim
-/// unlapsed at `now_ms`, waiting on no one and held by no Gate open then, that
-/// no Issue matching `open` holds back through a `holding` Link type, most
-/// urgent first and then oldest.
+/// [`crate::Store::ready`]'s queue among `todo`, with what only a snooze
+/// keeps out of it marked `snoozed`.
 pub(crate) fn ready(
     todo: &Resolved,
     open: &Resolved,
@@ -214,7 +212,9 @@ pub(crate) fn ready(
         holding: holding.at(now_ms),
         ..Builder::default()
     };
-    b.push("SELECT id, project, type, status FROM issues WHERE archived = 0");
+    b.push("SELECT id, project, type, status, snooze_ms, ");
+    snoozed_now(&mut b);
+    b.push(" AS snoozed FROM issues WHERE archived = 0");
     for condition in &todo.conditions {
         b.push(" AND ");
         condition_sql(&mut b, condition);
@@ -430,9 +430,21 @@ fn condition_sql(b: &mut Builder, condition: &Condition) {
         Condition::Is {
             blocked,
             blocking,
+            snoozed,
             open,
             negated,
-        } => is_sql(b, (*blocked, *blocking), open, *negated),
+        } => {
+            b.push(if *negated { "NOT (0" } else { "(0" });
+            is_sql(b, (*blocked, *blocking), open);
+            if let Some(unstarted) = snoozed {
+                b.push(" OR (");
+                snoozed_now(b);
+                b.push(" AND id IN ");
+                open_ids(b, unstarted);
+                b.push(")");
+            }
+            b.push(")");
+        }
         Condition::Category {
             scopes,
             include_unknown,
@@ -624,9 +636,19 @@ fn gated(b: &mut Builder) {
     b.push("))");
 }
 
-/// `[NOT] (0 OR …)`.
-fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
-    b.push(if negated { "NOT (0" } else { "(0" });
+/// 1 while the Issue's snooze holds, as [`tm_core::snooze::Snooze::holds`]
+/// judges it, else 0, never null, so it can be negated.
+fn snoozed_now(b: &mut Builder) {
+    b.push(
+        "coalesce(CASE snooze WHEN 'activity' THEN active_hlc <= snooze_hlc \
+         ELSE snooze_ms > ",
+    );
+    b.param(Sql::Integer(b.holding.now_ms));
+    b.push(" END, 0)");
+}
+
+/// ` OR …` for each of `blocked` and `blocking` asked.
+fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition]) {
     if blocked {
         b.push(" OR ((");
         gated(b);
@@ -661,7 +683,6 @@ fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition]
             }
         }
     }
-    b.push(")");
 }
 
 /// `id [NOT] IN (SELECT end FROM links WHERE type IN (types) …)`. Both ends

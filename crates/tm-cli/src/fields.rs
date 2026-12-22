@@ -14,14 +14,15 @@ use crate::error::CliError;
 use crate::here::Here;
 
 /// Refuses the fields only their own commands write: Short-list membership,
-/// whose ranks only `tm shortlist` chooses, and who an Issue waits on, which
-/// comes with its question.
+/// whose ranks only `tm shortlist` chooses, who an Issue waits on, which
+/// comes with its question, and its snooze.
 pub(crate) fn not_owned(field: &str) -> Result<(), String> {
     match field {
         "shortlist" | "shortlist_rank" => {
             Err("put an Issue on a Short-list with tm shortlist add, move or remove".into())
         }
         WAITING_ON => Err("tm ask and tm answer change who an Issue waits on".into()),
+        tm_core::snooze::FIELD => Err("snooze an Issue with tm defer".into()),
         _ => Ok(()),
     }
 }

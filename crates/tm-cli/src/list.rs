@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::error::CliError;
 use crate::here::{self, Here};
 use crate::identity;
-use crate::output::{Output, gate_wait, printable};
+use crate::output::{Output, gate_wait, printable, snooze_end};
 
 pub(crate) fn run(
     filter: &[String],
@@ -44,6 +44,7 @@ fn list(
     json: bool,
 ) -> Result<Output, CliError> {
     let filter = open_unless_named(&filter.join(" "), all);
+    let now_ms = here.store.utc_ms()?;
     let (total, views, projects, (blockers, gates)) = here.store.read(|store| {
         let ids = find(here, &filter)?;
         let shown = &ids[..limit.map_or(ids.len(), |limit| limit.min(ids.len()))];
@@ -63,6 +64,7 @@ fn list(
                 let mut issue = IssueJson::of(view, &projects);
                 issue.blocked_by = blockers.get(&view.id).map(Vec::as_slice);
                 issue.gated_by = gates.get(&view.id).map(Vec::as_slice);
+                issue.snoozed = view.snoozed(now_ms).is_some();
                 issue
             })
             .collect();
@@ -70,6 +72,7 @@ fn list(
         return Listed {
             issues,
             shortlists,
+            snoozed: None,
             total,
         }
         .output();
@@ -94,6 +97,9 @@ fn list(
             .collect();
         if !holders.is_empty() {
             let _ = write!(text, "  [blocked by {}]", holders.join(", "));
+        }
+        if let Some(snooze) = view.snoozed(now_ms) {
+            let _ = write!(text, "  [snoozed {}]", snooze_end(snooze));
         }
         text.push('\n');
     }
@@ -335,6 +341,9 @@ pub(crate) struct IssueJson<'a> {
     key: &'a Option<String>,
     project: Option<&'a Option<String>>,
     sets: &'a BTreeMap<String, BTreeMap<String, String>>,
+    /// Only `tm list` marks a snoozed Issue.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) snoozed: bool,
     /// Only `tm ready` gives what each Issue would unblock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unblocks: Option<&'a [Named]>,
@@ -356,6 +365,7 @@ impl<'a> IssueJson<'a> {
             key: &view.key,
             project: projects.get(&view.project),
             sets: &view.sets,
+            snoozed: false,
             unblocks: None,
             violations: &view.violations,
         }
@@ -379,6 +389,9 @@ pub(crate) struct Listed<'a> {
     /// Only `tm ready` leads with the session's Short-lists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shortlists: Option<Vec<Value>>,
+    /// Only `tm ready` counts what a snooze keeps out of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) snoozed: Option<Value>,
     pub(crate) total: usize,
 }
 
@@ -479,6 +492,7 @@ mod tests {
             violations: vec![Violation::MissingField {
                 field: "title".into(),
             }],
+            active_since_snooze: false,
         };
         let projects = HashMap::from([(project, Some("TM".to_owned()))]);
         let written = serde_json::to_string(&IssueJson::of(&view, &projects)).unwrap();

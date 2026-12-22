@@ -742,6 +742,7 @@ mod tests {
             fields: std::collections::BTreeMap::from([("type".into(), json!("task"))]),
             sets: std::collections::BTreeMap::new(),
             violations: Vec::new(),
+            active_since_snooze: false,
         };
         let missing = Violation::MissingField {
             field: "status".into(),

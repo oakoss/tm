@@ -283,6 +283,10 @@ expression: doc
         }
       ],
       "on_shortlists": 2,
+      "snoozed": {
+        "next": null,
+        "total": 0
+      },
       "total": 8
     },
     "scheme": {

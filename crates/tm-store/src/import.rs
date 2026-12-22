@@ -17,8 +17,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tm_core::op::{CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENTS_FIELD};
-use tm_core::scheme::{FieldType, WAITING_ON};
-use tm_core::{Actor, Change, Op, ProjectId, Scheme, link};
+use tm_core::scheme::{Category, FieldType, WAITING_ON};
+use tm_core::{Actor, Change, Op, ProjectId, Scheme, link, snooze};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
@@ -41,8 +41,9 @@ const SCALARS: [&str; 7] = [
 ];
 
 /// Fields an import writes that are compared elsewhere, or not by value.
-const NOT_VALUES: [&str; 6] = [
+const NOT_VALUES: [&str; 7] = [
     "parent",
+    snooze::FIELD,
     link::FIELD,
     "comments",
     "claim",
@@ -297,6 +298,12 @@ impl Store {
             (runner, now),
             &mut project_batches,
         )?;
+        for (index, (line, record)) in parsed.issues.iter().enumerate() {
+            if let Err(cause) = self.import_snooze(record, &mut records[index], (runner, now)) {
+                let done = (project_batches.as_slice(), records.as_slice());
+                return Err(refused(*line, &record.source, cause, done));
+            }
+        }
         Ok(RecordsImported {
             projects,
             shortlists,
@@ -390,6 +397,27 @@ impl Store {
         let ops = self.write_plan(&planned, issue, |conn| plan(conn).map(Some))?;
         outcome.batches.extend(ops.first().map(|op| op.op_id));
         outcome.written.extend(planned.written);
+        Ok(())
+    }
+
+    fn import_snooze(
+        &mut self,
+        record: &IssueRecord,
+        outcome: &mut RecordOutcome,
+        (runner, now): (&Actor, WallTime),
+    ) -> Result<(), StoreError> {
+        let (issue, created) = (outcome.issue, outcome.created);
+        let schemes = self.schemes.clone();
+        let plan = |conn: &Connection| {
+            let writer = Writer::of(record, created, runner, now)?;
+            let scheme = schemes.of_issue(conn, issue)?;
+            snooze_plan(conn, scheme, record, issue, &writer)
+        };
+        let planned = plan(&self.conn)?;
+        let ops = self.write_plan(&planned, issue, |conn| plan(conn).map(Some))?;
+        outcome.batches.extend(ops.first().map(|op| op.op_id));
+        outcome.written.extend(planned.written);
+        outcome.conflicts.extend(planned.conflicts);
         Ok(())
     }
 
@@ -603,6 +631,23 @@ pub(crate) fn repeated_check(record: &IssueRecord) -> Option<&str> {
 
 /// What a record gets wrong on its own, refused before anything is written.
 fn check_record(scheme: &Scheme, record: &IssueRecord) -> Result<(), StoreError> {
+    if let (Some(_), Some(issue_type), Some(status)) =
+        (&record.snooze, &record.issue_type, &record.status)
+        && scheme
+            .category(issue_type, status)
+            .is_some_and(|category| category != Category::Todo)
+    {
+        return Err(crate::snooze::not_todo(status));
+    }
+    if let Some(text) = &record.snooze
+        && snooze::Snooze::parse(text).is_none()
+    {
+        return Err(StoreError::Invalid {
+            field: snooze::FIELD.into(),
+            reason: "is neither an RFC 3339 time nor activity".into(),
+            valid: Vec::new(),
+        });
+    }
     for (name, value) in &record.fields {
         let invalid = |reason: &str| StoreError::Invalid {
             field: name.clone(),
@@ -755,6 +800,7 @@ fn wanted(record: &IssueRecord, field: &str) -> Value {
         "priority" => text(&record.priority),
         "assignee" => text(&record.assignee),
         "archived" => Value::Bool(record.archived),
+        snooze::FIELD => text(&record.snooze),
         other => record.fields.get(other).cloned().unwrap_or(Value::Null),
     };
     normal(field, value)
@@ -767,6 +813,9 @@ fn normal(field: &str, value: Value) -> Value {
     match (field, value) {
         ("priority", Value::Null) => json!("none"),
         ("archived", Value::Null) => json!(false),
+        (snooze::FIELD, Value::String(text)) => {
+            Value::String(snooze::Snooze::parse(&text).map_or(text, |snooze| snooze.to_string()))
+        }
         (_, Value::Number(number)) => match number.as_f64() {
             Some(float) if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_992.0 => {
                 json!(float as i64)
@@ -1025,6 +1074,85 @@ fn create_plan(
     Ok(plan)
 }
 
+/// One single-valued field compared three ways, `base` as an import last
+/// wrote it.
+fn single_plan(
+    record: &IssueRecord,
+    current: &IssueView,
+    (field, base): (String, Option<Value>),
+    writer: &Writer,
+    plan: &mut Plan,
+) {
+    let wanted = wanted(record, &field);
+    let base = base.map(|value| normal(&field, value));
+    let tm = normal(
+        &field,
+        current.fields.get(&field).cloned().unwrap_or(Value::Null),
+    );
+    match decide(&wanted, base.as_ref(), &tm) {
+        Decision::Keep => {}
+        Decision::Write => {
+            let draft = Draft {
+                actor: writer.actor.clone(),
+                project: current.project,
+                subject: current.id,
+                change: set(&field, wanted),
+            };
+            plan.push(draft, &record.source, writer.at);
+            plan.written.push(field);
+        }
+        Decision::Conflict => plan.conflicts.push(Conflict {
+            field,
+            tm,
+            source: wanted,
+            reason: None,
+        }),
+    }
+}
+
+/// The Issue's snooze compared three ways, once everything else the import
+/// writes on it is written, since that is activity. A record that never gave
+/// one leaves tm's alone, and an Issue tm has taken out of todo takes none.
+fn snooze_plan(
+    conn: &Connection,
+    scheme: &Scheme,
+    record: &IssueRecord,
+    issue: Uuid,
+    writer: &Writer,
+) -> Result<Plan, StoreError> {
+    let mut plan = Plan::default();
+    let base = base(conn, &record.source, Some(issue), snooze::FIELD)?;
+    if record.snooze.is_none() && base.is_empty() {
+        return Ok(plan);
+    }
+    let mut current = view(conn, scheme, issue)?;
+    let mut base = base_value(&base, issue, adopted(conn, &record.source, issue)?);
+    // The record says its snooze still holds, so what imports wrote since it
+    // was set does not end it.
+    let activity = json!(snooze::Snooze::Activity.to_string());
+    if wanted(record, snooze::FIELD) == activity && crate::snooze::ended_by_import(conn, issue)? {
+        current.fields.remove(snooze::FIELD);
+        base = Some(Value::Null);
+    }
+    single_plan(
+        record,
+        &current,
+        (snooze::FIELD.to_owned(), base),
+        writer,
+        &mut plan,
+    );
+    if record.snooze.is_some() && !current.in_todo() && !plan.written.is_empty() {
+        plan = Plan::default();
+        plan.conflicts.push(Conflict {
+            field: snooze::FIELD.to_owned(),
+            tm: Value::Null,
+            source: wanted(record, snooze::FIELD),
+            reason: Some("only todo work is snoozed"),
+        });
+    }
+    Ok(plan)
+}
+
 /// The Issue's fields, sets and comments compared three ways.
 fn update_plan(
     conn: &Connection,
@@ -1065,26 +1193,9 @@ fn update_plan(
     }
 
     for field in singles {
-        let wanted = wanted(record, &field);
-        let base = base_value(&base(conn, source, Some(issue), &field)?, issue, adopted)
-            .map(|value| normal(&field, value));
-        let tm = normal(
-            &field,
-            current.fields.get(&field).cloned().unwrap_or(Value::Null),
-        );
-        match decide(&wanted, base.as_ref(), &tm) {
-            Decision::Keep => {}
-            Decision::Write => {
-                plan.push(draft(set(&field, wanted)), source, writer.at);
-                plan.written.push(field);
-            }
-            Decision::Conflict => plan.conflicts.push(Conflict {
-                field,
-                tm,
-                source: wanted,
-                reason: None,
-            }),
-        }
+        let base = base(conn, source, Some(issue), &field)?;
+        let base = base_value(&base, issue, adopted);
+        single_plan(record, &current, (field, base), &writer, &mut plan);
     }
 
     for field in sets {

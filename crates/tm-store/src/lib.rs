@@ -34,6 +34,7 @@ mod schemes;
 mod session;
 mod shortlist;
 mod snapshot;
+mod snooze;
 mod trekker;
 mod undo;
 mod validate;
@@ -83,7 +84,7 @@ pub use read::{
     CheckView, CommentRole, CommentView, Direction, GateView, IssueView, LinkView, Settled,
     shown_key,
 };
-pub use ready::Ready;
+pub use ready::{Queue, Ready, Snoozed};
 pub use record::{
     CheckRecord, CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord,
     list_source, tm_source,
@@ -2183,7 +2184,7 @@ fn write_drafts(
     let mut family = family::Family::default();
     let mut half_held = BTreeSet::new();
     let mut was_finished = BTreeSet::new();
-    let mut pending: VecDeque<_> = drafts.into();
+    let mut pending: VecDeque<_> = snooze::last(drafts).into();
     let mut cleared = false;
     loop {
         let Some((draft, provenance)) = pending.pop_front() else {
@@ -2194,6 +2195,7 @@ fn write_drafts(
             }
             cleared = true;
             pending.extend(shortlist::clearing(tx, schemes, &ops, &was_finished)?);
+            pending.extend(snooze::clearing(tx, schemes, &ops)?);
             continue;
         };
         let scheme = schemes.of_in(tx, draft.project)?;

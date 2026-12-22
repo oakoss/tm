@@ -299,6 +299,7 @@ fn record(
         updated_by: None,
         labels,
         archived: false,
+        snooze: None,
         parent: None,
         links: Vec::new(),
         comments,

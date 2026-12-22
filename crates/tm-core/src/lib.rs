@@ -18,6 +18,7 @@ pub mod project;
 pub mod rank;
 pub mod scheme;
 pub mod shortlist;
+pub mod snooze;
 pub mod text;
 pub mod violation;
 

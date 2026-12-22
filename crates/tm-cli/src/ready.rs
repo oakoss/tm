@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use tm_core::snooze::Snooze;
 use tm_core::{Actor, ProjectId};
-use tm_store::{IssueView, Member, Shortlist, Store};
+use tm_store::{IssueView, Member, Shortlist, Snoozed, Store};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -14,7 +15,7 @@ use crate::here::{self, Here};
 use crate::identity;
 use crate::list::{IssueJson, Listed, Named, joined, line, named, project_keys, shortlists_of};
 use crate::next;
-use crate::output::Output;
+use crate::output::{Output, local_time};
 
 pub(crate) fn run(limit: Option<usize>, json: bool) -> Result<Output, CliError> {
     let mut here = here::read()?;
@@ -41,6 +42,7 @@ pub(crate) fn run(limit: Option<usize>, json: bool) -> Result<Output, CliError> 
         let listed = Listed {
             issues,
             shortlists: (!lists.is_empty()).then_some(shown),
+            snoozed: Some(queue.snoozed.json()),
             total: queue.total,
         };
         return match listed.output() {
@@ -75,6 +77,49 @@ struct Queue {
     unblocks: HashMap<Uuid, Vec<Named>>,
     projects: HashMap<ProjectId, Option<String>>,
     on: HashMap<Uuid, String>,
+    snoozed: Snoozes,
+}
+
+/// [`tm_store::Snoozed`], with the Key of its `next`.
+pub(crate) struct Snoozes {
+    total: usize,
+    next: Option<(Uuid, Option<String>, i64)>,
+}
+
+impl Snoozes {
+    pub(crate) fn of(store: &Store, snoozed: Snoozed) -> Result<Self, CliError> {
+        let next = match snoozed.next {
+            Some((id, until_ms)) => {
+                let key = store.issue(id)?.and_then(|view| view.key);
+                Some((id, key, until_ms))
+            }
+            None => None,
+        };
+        Ok(Self {
+            total: snoozed.total,
+            next,
+        })
+    }
+
+    pub(crate) fn line(&self) -> Option<String> {
+        if self.total == 0 {
+            return None;
+        }
+        let next = (self.next.as_ref()).map_or_else(String::new, |(id, key, until_ms)| {
+            let shown = tm_store::shown_key(key.as_deref(), *id);
+            format!("; {shown} is back {}", local_time(*until_ms))
+        });
+        Some(format!("{} snoozed (tm list is:snoozed){next}", self.total))
+    }
+
+    pub(crate) fn json(&self) -> Value {
+        json!({
+            "next": self.next.as_ref().map(|(id, key, until_ms)| {
+                json!({ "id": id, "key": key, "until": Snooze::Until(*until_ms).to_string() })
+            }),
+            "total": self.total,
+        })
+    }
 }
 
 impl Queue {
@@ -83,7 +128,9 @@ impl Queue {
         limit: Option<usize>,
         project: Option<ProjectId>,
     ) -> Result<Self, CliError> {
-        let mut ready = store.ready_in(project)?;
+        let queue = store.queue_in(project)?;
+        let snoozed = Snoozes::of(store, queue.snoozed)?;
+        let mut ready = store.unblocking(queue.ready)?;
         let total = ready.len();
         ready.truncate(limit.unwrap_or(total));
         let ids: Vec<Uuid> = ready.iter().map(|ready| ready.issue).collect();
@@ -110,6 +157,7 @@ impl Queue {
             unblocks,
             projects,
             on,
+            snoozed,
         })
     }
 
@@ -138,6 +186,9 @@ impl Queue {
             text.push_str("nothing is ready\n");
         } else if self.views.len() < total {
             let _ = writeln!(text, "({} of {total} shown)", self.views.len());
+        }
+        if let Some(line) = self.snoozed.line() {
+            let _ = writeln!(text, "{line}");
         }
         text
     }
