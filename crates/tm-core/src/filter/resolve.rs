@@ -135,7 +135,7 @@ pub enum Condition {
     Is {
         blocked: bool,
         blocking: bool,
-        /// When asked, what an Issue a snooze can still hold back meets.
+        /// When asked, what an Issue must meet for a snooze to hold it back.
         snoozed: Option<Vec<Condition>>,
         open: Vec<Condition>,
         negated: bool,
@@ -741,8 +741,7 @@ fn category(
     })
 }
 
-/// The Issues a snooze can hold back.
-const UNSTARTED: &str = "category:triage,todo";
+const SNOOZABLE: &str = "category:todo";
 
 fn is(
     def: &Filterable,
@@ -774,7 +773,7 @@ fn is(
     Ok(Condition::Is {
         blocked,
         blocking,
-        snoozed: snoozed.then(|| meets(UNSTARTED)).transpose()?,
+        snoozed: snoozed.then(|| meets(SNOOZABLE)).transpose()?,
         open: meets(OPEN)?,
         negated,
     })
@@ -1008,7 +1007,7 @@ mod tests {
             [Condition::Is {
                 blocked: false,
                 blocking: false,
-                snoozed: Some(run("category:triage,todo").unwrap().conditions),
+                snoozed: Some(run("category:todo").unwrap().conditions),
                 open,
                 negated: false,
             }]

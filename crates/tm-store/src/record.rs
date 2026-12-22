@@ -304,8 +304,7 @@ fn issue_record(
     view: IssueView,
     shortlist: Option<MemberRecord>,
 ) -> Result<IssueRecord, StoreError> {
-    // One activity has ended would hold again where it is imported.
-    let snooze = view.unended_snooze().map(|snooze| snooze.to_string());
+    let snooze = view.snooze_to_export().map(|snooze| snooze.to_string());
     let IssueView {
         id,
         key,

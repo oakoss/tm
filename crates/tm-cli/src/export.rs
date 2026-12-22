@@ -453,14 +453,19 @@ fn conflict_line(text: &mut String, subject: &str, conflict: &Conflict, dry_run:
         output::printable(&value.to_string())
     };
     let (tm, source) = (shown(&conflict.tm), shown(&conflict.source));
+    let given = if conflict.field == "shortlist" {
+        "placed on"
+    } else {
+        "set to"
+    };
     // A reason means tm refused the source's value, not that both changed it.
     let _ = match (conflict.reason, dry_run) {
         (Some(reason), false) if conflict.tm.is_null() => {
-            writeln!(text, "{subject} {field}: not placed on {source} ({reason})")
+            writeln!(text, "{subject} {field}: not {given} {source} ({reason})")
         }
         (Some(reason), true) if conflict.tm.is_null() => writeln!(
             text,
-            "{subject} {field}: would not be placed on {source} ({reason})"
+            "{subject} {field}: would not be {given} {source} ({reason})"
         ),
         (Some(reason), false) => writeln!(
             text,
@@ -903,6 +908,10 @@ mod tests {
                 Some("the Issue is finished"),
             ),
             conflict(Value::Null, place(Some("docs")), None),
+            Conflict {
+                field: "snooze".into(),
+                ..conflict(Value::Null, json!("activity"), Some("only todo work"))
+            },
         ];
         let said = |dry_run: bool| {
             let mut text = String::new();
@@ -915,13 +924,15 @@ mod tests {
             said(false),
             "x:1 shortlist: not placed on \"docs\" (the source's list is deleted here); stays on \"mine\"\n\
              x:1 shortlist: not placed on \"fin\" (the Issue is finished)\n\
-             conflict: x:1 shortlist: kept tm's no list, the source has \"docs\"\n"
+             conflict: x:1 shortlist: kept tm's no list, the source has \"docs\"\n\
+             x:1 snooze: not set to \"activity\" (only todo work)\n"
         );
         assert_eq!(
             said(true),
             "x:1 shortlist: would not be placed on \"docs\" (the source's list is deleted here); would stay on \"mine\"\n\
              x:1 shortlist: would not be placed on \"fin\" (the Issue is finished)\n\
-             conflict: x:1 shortlist: would keep tm's no list, the source has \"docs\"\n"
+             conflict: x:1 shortlist: would keep tm's no list, the source has \"docs\"\n\
+             x:1 snooze: would not be set to \"activity\" (only todo work)\n"
         );
     }
 

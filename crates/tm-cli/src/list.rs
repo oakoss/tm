@@ -341,7 +341,7 @@ pub(crate) struct IssueJson<'a> {
     key: &'a Option<String>,
     project: Option<&'a Option<String>>,
     sets: &'a BTreeMap<String, BTreeMap<String, String>>,
-    /// Only `tm list` can hold a snoozed Issue.
+    /// Only `tm list` marks a snoozed Issue.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) snoozed: bool,
     /// Only `tm ready` gives what each Issue would unblock.
@@ -492,7 +492,7 @@ mod tests {
             violations: vec![Violation::MissingField {
                 field: "title".into(),
             }],
-            snooze_ms: None,
+            active_since_snooze: false,
         };
         let projects = HashMap::from([(project, Some("TM".to_owned()))]);
         let written = serde_json::to_string(&IssueJson::of(&view, &projects)).unwrap();

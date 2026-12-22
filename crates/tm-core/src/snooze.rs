@@ -29,13 +29,13 @@ impl Snooze {
             .map(|at| Self::Until(at.as_millisecond()))
     }
 
-    /// Whether it still holds at `now_ms`, for a snooze set at `set_ms` on an
-    /// Issue last changed at `updated_ms`.
+    /// Whether it still holds at `now_ms`, given whether the Issue had any
+    /// `activity` since it was set.
     #[must_use]
-    pub const fn holds(self, now_ms: i64, set_ms: i64, updated_ms: i64) -> bool {
+    pub const fn holds(self, now_ms: i64, activity: bool) -> bool {
         match self {
             Self::Until(until_ms) => now_ms < until_ms,
-            Self::Activity => updated_ms <= set_ms,
+            Self::Activity => !activity,
         }
     }
 }
@@ -68,9 +68,9 @@ mod tests {
     #[test]
     fn a_time_ends_by_the_clock_and_activity_by_a_later_change() {
         let until = Snooze::Until(100);
-        assert!(until.holds(99, 0, 1_000));
-        assert!(!until.holds(100, 0, 0));
-        assert!(Snooze::Activity.holds(i64::MAX, 50, 50));
-        assert!(!Snooze::Activity.holds(0, 50, 51));
+        assert!(until.holds(99, true));
+        assert!(!until.holds(100, false));
+        assert!(Snooze::Activity.holds(i64::MAX, false));
+        assert!(!Snooze::Activity.holds(0, true));
     }
 }

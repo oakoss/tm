@@ -32,9 +32,8 @@ pub struct IssueView {
     /// How it breaks its Project's Scheme; it stays editable all the same.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub violations: Vec<Violation>,
-    /// What [`IssueView::snoozed`] judges the `snooze` field by.
     #[serde(skip)]
-    pub snooze_ms: Option<i64>,
+    pub active_since_snooze: bool,
 }
 
 /// An Issue as text names it: its Key, else its id.
@@ -136,22 +135,24 @@ impl IssueView {
     /// leave one that still has the field.
     #[must_use]
     pub fn snoozed(&self, now_ms: i64) -> Option<Snooze> {
-        let ended = |until: &Snooze| matches!(until, Snooze::Until(ms) if *ms <= now_ms);
-        self.unended_snooze()
-            .filter(|snooze| !ended(snooze) && !self.archived())
+        let snooze = self.stored_snooze()?;
+        (snooze.holds(now_ms, self.active_since_snooze) && self.in_todo() && !self.archived())
+            .then_some(snooze)
     }
 
-    /// Its snooze, unless activity or a start ended it; one until a time is
-    /// given whatever the clock says.
-    pub(crate) fn unended_snooze(&self) -> Option<Snooze> {
-        let snooze = Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)?;
-        let updated_ms = self.fields.get("updated")?.as_i64()?;
-        let holds = snooze.holds(i64::MIN, self.snooze_ms?, updated_ms);
-        (holds && self.waits_to_start()).then_some(snooze)
+    /// The snooze a record carries: one activity ended would hold again where
+    /// it is imported, while one until a time ends there by itself.
+    pub(crate) fn snooze_to_export(&self) -> Option<Snooze> {
+        let ended = |snooze: &Snooze| *snooze == Snooze::Activity && self.active_since_snooze;
+        (self.stored_snooze()).filter(|snooze| self.in_todo() && !ended(snooze))
     }
 
-    pub(crate) fn waits_to_start(&self) -> bool {
-        matches!(self.category, Some(Category::Todo | Category::Triage))
+    fn stored_snooze(&self) -> Option<Snooze> {
+        Snooze::parse(self.fields.get(snooze::FIELD)?.as_str()?)
+    }
+
+    pub(crate) fn in_todo(&self) -> bool {
+        self.category == Some(Category::Todo)
     }
 
     pub(crate) fn archived(&self) -> bool {
@@ -227,7 +228,8 @@ fn issues_by<'s>(
         // it without (ADR 0016).
         "SELECT i.id, i.project, i.type, i.title, i.description, i.status, i.priority,
                 i.assignee, i.reporter, i.parent_id, i.archived, i.created_ms, i.updated_ms,
-                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank), i.snooze, i.snooze_ms
+                l.id, iif(l.id IS NULL, NULL, i.shortlist_rank), i.snooze,
+                coalesce(i.active_hlc > i.snooze_hlc, 0)
          FROM issues i
          LEFT JOIN shortlists l
            ON l.id = i.shortlist AND l.deleted = 0 AND l.project = i.project
@@ -354,7 +356,7 @@ fn built_in<'s>(
         fields,
         sets: BTreeMap::new(),
         violations: Vec::new(),
-        snooze_ms: row.get(16)?,
+        active_since_snooze: row.get(16)?,
     })
 }
 

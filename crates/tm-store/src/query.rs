@@ -207,7 +207,7 @@ pub(crate) enum Queue {
     Snoozed,
 }
 
-/// The ready queue's ids: `todo`'s Issues, unarchived, held by no Claim
+/// `queue`'s Issues: `todo`'s, unarchived, held by no Claim
 /// unlapsed at `now_ms`, waiting on no one and held by no Gate open then, that
 /// no Issue matching `open` holds back through a `holding` Link type, most
 /// urgent first and then oldest.
@@ -652,7 +652,7 @@ fn gated(b: &mut Builder) {
 /// judges it, else 0, never null, so it can be negated.
 fn snoozed_now(b: &mut Builder) {
     b.push(
-        "coalesce(CASE snooze WHEN 'activity' THEN updated_ms <= snooze_ms \
+        "coalesce(CASE snooze WHEN 'activity' THEN active_hlc <= snooze_hlc \
          ELSE snooze_ms > ",
     );
     b.param(Sql::Integer(b.holding.now_ms));

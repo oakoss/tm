@@ -29,8 +29,8 @@ Short-lists
   Change a list only when your human asks.
 
 Put work off
-  tm defer KEY --until 3d    snoozes an Issue not yet started: it leaves the
-                             ready queue until then (a duration, YYYY-MM-DD
+  tm defer KEY --until 3d    snoozes a todo Issue: it leaves the ready
+                             queue until then (a duration, YYYY-MM-DD
                              or an RFC 3339 time), or with --until-activity
                              until its next comment or change; starting it
                              ends the snooze

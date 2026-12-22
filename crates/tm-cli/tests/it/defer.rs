@@ -11,7 +11,6 @@ struct Repo {
 }
 
 impl Repo {
-    /// Tasks TM-1 up to the number of `titles`.
     fn with(titles: &[&str]) -> Self {
         let scratch = Scratch::new();
         let (dir, mut store, project) = initialized(&scratch);
@@ -104,6 +103,7 @@ fn defer_refuses_work_begun_finished_or_archived() {
     for (args, state) in [
         (&["move", "TM-1", "in_progress"][..], "in_progress"),
         (&["move", "TM-1", "done"], "done"),
+        (&["move", "TM-1", "triage"], "triage"),
         (&["edit", "TM-1", "--set", "archived=true"], "archived"),
     ] {
         let repo = Repo::with(&["t"]);
@@ -176,6 +176,21 @@ fn list_marks_a_snoozed_issue_and_ready_and_prime_count_it() {
         ready.ends_with("\n1 snoozed (tm list is:snoozed)\n"),
         "{ready}"
     );
+}
+
+#[test]
+fn an_issue_both_gated_and_snoozed_shows_both() {
+    let repo = Repo::with(&["t"]);
+    repo.run(&["gate", "TM-1", "--until", "2099-02-05"]);
+    repo.run(&["defer", "TM-1", "--until", "2099-01-05"]);
+    let listed = repo.run(&["list"]);
+    let shown = repo.run(&["show", "TM-1"]);
+    for (text, marks) in [
+        (&listed, ["[blocked by a Gate until ", "[snoozed until "]),
+        (&shown, ["\nGate: holds it back until ", "\nsnooze: until "]),
+    ] {
+        assert!(marks.iter().all(|mark| text.contains(mark)), "{text}");
+    }
 }
 
 #[test]

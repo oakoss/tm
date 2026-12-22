@@ -46,7 +46,7 @@ fn only_what_a_snooze_alone_keeps_out_counts_as_snoozed_from_the_queue() {
     let dir = TempDir::new();
     let clock = ManualClock::at(1_000);
     let mut store = open(&dir.db(), &clock);
-    let [free, later, sooner, activity, gated, triage] = [(); 6].map(|()| new_issue(&mut store));
+    let [free, later, sooner, activity, gated] = [(); 5].map(|()| new_issue(&mut store));
     write(&mut store, later, FIELD, json!("1970-01-01T00:00:09Z"));
     write(&mut store, sooner, FIELD, json!(AT_5_000));
     write(&mut store, activity, FIELD, json!("activity"));
@@ -57,8 +57,6 @@ fn only_what_a_snooze_alone_keeps_out_counts_as_snoozed_from_the_queue() {
             .unwrap(),
     );
     write(&mut store, gated, FIELD, json!("1970-01-01T00:00:03Z"));
-    write(&mut store, triage, "status", json!("triage"));
-    write(&mut store, triage, FIELD, json!("1970-01-01T00:00:02Z"));
     assert_eq!(ready(&store), [free]);
     let counted = store.snoozed_in(None).unwrap();
     assert_eq!((counted.total, counted.next), (3, Some((sooner, 5_000))));
@@ -132,6 +130,32 @@ fn renewing_a_claim_is_no_activity() {
     store.heartbeat(&session, None).unwrap();
     assert_ne!(store.claim_state(issue).unwrap(), before, "it renewed");
     assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
+
+    let clear = store.snooze(&session, issue, None).unwrap();
+    let clear = unpassed(clear)[0].op_id;
+    unpassed(store.undo(&session, clear).unwrap().1);
+    assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
+}
+
+/// A batch undone, with its undo, changes nothing (ADR 0012), so neither ends
+/// a snooze a later undo restores.
+#[test]
+fn undoing_a_clear_again_after_a_redo_restores_the_snooze() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let issue = new_issue(&mut store);
+    write(&mut store, issue, FIELD, json!("activity"));
+    clock.advance(1_000);
+    let clear = write(&mut store, issue, FIELD, Value::Null);
+    let mut undo = |batch| {
+        clock.advance(1_000);
+        unpassed(store.undo(&jace(), batch).unwrap().1)[0].op_id
+    };
+    let undone = undo(clear);
+    undo(undone);
+    undo(clear);
+    assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
 }
 
 #[test]
@@ -141,6 +165,7 @@ fn leaving_todo_clears_a_snooze_and_undo_restores_it() {
         let mut store = open(&dir.db(), &ManualClock::at(1_000));
         let issue = new_issue(&mut store);
         let snooze = write(&mut store, issue, FIELD, json!(AT_5_000));
+        write(&mut store, issue, "title", json!("no end to a time"));
         let moved = write(&mut store, issue, "status", json!(status));
         assert_eq!(field(&store, issue, FIELD), None, "{status}");
         unpassed(store.undo(&jace(), moved).unwrap().1);
@@ -152,16 +177,83 @@ fn leaving_todo_clears_a_snooze_and_undo_restores_it() {
 }
 
 #[test]
-fn an_issue_in_triage_can_be_snoozed_and_keeps_it_when_accepted() {
+fn undo_restores_a_snooze_until_activity_only_while_it_held() {
+    let comment = || Change::Comment { body: "c".into() };
+    for ended in [false, true] {
+        for undone in ["status", "clear", "again"] {
+            let dir = TempDir::new();
+            let clock = ManualClock::at(1_000);
+            let mut store = open(&dir.db(), &clock);
+            let issue = new_issue(&mut store);
+            write(&mut store, issue, FIELD, json!("activity"));
+            clock.advance(1_000);
+            if ended {
+                unpassed(store.append(draft(issue, comment())).unwrap());
+                clock.advance(1_000);
+            }
+            let batch = match undone {
+                "status" => write(&mut store, issue, "status", json!("in_progress")),
+                "clear" => write(&mut store, issue, FIELD, Value::Null),
+                _ => write(&mut store, issue, FIELD, json!(AT_5_000)),
+            };
+            clock.advance(1_000);
+            let undo = store.undo(&jace(), batch);
+            if ended && undone == "clear" {
+                let refused = matches!(undo, Err(StoreError::CannotUndo { .. }));
+                assert!(refused, "there is nothing to put back");
+            } else {
+                unpassed(undo.unwrap().1);
+            }
+            let held = snoozed(&store, issue);
+            assert_eq!(held.is_none(), ended, "{undone}: {held:?}");
+        }
+    }
+}
+
+/// Activity is what the log puts later, though the clock ran backwards
+/// between the two writes or not at all.
+#[test]
+fn a_snooze_until_activity_ignores_the_wall_clock() {
+    for (set_at, later_at) in [(2_000, 1_000), (5_000, 5_000)] {
+        let dir = TempDir::new();
+        let clock = ManualClock::at(9_000);
+        let mut store = open(&dir.db(), &clock);
+        let issue = new_issue(&mut store);
+        clock.set(set_at);
+        write(&mut store, issue, FIELD, json!("activity"));
+        assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
+        clock.set(later_at);
+        write(&mut store, issue, "title", json!("renamed"));
+        assert_eq!(snoozed(&store, issue), None);
+        let start = write(&mut store, issue, "status", json!("in_progress"));
+        unpassed(store.undo(&jace(), start).unwrap().1);
+        assert_eq!(snoozed(&store, issue), None, "undo judges it alike");
+    }
+}
+
+#[test]
+fn what_is_written_with_a_snooze_does_not_end_it() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    let drafts = vec![
+        draft(issue, set_field(FIELD, json!("activity"))),
+        draft(issue, set_field("title", json!("renamed"))),
+    ];
+    unpassed(store.append_all(drafts).unwrap());
+    assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
+}
+
+#[test]
+fn only_todo_work_is_snoozed() {
     let dir = TempDir::new();
     let mut store = open(&dir.db(), &ManualClock::at(1_000));
     let issue = new_issue(&mut store);
     write(&mut store, issue, "status", json!("triage"));
-    write(&mut store, issue, FIELD, json!(AT_5_000));
-    assert!(snoozed(&store, issue).is_some());
-    write(&mut store, issue, "status", json!("todo"));
-    assert!(snoozed(&store, issue).is_some());
-    assert_eq!(ready(&store), Vec::<Uuid>::new());
+    let err = store
+        .snooze(&jace(), issue, Some(Snooze::Activity))
+        .unwrap_err();
+    assert!(err.to_string().ends_with("the Issue is triage"), "{err}");
 }
 
 #[test]
@@ -192,8 +284,6 @@ fn a_value_that_is_no_snooze_is_refused() {
 
 type Case = (&'static str, [(Change, u64); 2], Option<Snooze>);
 
-/// Another Replica's snooze, comment and move, in every order they can be
-/// acknowledged in, read alike.
 #[test]
 fn a_snooze_reads_the_same_whatever_order_its_operations_replay_in() {
     let comment = Change::Comment { body: "hi".into() };

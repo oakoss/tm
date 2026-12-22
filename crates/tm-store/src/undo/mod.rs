@@ -11,6 +11,7 @@ use tm_core::op::{
     CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENT_BODY_FIELD, COMMENTS_FIELD,
     ClaimAction,
 };
+use tm_core::snooze::{self, Snooze};
 use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
 use uuid::Uuid;
 
@@ -706,6 +707,7 @@ fn restore(
         return Ok(());
     }
     let prior = match prior {
+        Some(op) if ended_snooze(conn, issue, &op, batch)? => None,
         Some(op) => Some(op.change),
         None if field == COMMENT_BODY_FIELD || field == CHECK_TEXT_FIELD => {
             Some(first_text(conn, elem)?)
@@ -739,6 +741,28 @@ fn restore(
     });
     plan.changes.push((project, issue, change));
     Ok(())
+}
+
+/// Whether `prior` set a snooze until activity that has had some since, which
+/// writing it back would start again.
+fn ended_snooze(
+    conn: &Connection,
+    issue: Uuid,
+    prior: &TargetOp,
+    batch: &BatchContext<'_>,
+) -> Result<bool, StoreError> {
+    let until_activity = matches!(
+        &prior.change,
+        Change::SetField { field, value, .. } if field == snooze::FIELD
+            && value.as_str().and_then(Snooze::parse) == Some(Snooze::Activity)
+    );
+    if !until_activity {
+        return Ok(false);
+    }
+    let mut own = batch.ignored.clone();
+    own.insert(batch.batch);
+    let own = crate::snooze::Own::Batches(&own);
+    crate::snooze::active_since(conn, issue, prior.version.rank().0, &own)
 }
 
 /// The text a comment or Check was written with, as the edit that restores it.

@@ -2184,7 +2184,7 @@ fn write_drafts(
     let mut family = family::Family::default();
     let mut half_held = BTreeSet::new();
     let mut was_finished = BTreeSet::new();
-    let mut pending: VecDeque<_> = drafts.into();
+    let mut pending: VecDeque<_> = snooze::last(drafts).into();
     let mut cleared = false;
     loop {
         let Some((draft, provenance)) = pending.pop_front() else {

@@ -291,7 +291,7 @@ enum Command {
     /// An Issue a Gate holds leaves the ready queue, counts as blocked, and
     /// `tm next` passes it over until the time passes or the Gate is lifted.
     Gate(gate::GateArgs),
-    /// Snooze an Issue until a time or its next activity.
+    /// Snooze a todo Issue until a time or its next activity.
     ///
     /// A snoozed Issue leaves the ready queue and `tm next` passes it over,
     /// but it still blocks what it blocks. Starting it, or moving it out of

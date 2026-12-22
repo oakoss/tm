@@ -80,8 +80,7 @@ struct Queue {
     snoozed: Snoozes,
 }
 
-/// What a snooze keeps out of the ready queue: how many Issues, and the first
-/// back at a time.
+/// [`tm_store::Snoozed`], with the Key of its `next`.
 pub(crate) struct Snoozes {
     total: usize,
     next: Option<(Uuid, Option<String>, i64)>,
@@ -103,7 +102,6 @@ impl Snoozes {
         })
     }
 
-    /// A line for the end of the queue.
     pub(crate) fn line(&self) -> Option<String> {
         if self.total == 0 {
             return None;
