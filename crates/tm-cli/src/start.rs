@@ -87,12 +87,11 @@ fn write(
         .with("waiting_on", waiting));
     }
     if let Some(gate) = here.store.gates(id)?.into_iter().find(|gate| gate.holds) {
-        let tm_core::gate::Gate::Timer { until_ms } = gate.gate;
         return Err(CliError::new(
             "gated",
             format!(
-                "a Gate holds {reference} back until {}; tm gate {reference} --lift {} lifts it",
-                crate::output::local_time(until_ms),
+                "a Gate holds {reference} back {}; tm gate {reference} --lift {} lifts it",
+                crate::output::gate_wait(&gate.gate),
                 crate::output::short(gate.id)
             ),
         )

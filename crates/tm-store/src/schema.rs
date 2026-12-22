@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 26;
+pub(crate) const PROJECTION_VERSION: i64 = 28;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -350,12 +350,14 @@ CREATE TABLE checks (
 CREATE INDEX checks_by_issue ON checks (issue_id, hlc);
 
 -- A Gate's lift is decided under `field_versions`, as a Check's removal is.
--- A timer holds while `until_ms` is ahead of the reader's clock (ADR 0023).
+-- A timer holds while `until_ms` is ahead of the reader's clock; a human
+-- Gate, with `until_ms` null, until lifted (ADR 0023).
 CREATE TABLE gates (
   op_id BLOB PRIMARY KEY,
   issue_id BLOB NOT NULL REFERENCES issues (id),
   type TEXT NOT NULL,
   until_ms INTEGER,
+  of TEXT,
   hlc INTEGER NOT NULL,
   lifted INTEGER NOT NULL DEFAULT 0
 ) STRICT;

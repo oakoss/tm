@@ -261,9 +261,12 @@ fn write_checks(text: &mut String, checks: &[tm_store::CheckView]) {
     }
 }
 
+/// The timers; the question a human Gate waits on has its own line.
 fn write_gates(text: &mut String, gates: &[tm_store::GateView]) {
     for gate in gates {
-        let tm_core::gate::Gate::Timer { until_ms } = gate.gate;
+        if !matches!(gate.gate, tm_core::gate::Gate::Timer { .. }) {
+            continue;
+        }
         let verb = if gate.holds {
             "holds it back"
         } else {
@@ -271,8 +274,8 @@ fn write_gates(text: &mut String, gates: &[tm_store::GateView]) {
         };
         let _ = writeln!(
             text,
-            "Gate: {verb} until {}  ({})",
-            crate::output::local_time(until_ms),
+            "Gate: {verb} {}  ({})",
+            crate::output::gate_wait(&gate.gate),
             crate::output::short(gate.id)
         );
     }

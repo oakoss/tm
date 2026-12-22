@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::here::{self, Here};
-use crate::output::{Output, id_by_part, id_has_part, local_time, short};
+use crate::output::{Output, gate_wait, id_by_part, id_has_part, short};
 
 #[derive(clap::Args, Clone)]
 pub(crate) struct GateArgs {
@@ -34,10 +34,22 @@ fn write(here: &mut Here, args: &GateArgs) -> Result<(Output, Vec<String>), CliE
         .ok_or_else(|| CliError::new("not_found", format!("no Issue is {}", args.issue)))?;
     let gates = here.store.gates(id)?;
     let change = match (&args.until, &args.lift) {
-        (_, Some(which)) => Change::LiftGate {
-            gate: pick(&gates, &args.issue, which)?,
-            lifted: true,
-        },
+        (_, Some(which)) => {
+            let gate = pick(&gates, &args.issue, which)?;
+            // Only tm answer and tm withdraw settle a question.
+            if (gates.iter()).any(|held| held.id == gate && matches!(held.gate, Gate::Human { .. }))
+            {
+                return Err(CliError::new(
+                    "invalid_value",
+                    format!(
+                        "Gate {} waits on a question; tm answer or tm withdraw settles it",
+                        short(gate)
+                    ),
+                )
+                .with("field", "lift"));
+            }
+            Change::LiftGate { gate, lifted: true }
+        }
         (Some(when), None) => Change::AddGate {
             gate: Gate::Timer {
                 until_ms: until_ms(when, here.store.utc_ms()?)?,
@@ -63,12 +75,20 @@ fn write(here: &mut Here, args: &GateArgs) -> Result<(Output, Vec<String>), CliE
     let shown = tm_store::shown_key(key.as_deref(), id);
     let before = gates;
     let gates = here.store.gates(id)?;
-    let view = gates.iter().chain(&before).find(|held| held.id == gate);
-    let text = match (lifted, view.map(|view| view.gate)) {
+    // `gates` leaves a lifted Gate out, so its view comes from `before`.
+    let lifted_view = (before.iter().find(|held| held.id == gate)).map(|held| GateView {
+        holds: false,
+        ..held.clone()
+    });
+    let view = match lifted {
+        Some(_) => lifted_view.as_ref(),
+        None => gates.iter().find(|held| held.id == gate),
+    };
+    let text = match (lifted, view) {
         (Some(_), _) => format!("lifted Gate {} on {shown}\n", short(gate)),
-        (None, Some(Gate::Timer { until_ms })) => format!(
-            "{shown} waits until {} (Gate {})\n",
-            local_time(until_ms),
+        (None, Some(view)) => format!(
+            "{shown} waits {} (Gate {})\n",
+            gate_wait(&view.gate),
             short(gate)
         ),
         (None, None) => format!("added Gate {} on {shown}\n", short(gate)),
@@ -102,7 +122,10 @@ fn until_ms(when: &str, now_ms: i64) -> Result<i64, CliError> {
     } else if tm_core::scheme::is_date(when) {
         let date: jiff::civil::Date = when.parse().map_err(|_| refused("is no date"))?;
         date.at(0, 0, 0, 0)
-            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(
+                jiff::tz::TimeZone::try_system()
+                    .map_err(|_| refused("needs a readable local time zone; set TZ"))?,
+            )
             .map_err(|_| refused("has no start in the local time zone"))?
             .timestamp()
             .as_millisecond()

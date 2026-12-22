@@ -1,6 +1,7 @@
 //! `tm move`: an Issue to another Status of its Workflow, with any `--set`
 //! fields written in the same batch.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
@@ -375,10 +376,20 @@ fn lines(store: &Store, view: &IssueView, ops: &[Op]) -> Result<String, CliError
         .iter()
         .filter(|op| op.subject == view.id)
         .filter_map(|op| op.change().ok());
+    let mut told = HashSet::new();
     for change in written {
-        if let Change::SetField { field, value, .. } = change {
+        // Lifting a question's Gate clears `waiting_on`, its projection, as
+        // does every other question the move settles.
+        let set = match change {
+            Change::SetField { field, value, .. } => Some((field, value)),
+            Change::LiftGate { lifted: true, .. } if view.waiting_on().is_some() => {
+                Some((tm_core::scheme::WAITING_ON.to_owned(), Value::Null))
+            }
+            _ => None,
+        };
+        if let Some((field, value)) = set {
             let before = view.fields.get(&field).cloned().unwrap_or(Value::Null);
-            if edit::same(&before, &value) {
+            if edit::same(&before, &value) || !told.insert(field.clone()) {
                 continue;
             }
             let line = edit::summary(&Changed {
@@ -594,13 +605,17 @@ mod tests {
             .create_issue(&jace, project, "task", "alpha")
             .unwrap();
         write(&mut here, &Move::to("TM-1", "done", None)).unwrap();
-        let asked = Draft {
-            actor: jace,
+        let question = || Change::AddGate {
+            gate: tm_core::gate::Gate::Human { of: "kim".into() },
+        };
+        let asked = [set("waiting_on", json!("jace")), question(), question()];
+        let asked = asked.map(|change| Draft {
+            actor: jace.clone(),
             project,
             subject: id,
-            change: set("waiting_on", json!("jace")),
-        };
-        let written = here.store.append(asked).unwrap();
+            change,
+        });
+        let written = here.store.append_all(asked.into()).unwrap();
         here.passing(written);
         let (output, _) = write(&mut here, &Move::to("TM-1", "done", None)).unwrap();
         assert!(
@@ -608,6 +623,8 @@ mod tests {
             "{}",
             output.text
         );
+        let cleared = output.text.matches("waiting_on:").count();
+        assert_eq!(cleared, 1, "{}", output.text);
         let view = here.store.issue(id).unwrap().unwrap();
         assert_eq!(view.fields.get("waiting_on"), None);
     }

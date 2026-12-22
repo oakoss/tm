@@ -526,15 +526,13 @@ pub(crate) fn gates(
     now_ms: i64,
 ) -> Result<Vec<GateView>, StoreError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT op_id, until_ms FROM gates WHERE issue_id = ?1 AND NOT lifted
+        "SELECT op_id, until_ms, of FROM gates WHERE issue_id = ?1 AND NOT lifted
          ORDER BY hlc, op_id",
     )?;
     let mut rows = stmt.query([issue.as_bytes()])?;
     let mut gates = Vec::new();
     while let Some(row) = rows.next()? {
-        let gate = tm_core::gate::Gate::Timer {
-            until_ms: row.get(1)?,
-        };
+        let gate = gate_of(row, 1)?;
         gates.push(GateView {
             id: uuid_from(&row.get::<_, Vec<u8>>(0)?)?,
             holds: gate.holds_at(now_ms),
@@ -542,6 +540,21 @@ pub(crate) fn gates(
         });
     }
     Ok(gates)
+}
+
+/// The Gate in `row`'s `until_ms` and `of` columns, from `at` on.
+fn gate_of(row: &rusqlite::Row<'_>, at: usize) -> Result<tm_core::gate::Gate, StoreError> {
+    use tm_core::gate::Gate;
+    match (
+        row.get::<_, Option<i64>>(at)?,
+        row.get::<_, Option<String>>(at + 1)?,
+    ) {
+        (Some(until_ms), None) => Ok(Gate::Timer { until_ms }),
+        (None, Some(of)) => Ok(Gate::Human { of }),
+        _ => Err(StoreError::Corrupt(
+            "a Gate is neither timer nor human".into(),
+        )),
+    }
 }
 
 /// The rows of [`crate::query::holding_gates`], by Issue.
@@ -558,9 +571,7 @@ pub(crate) fn holding_gates(
             .or_default()
             .push(GateView {
                 id: uuid_from(&row.get::<_, Vec<u8>>(1)?)?,
-                gate: tm_core::gate::Gate::Timer {
-                    until_ms: row.get(2)?,
-                },
+                gate: gate_of(row, 2)?,
                 holds: true,
             });
     }

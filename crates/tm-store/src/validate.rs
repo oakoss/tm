@@ -278,6 +278,33 @@ fn check_check(tx: &Transaction<'_>, issue_id: Uuid, change: Change) -> Result<C
                 valid: Vec::new(),
             });
         }
+        Change::AddGate {
+            gate: tm_core::gate::Gate::Human { of },
+        } if of.trim().is_empty() => {
+            return Err(StoreError::Invalid {
+                field: WAITING_ON.into(),
+                reason: "names no one to answer".into(),
+                valid: Vec::new(),
+            });
+        }
+        Change::AddGate {
+            gate: tm_core::gate::Gate::Human { of },
+        } => {
+            return Ok(Change::AddGate {
+                gate: tm_core::gate::Gate::Human {
+                    of: of.trim().to_owned(),
+                },
+            });
+        }
+        Change::AddGate {
+            gate: tm_core::gate::Gate::Timer { until_ms },
+        } if *until_ms <= 0 => {
+            return Err(StoreError::Invalid {
+                field: tm_core::gate::FIELD.into(),
+                reason: "a timer needs a time after 1970".into(),
+                valid: Vec::new(),
+            });
+        }
         Change::AddCheck { .. } | Change::AddGate { .. } => return Ok(change),
         Change::LiftGate { gate, .. } => {
             check_gate(tx, issue_id, *gate)?;

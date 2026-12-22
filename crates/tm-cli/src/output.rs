@@ -149,6 +149,14 @@ pub(crate) fn span(ms: i64) -> String {
 }
 
 /// An instant in this machine's time zone, to the minute.
+/// What `gate` waits for, as in "a Gate until …".
+pub(crate) fn gate_wait(gate: &tm_core::gate::Gate) -> String {
+    match gate {
+        tm_core::gate::Gate::Timer { until_ms } => format!("until {}", local_time(*until_ms)),
+        tm_core::gate::Gate::Human { of } => format!("on {of}'s answer"),
+    }
+}
+
 pub(crate) fn local_time(utc_ms: i64) -> String {
     jiff::Timestamp::from_millisecond(utc_ms).map_or_else(
         |_| utc_ms.to_string(),

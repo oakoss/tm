@@ -603,9 +603,12 @@ fn any_session(b: &mut Builder, values: &[Literal]) {
 /// outnumber the Gates.
 pub(crate) fn holding_gates(open: &Resolved, now_ms: i64) -> (String, Vec<Sql>) {
     let mut b = Builder::default();
-    b.push("SELECT issue_id, op_id, until_ms FROM gates WHERE NOT lifted AND until_ms > ");
+    b.push(
+        "SELECT issue_id, op_id, until_ms, of FROM gates WHERE NOT lifted \
+         AND (until_ms IS NULL OR until_ms > ",
+    );
     b.param(Sql::Integer(now_ms));
-    b.push(" AND +issue_id IN ");
+    b.push(") AND +issue_id IN ");
     open_ids(&mut b, &open.conditions);
     b.push(" ORDER BY hlc, op_id");
     (b.sql, b.params)
@@ -615,19 +618,22 @@ pub(crate) fn holding_gates(open: &Resolved, now_ms: i64) -> (String, Vec<Sql>) 
 fn gated(b: &mut Builder) {
     b.push(
         "EXISTS (SELECT 1 FROM gates WHERE gates.issue_id = issues.id AND NOT lifted \
-         AND until_ms > ",
+         AND (until_ms IS NULL OR until_ms > ",
     );
     b.param(Sql::Integer(b.holding.now_ms));
-    b.push(")");
+    b.push("))");
 }
 
 /// `[NOT] (0 OR …)`.
 fn is_sql(b: &mut Builder, (blocked, blocking): (bool, bool), open: &[Condition], negated: bool) {
     b.push(if negated { "NOT (0" } else { "(0" });
     if blocked {
-        b.push(" OR (");
+        b.push(" OR ((");
         gated(b);
-        b.push(" AND id IN ");
+        // A question asked before Gates waits through `waiting_on` alone.
+        b.push(" OR id IN (SELECT issue_id FROM field_values WHERE field = ");
+        b.param(Sql::Text(WAITING_ON.to_owned()));
+        b.push(")) AND id IN ");
         open_ids(b, open);
         b.push(")");
     }

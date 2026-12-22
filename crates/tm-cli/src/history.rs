@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::Change;
-use tm_core::gate::Gate;
 use tm_core::op::ClaimAction;
 use tm_store::{HistoryEntry, Store, short_session};
 use uuid::Uuid;
@@ -273,12 +272,10 @@ fn check_line(op_id: Uuid, change: &Change) -> String {
         Change::EditCheck { check, text } => {
             printable(&format!("edited Check {}: {text}", short(*check)))
         }
-        Change::AddGate {
-            gate: Gate::Timer { until_ms },
-        } => format!(
-            "added Gate {}: waits until {}",
+        Change::AddGate { gate } => format!(
+            "added Gate {}: waits {}",
             short(op_id),
-            crate::output::local_time(*until_ms)
+            crate::output::gate_wait(gate)
         ),
         Change::LiftGate { gate, lifted } => {
             let word = if *lifted { "lifted" } else { "put back" };

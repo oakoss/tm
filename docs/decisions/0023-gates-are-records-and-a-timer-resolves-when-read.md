@@ -28,6 +28,7 @@ Chosen option: **Gates as records**, because an Issue can hold several, a new ki
 - **`lift_gate`** lifts a Gate by hand, or puts it back, filed per Gate under one field, so concurrent lifts merge by the merge rule ([ADR 0006](0006-operation-merge-ordering-and-versioning.md)). A lift that names another Issue's Gate is set aside as not applied.
 - **A timer resolves when read.** The projection stores when it ends, never that it ended; each read compares that time with the reader's clock, as a Claim's expiry is read. Nothing is written when it passes, so Replicas with different clocks may briefly disagree on whether it still holds.
 - **An open Gate holds its Issue back wherever blocking counts**: the ready queue, `is:blocked`, the `[blocked by]` marker, which names the Gate, `tm next` and Short-list order. `tm start` refuses an Issue a Gate holds back. A Gate is not a Link, so it closes no cycle.
+- **A question is a human Gate** naming who answers, held until lifted. Two can be open at once, after a sync or an undo; answering, withdrawing or finishing the Issue settles every one. `waiting_on` is their projection, and one function writes it, so it reads the same whatever order its sources replay in: whom the newest open human Gate waits on, else the value of the `waiting_on` field write that wins the merge rule, which a question asked before Gates left, else none. Its filters, views and checks read it as before.
 - **Snooze stays apart.** It hides an Issue rather than blocking it, and may wait for activity; it shares only the reading of a time against the clock.
 
 ### Consequences
@@ -39,5 +40,4 @@ Chosen option: **Gates as records**, because an Issue can hold several, a new ki
 
 ## More Information
 
-- The human Gate (TM-228) moves `waiting_on` and the questions `tm ask` writes onto this model.
 - Checks follow the same storage (`add_check` and its siblings), which this mirrors.

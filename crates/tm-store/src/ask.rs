@@ -1,9 +1,10 @@
 //! Questions that park an Issue on a person's decision, and their answers.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use tm_core::gate::Gate;
 use tm_core::op::ClaimAction;
 use tm_core::scheme::WAITING_ON;
-use tm_core::{Actor, Change, Op, ProjectId};
+use tm_core::{Actor, Change, Op};
 use uuid::Uuid;
 
 use crate::apply::issue_project;
@@ -45,7 +46,9 @@ impl Store {
                 body: question.to_owned(),
                 options: options.to_vec(),
             }),
-            draft(self.waiting_on(project, Some(of))),
+            draft(Change::AddGate {
+                gate: Gate::Human { of: of.to_owned() },
+            }),
         ];
         if let Some(held) = held {
             drafts.push(draft(Change::Claim {
@@ -131,10 +134,7 @@ impl Store {
             subject: issue,
             change,
         };
-        let drafts = vec![
-            (draft(change), None),
-            (draft(self.waiting_on(project, None)), None),
-        ];
+        let drafts = vec![(draft(change), None)];
         let guard = |tx: &rusqlite::Transaction<'_>, _| {
             // That it still waits at all is the write's own check.
             let open = read::open_question(tx, issue)?.map(|asked| asked.id);
@@ -143,7 +143,8 @@ impl Store {
                     "changed since the question was read; read it again",
                 ));
             }
-            Ok(Vec::new())
+            // Read inside the write, so a question reopened meanwhile is settled too.
+            Ok(end_wait(tx, issue)?.into_iter().map(draft).collect())
         };
         self.append_with(drafts, guard).map(Written::unpassed)
     }
@@ -166,20 +167,30 @@ impl Store {
     pub fn answer_for(&self, claim: Uuid) -> Result<Option<Settled>, StoreError> {
         read::settled(&self.conn, claim)
     }
+}
 
-    fn waiting_on(&self, project: ProjectId, who: Option<&str>) -> Change {
-        let label = self
-            .schemes
-            .of(project)
-            .field(WAITING_ON)
-            .map_or_else(|| WAITING_ON.to_owned(), |field| field.label.clone());
-        Change::SetField {
-            field: WAITING_ON.to_owned(),
-            label,
-            value: who.map_or(serde_json::Value::Null, serde_json::Value::from),
-            value_label: None,
-        }
+/// The changes that end `issue`'s wait, which settles every open question on
+/// it: lifting each question's Gate, and clearing `waiting_on` where a
+/// question asked before Gates set the field itself.
+pub(crate) fn end_wait(conn: &Connection, issue: Uuid) -> Result<Vec<Change>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT op_id FROM gates WHERE issue_id = ?1 AND type = 'human' AND NOT lifted")?;
+    let gates = stmt
+        .query_map([issue.as_bytes()], |row| row.get::<_, Vec<u8>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut changes = gates
+        .iter()
+        .map(|gate| {
+            Ok(Change::LiftGate {
+                gate: crate::uuid_from(gate)?,
+                lifted: true,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    if !crate::apply::field_written(conn, issue)?.is_null() {
+        changes.push(crate::set(WAITING_ON, serde_json::Value::Null));
     }
+    Ok(changes)
 }
 
 pub(crate) fn asked_by(question: &CommentView, actor: &Actor) -> bool {
