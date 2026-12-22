@@ -345,7 +345,7 @@ pub(crate) fn fit_scheme(
             let prefix = format!("{system}-type:");
             // A beads type tm mapped already is labelled with its own name.
             let named = |label: &String| {
-                label
+                (label.trim().to_lowercase())
                     .strip_prefix(&prefix)
                     .is_some_and(|kind| tm_type(kind) == issue_type)
             };

@@ -358,17 +358,21 @@ fn a_bead_with_no_owner_is_reported_and_closed_by_its_creator() {
 
 #[test]
 fn a_label_the_bead_already_holds_is_not_added_twice() {
-    let dir = TempDir::new();
-    let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000));
-    let input = lines(
-        &[json!({"id": "b-1", "title": "one", "issue_type": "feature",
-                               "labels": ["Beads-Type:feature"]})],
-    );
-    let imported = import(&mut store, &input).unwrap();
-    assert_eq!(
-        labels(&store, issue(&imported, "b-1")),
-        ["Beads-Type:feature"]
-    );
+    let mut storyless = tm_core::Scheme::built_in();
+    storyless.types.retain(|known| known.id != "story");
+    for scheme in [tm_core::Scheme::built_in(), storyless] {
+        let dir = TempDir::new();
+        let mut store = open(&dir.db(), &ManualClock::at(1_900_000_000_000)).with_scheme(scheme);
+        let input = lines(
+            &[json!({"id": "b-1", "title": "one", "issue_type": "feature",
+                                   "labels": ["Beads-Type:feature"]})],
+        );
+        let imported = import(&mut store, &input).unwrap();
+        assert_eq!(
+            labels(&store, issue(&imported, "b-1")),
+            ["Beads-Type:feature"]
+        );
+    }
 }
 
 #[test]
