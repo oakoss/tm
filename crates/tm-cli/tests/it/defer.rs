@@ -48,7 +48,7 @@ fn a_deferred_issue_leaves_the_queue_until_cleared() {
         said.starts_with("TM-1 is snoozed until 2099-01-05 "),
         "{said}"
     );
-    assert!(!repo.run(&["ready"]).contains("TM-1"));
+    assert!(repo.run(&["ready"]).starts_with("TM-2"));
     let shown = repo.run(&["show", "TM-1"]);
     assert!(shown.contains("\nsnooze: until 2099-01-05 "), "{shown}");
     let shown = repo.json(&["show", "TM-1"]);
@@ -137,6 +137,45 @@ fn defer_takes_one_end_and_only_defer_sets_the_field() {
         let refused = repo.refused(args).to_string();
         assert!(refused.contains("tm defer"), "{args:?}: {refused}");
     }
+}
+
+#[test]
+fn list_marks_a_snoozed_issue_and_ready_and_prime_count_it() {
+    let repo = Repo::with(&["until a time", "until activity", "free"]);
+    assert!(!repo.run(&["ready"]).contains("snoozed"));
+    repo.run(&["defer", "TM-1", "--until", "2099-01-05T12:00:00Z"]);
+    repo.run(&["defer", "TM-2", "--until-activity"]);
+
+    let listed = repo.run(&["list", "is:snoozed"]);
+    for marked in [
+        "until a time  [snoozed until 2099-01-05 ",
+        "until activity  [snoozed until its next activity]\n",
+    ] {
+        assert!(listed.contains(marked), "{listed}");
+    }
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    let rest = repo.run(&["list", "-is:snoozed"]);
+    assert_eq!(rest, "TM-3  todo  none  free\n");
+    let issue = |filter| repo.json(&["list", filter])["data"]["issues"][0].clone();
+    assert_eq!(issue("is:snoozed")["snoozed"], true);
+    assert_eq!(issue("-is:snoozed").get("snoozed"), None);
+
+    let line = "2 snoozed (tm list is:snoozed); TM-1 is back 2099-01-05 ";
+    for command in ["ready", "prime"] {
+        let text = repo.run(&[command]);
+        assert!(text.contains(line), "{command}: {text}");
+    }
+    let snoozed = repo.json(&["ready"])["data"]["snoozed"].clone();
+    assert_eq!(snoozed["total"], 2);
+    assert_eq!(snoozed["next"]["key"], "TM-1");
+    assert_eq!(snoozed["next"]["until"], "2099-01-05T12:00:00Z");
+
+    repo.run(&["defer", "TM-1", "--clear"]);
+    let ready = repo.run(&["ready"]);
+    assert!(
+        ready.ends_with("\n1 snoozed (tm list is:snoozed)\n"),
+        "{ready}"
+    );
 }
 
 #[test]

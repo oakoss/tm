@@ -24,6 +24,7 @@ use crate::list::{issue_json, line_within, project_keys};
 use crate::mention;
 use crate::next;
 use crate::output::{Output, printable};
+use crate::ready::Snoozes;
 
 /// Ready Issues shown; the rest are counted, so 200 Issues stay near 1k
 /// tokens.
@@ -88,6 +89,7 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
         claimed,
         active: (active, active_total),
         ready: (ready, total, passed),
+        snoozed,
         projects,
     } = read.map_err(|err| err.warned(warnings.clone()))?;
     let resumes = resumes(&here.store, &waiting, &mut warnings);
@@ -124,7 +126,8 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
     );
     let path_claims = path_claims_section(&mut text, &here, &touching, now_ms);
     let shortlists = next::lists_section(&mut text, &lists, LISTS_ROOM);
-    queues(&mut text, (&active, active_total), (&ready, passed, total));
+    let queued = (&ready[..], passed, total);
+    queues(&mut text, (&active, active_total), queued, &snoozed);
     let notifications = notifications_section(&mut text, unread);
     let _ = writeln!(text, "Habits (tm guide has the rest):");
     for habit in HABITS {
@@ -151,6 +154,7 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
             "issues": ready.iter().map(|view| issue_json(view, &projects)).collect::<Vec<_>>(),
             "total": total,
             "on_shortlists": passed,
+            "snoozed": snoozed.json(),
         },
         "notifications": notifications,
         "habits": HABITS,
@@ -188,6 +192,7 @@ struct Read {
     claimed: Vec<IssueView>,
     active: (Vec<IssueView>, usize),
     ready: (Vec<IssueView>, usize, usize),
+    snoozed: Snoozes,
     projects: HashMap<ProjectId, Option<String>>,
 }
 
@@ -232,6 +237,7 @@ fn gather(
         claimed,
         active: (active, active_total),
         ready: (ready, total, passed),
+        snoozed: Snoozes::read(store, project)?,
         projects,
     })
 }
@@ -849,6 +855,7 @@ fn queues(
     text: &mut String,
     (active, active_total): (&[IssueView], usize),
     (ready, passed, total): (&[IssueView], usize, usize),
+    snoozed: &Snoozes,
 ) {
     let in_progress = ("In progress", "none", "tm list category:active");
     section(text, in_progress, (active, 0), active_total);
@@ -858,6 +865,9 @@ fn queues(
         (ready, passed),
         total,
     );
+    if let Some(line) = snoozed.line() {
+        let _ = writeln!(text, "  {line}");
+    }
 }
 
 /// How many Notifications are unread, the newest in brief, and the newest

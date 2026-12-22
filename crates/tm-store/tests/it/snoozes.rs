@@ -3,6 +3,8 @@
 
 use serde_json::{Value, json};
 use tm_core::actor::SessionId;
+use tm_core::filter::Context;
+use tm_core::gate::Gate;
 use tm_core::snooze::{FIELD, Snooze};
 use tm_core::{Change, Hlc};
 use tm_store::{Draft, Store, StoreError};
@@ -25,8 +27,48 @@ fn ready(store: &Store) -> Vec<Uuid> {
         .collect()
 }
 
-fn snoozed(store: &Store, issue: Uuid, now_ms: i64) -> Option<Snooze> {
-    store.issue(issue).unwrap().unwrap().snoozed(now_ms)
+/// The snooze `issue` holds now, which `is:snoozed` must agree on.
+fn snoozed(store: &Store, issue: Uuid) -> Option<Snooze> {
+    let view = store.issue(issue).unwrap().unwrap();
+    let held = view.snoozed(store.utc_ms().unwrap());
+    let found = |filter: &str| {
+        let filter = format!("{filter} archived:true,false");
+        let ids = store.find(&filter, Context { me: None }).unwrap();
+        ids.contains(&issue)
+    };
+    assert_eq!(found("is:snoozed"), held.is_some());
+    assert_eq!(found("-is:snoozed"), held.is_none());
+    held
+}
+
+#[test]
+fn only_what_a_snooze_alone_keeps_out_counts_as_snoozed_from_the_queue() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let [free, later, sooner, activity, gated, triage] = [(); 6].map(|()| new_issue(&mut store));
+    write(&mut store, later, FIELD, json!("1970-01-01T00:00:09Z"));
+    write(&mut store, sooner, FIELD, json!(AT_5_000));
+    write(&mut store, activity, FIELD, json!("activity"));
+    let gate = Gate::Timer { until_ms: 8_000 };
+    unpassed(
+        store
+            .append(draft(gated, Change::AddGate { gate }))
+            .unwrap(),
+    );
+    write(&mut store, gated, FIELD, json!("1970-01-01T00:00:03Z"));
+    write(&mut store, triage, "status", json!("triage"));
+    write(&mut store, triage, FIELD, json!("1970-01-01T00:00:02Z"));
+    assert_eq!(ready(&store), [free]);
+    let counted = store.snoozed_in(None).unwrap();
+    assert_eq!((counted.total, counted.next), (3, Some((sooner, 5_000))));
+
+    clock.set(5_000);
+    let counted = store.snoozed_in(None).unwrap();
+    assert_eq!((counted.total, counted.next), (2, Some((later, 9_000))));
+    assert!(!ready(&store).contains(&gated), "its Gate still holds");
+    clock.set(8_000);
+    assert!(ready(&store).contains(&gated));
 }
 
 #[test]
@@ -39,10 +81,10 @@ fn a_snooze_until_a_time_ends_by_the_clock_with_nothing_written() {
     write(&mut store, issue, "title", json!("an edit does not end it"));
     clock.set(4_999);
     assert_eq!(ready(&store), Vec::<Uuid>::new());
-    assert_eq!(snoozed(&store, issue, 4_999), Some(Snooze::Until(5_000)));
+    assert_eq!(snoozed(&store, issue), Some(Snooze::Until(5_000)));
     clock.set(5_000);
     assert_eq!(ready(&store), [issue]);
-    assert_eq!(snoozed(&store, issue, 5_000), None);
+    assert_eq!(snoozed(&store, issue), None);
     assert_eq!(field(&store, issue, FIELD), Some(json!(AT_5_000)));
 }
 
@@ -61,7 +103,7 @@ fn a_snooze_until_activity_ends_at_any_later_change() {
         assert_eq!(ready(&store), Vec::<Uuid>::new());
         unpassed(store.append(draft(issue, change)).unwrap());
         assert_eq!(ready(&store), [issue]);
-        assert_eq!(snoozed(&store, issue, 9_000), None);
+        assert_eq!(snoozed(&store, issue), None);
 
         clock.set(10_000);
         write(&mut store, issue, FIELD, json!("activity"));
@@ -89,7 +131,7 @@ fn renewing_a_claim_is_no_activity() {
     clock.set(7_000_000);
     store.heartbeat(&session, None).unwrap();
     assert_ne!(store.claim_state(issue).unwrap(), before, "it renewed");
-    assert_eq!(snoozed(&store, issue, 7_000_000), Some(Snooze::Activity));
+    assert_eq!(snoozed(&store, issue), Some(Snooze::Activity));
 }
 
 #[test]
@@ -116,9 +158,9 @@ fn an_issue_in_triage_can_be_snoozed_and_keeps_it_when_accepted() {
     let issue = new_issue(&mut store);
     write(&mut store, issue, "status", json!("triage"));
     write(&mut store, issue, FIELD, json!(AT_5_000));
-    assert!(snoozed(&store, issue, 1_000).is_some());
+    assert!(snoozed(&store, issue).is_some());
     write(&mut store, issue, "status", json!("todo"));
-    assert!(snoozed(&store, issue, 1_000).is_some());
+    assert!(snoozed(&store, issue).is_some());
     assert_eq!(ready(&store), Vec::<Uuid>::new());
 }
 
@@ -129,7 +171,7 @@ fn an_archived_issue_is_not_snoozed() {
     let issue = new_issue(&mut store);
     write(&mut store, issue, FIELD, json!(AT_5_000));
     write(&mut store, issue, "archived", json!(true));
-    assert_eq!(snoozed(&store, issue, 1_000), None);
+    assert_eq!(snoozed(&store, issue), None);
 }
 
 #[test]
@@ -184,7 +226,7 @@ fn a_snooze_reads_the_same_whatever_order_its_operations_replay_in() {
     for (case, ops, expected) in cases {
         for order in [[0, 1], [1, 0]] {
             let dir = TempDir::new();
-            let mut store = open(&dir.db(), &ManualClock::at(1_000));
+            let mut store = open(&dir.db(), &ManualClock::at(4_000));
             let issue = Uuid::now_v7();
             let setup = [
                 (Change::Create, 1_000),
@@ -198,7 +240,7 @@ fn a_snooze_reads_the_same_whatever_order_its_operations_replay_in() {
             }
             store.rebuild().unwrap();
             assert_eq!(store.unapplied().unwrap(), [], "{case}");
-            assert_eq!(snoozed(&store, issue, 4_000), expected, "{case} {order:?}");
+            assert_eq!(snoozed(&store, issue), expected, "{case} {order:?}");
         }
     }
 }

@@ -722,6 +722,10 @@ fn prime_answers_in_a_fixed_shape() {
             }
           ],
           "on_shortlists": 0,
+          "snoozed": {
+            "next": null,
+            "total": 0
+          },
           "total": 1
         },
         "scheme": {
@@ -896,6 +900,10 @@ fn ready_answers_in_a_fixed_shape() {
             ]
           }
         ],
+        "snoozed": {
+          "next": null,
+          "total": 0
+        },
         "total": 1
       },
       "schema_version": 1,

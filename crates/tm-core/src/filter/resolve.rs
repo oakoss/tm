@@ -130,11 +130,13 @@ pub enum Condition {
         include_unknown: bool,
         negated: bool,
     },
-    /// `is:`: the Issue is blocked or blocking, as asked; negated, neither.
+    /// `is:`: the Issue is in any of the states asked; negated, in none.
     /// `open` is what an open Issue meets, applied to both ends of a Link.
     Is {
         blocked: bool,
         blocking: bool,
+        /// When asked, what an Issue a snooze can still hold back meets.
+        snoozed: Option<Vec<Condition>>,
         open: Vec<Condition>,
         negated: bool,
     },
@@ -739,18 +741,23 @@ fn category(
     })
 }
 
+/// The Issues a snooze can hold back.
+const UNSTARTED: &str = "category:triage,todo";
+
 fn is(
     def: &Filterable,
     values: &[(Value, Span)],
     negated: bool,
     (scheme, placing): (&Scheme, Placing<'_>),
 ) -> Result<Condition, FilterError> {
-    let ids = ["blocked".to_owned(), "blocking".to_owned()];
+    let ids = ["blocked", "blocking", "snoozed"].map(str::to_owned);
     let mut asked = ids.clone().map(|_| false);
     for (value, span) in values {
         let text = match value {
             Value::Text(text) => text,
-            Value::Me => return Err(invalid(def, "@me", *span, "blocked or blocking")),
+            Value::Me => {
+                return Err(invalid(def, "@me", *span, "blocked, blocking or snoozed"));
+            }
         };
         let id = choose(def, text, *span, &ids)?;
         if let Some(at) = ids.iter().position(|known| *known == id) {
@@ -758,12 +765,17 @@ fn is(
         }
     }
     // A value added to `ids` fails to compile here until it has a meaning.
-    let [blocked, blocking] = asked;
-    let open = resolve_placed(&parse(OPEN)?, scheme, placing, Context::default())?.conditions;
+    let [blocked, blocking, snoozed] = asked;
+    let meets = |filter: &str| {
+        let query = parse(filter)?;
+        resolve_placed(&query, scheme, placing, Context::default())
+            .map(|resolved| resolved.conditions)
+    };
     Ok(Condition::Is {
         blocked,
         blocking,
-        open,
+        snoozed: snoozed.then(|| meets(UNSTARTED)).transpose()?,
+        open: meets(OPEN)?,
         negated,
     })
 }
@@ -976,6 +988,7 @@ mod tests {
             [Condition::Is {
                 blocked: true,
                 blocking: true,
+                snoozed: None,
                 open: open.clone(),
                 negated: true,
             }]
@@ -985,6 +998,17 @@ mod tests {
             [Condition::Is {
                 blocked: false,
                 blocking: true,
+                snoozed: None,
+                open: open.clone(),
+                negated: false,
+            }]
+        );
+        assert_eq!(
+            run("is:snoozed").unwrap().conditions,
+            [Condition::Is {
+                blocked: false,
+                blocking: false,
+                snoozed: Some(run("category:triage,todo").unwrap().conditions),
                 open,
                 negated: false,
             }]
@@ -993,7 +1017,7 @@ mod tests {
         let FilterError::UnknownValue { valid, .. } = &err else {
             panic!("{err:?}");
         };
-        assert_eq!(valid, &["blocked", "blocking"]);
+        assert_eq!(valid, &["blocked", "blocking", "snoozed"]);
         for filter in ["has:is", "no:is"] {
             let err = run(filter).unwrap_err();
             assert!(

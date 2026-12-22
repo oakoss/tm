@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tm_core::filter::{Condition, Context, Literal, OPEN, Target, parse};
+use tm_core::snooze::Snooze;
 use tm_core::{ProjectId, Scheme};
 use uuid::Uuid;
 
@@ -17,6 +18,14 @@ pub struct Ready {
     pub unblocks: Vec<Uuid>,
     /// The id of the Link type through which it holds each of `unblocks`.
     pub via: BTreeMap<Uuid, String>,
+}
+
+/// The Issues that would be ready but for a snooze.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Snoozed {
+    pub total: usize,
+    /// The first to come back at a time, and when.
+    pub next: Option<(Uuid, i64)>,
 }
 
 impl Store {
@@ -78,6 +87,31 @@ impl Store {
     ///
     /// As [`Store::ready`].
     pub fn ready_ids_in(&self, project: Option<ProjectId>) -> Result<Vec<Uuid>, StoreError> {
+        let ready = self.queued(project, query::Queue::Ready)?;
+        Ok(ready.into_iter().map(|(id, _)| id).collect())
+    }
+
+    /// What only its snooze keeps out of [`Store::ready_in`]'s queue.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ready`].
+    pub fn snoozed_in(&self, project: Option<ProjectId>) -> Result<Snoozed, StoreError> {
+        let snoozed = self.queued(project, query::Queue::Snoozed)?;
+        Ok(Snoozed {
+            total: snoozed.len(),
+            next: (snoozed.into_iter())
+                .filter_map(|(id, until_ms)| Some((id, until_ms?)))
+                .min_by_key(|(_, until_ms)| *until_ms),
+        })
+    }
+
+    /// `queue`'s Issues in order, each with when a snooze until a time ends.
+    fn queued(
+        &self,
+        project: Option<ProjectId>,
+        queue: query::Queue,
+    ) -> Result<Vec<(Uuid, Option<i64>)>, StoreError> {
         let now_ms = self.utc_ms()?;
         self.read(|store| {
             let category = |filter: &str| {
@@ -96,7 +130,7 @@ impl Store {
             }
             let open = category(OPEN)?;
             let holding = store.schemes.holding()?;
-            let (sql, params) = query::ready(&todo, &open, holding, now_ms);
+            let (sql, params) = query::ready(&todo, &open, holding, (queue, now_ms));
             let mut stmt = store.conn.prepare(&sql)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
             let mut ready = Vec::new();
@@ -119,7 +153,12 @@ impl Store {
                     issue_type.as_deref(),
                     status.as_deref(),
                 ) {
-                    ready.push(uuid_from(&row.get::<_, Vec<u8>>("id")?)?);
+                    let snooze: Option<String> = row.get("snooze")?;
+                    let until_ms = match snooze.as_deref().and_then(Snooze::parse) {
+                        Some(Snooze::Until(until_ms)) => Some(until_ms),
+                        Some(Snooze::Activity) | None => None,
+                    };
+                    ready.push((uuid_from(&row.get::<_, Vec<u8>>("id")?)?, until_ms));
                 }
             }
             Ok(ready)
@@ -273,7 +312,7 @@ mod tests {
             &resolve("category:todo"),
             &resolve(OPEN),
             store.schemes.holding().unwrap(),
-            0,
+            (query::Queue::Ready, 0),
         );
         let plan: Vec<String> = store
             .conn
