@@ -2,10 +2,16 @@
 //! settle one.
 
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use sha2::{Digest, Sha256};
+use uuid::{Builder, Uuid};
+
+use crate::ProjectId;
 
 /// The most lines of code a place keeps the text of.
 pub const MAX_QUOTED_LINES: usize = 20;
+
+/// The field a review's mark is filed under.
+pub const REVIEW_FIELD: &str = "imported";
 
 /// The most characters a Finding's text, suggestion or reason may hold.
 pub const MAX_TEXT: usize = 4_000;
@@ -128,6 +134,20 @@ impl Set {
             Self::Removed(_) => "removed",
         }
     }
+}
+
+/// The record marking `review` imported into `project`: one per Project and
+/// review id, so a second import finds it.
+#[must_use]
+pub fn review_id(project: ProjectId, review: &str) -> Uuid {
+    let digest = Sha256::new()
+        .chain_update(b"tm review\0")
+        .chain_update(project.uuid().as_bytes())
+        .chain_update(review.as_bytes())
+        .finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 /// Why a Finding or its new state cannot be written: the field and the reason.

@@ -181,13 +181,24 @@ pub(crate) fn apply(
     let Change::SetRead { read, .. } = change else {
         unreachable!("only a read mark reaches here")
     };
+    mark(tx, op, ("notification_reads", "read", *read), version)
+}
+
+/// Sets `table`'s yes-or-no `column` on the record `op` writes, unless a later
+/// mark by clock is there.
+pub(crate) fn mark(
+    tx: &Transaction<'_>,
+    op: &Op,
+    (table, column, value): (&str, &str, bool),
+    version: &Version,
+) -> Result<(), StoreError> {
     if !crate::project::exists(tx, op.project)? {
         return Err(StoreError::UnknownProject(op.project));
     }
     let rank = version.rank();
     let current = tx
         .query_row(
-            "SELECT hlc, replica_id, op_id FROM notification_reads WHERE id = ?1",
+            &format!("SELECT hlc, replica_id, op_id FROM {table} WHERE id = ?1"),
             [op.subject.as_bytes()],
             |row| {
                 Ok((
@@ -210,13 +221,15 @@ pub(crate) fn apply(
     }
     let (hlc, replica, op_id) = rank;
     tx.execute(
-        "INSERT INTO notification_reads (id, read, hlc, replica_id, op_id)
-         VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (id) DO UPDATE SET read = excluded.read, hlc = excluded.hlc,
-           replica_id = excluded.replica_id, op_id = excluded.op_id",
+        &format!(
+            "INSERT INTO {table} (id, {column}, hlc, replica_id, op_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET {column} = excluded.{column}, hlc = excluded.hlc,
+               replica_id = excluded.replica_id, op_id = excluded.op_id"
+        ),
         params![
             op.subject.as_bytes(),
-            read,
+            value,
             sql_int(hlc.raw())?,
             replica.as_bytes(),
             op_id.as_bytes()

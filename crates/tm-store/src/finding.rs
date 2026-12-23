@@ -188,7 +188,7 @@ impl Store {
     }
 }
 
-fn set(state: State) -> Change {
+pub(crate) fn set(state: State) -> Change {
     Change::SetFinding {
         set: Set::State(state),
     }
@@ -268,7 +268,7 @@ fn held(conn: &Connection, id: Uuid) -> Result<FindingView, StoreError> {
         .ok_or(StoreError::UnknownFinding(id))
 }
 
-fn live(conn: &Connection, project: ProjectId) -> Result<Vec<FindingView>, StoreError> {
+pub(crate) fn live(conn: &Connection, project: ProjectId) -> Result<Vec<FindingView>, StoreError> {
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT {COLUMNS} FROM findings WHERE project = ?1 AND removed = 0
          ORDER BY created_hlc DESC, id DESC"
@@ -341,9 +341,38 @@ pub(crate) fn apply(
     Ok(())
 }
 
+/// Applies a mark that a review was imported, or its import undone.
+pub(crate) fn mark(
+    tx: &Transaction<'_>,
+    op: &Op,
+    change: &Change,
+    version: &Version,
+) -> Result<(), StoreError> {
+    let Change::MarkReview { imported, .. } = change else {
+        unreachable!("only a review's mark reaches here")
+    };
+    crate::notifications::mark(tx, op, ("review_marks", "imported", *imported), version)
+}
+
+/// Whether the review marked by record `id` stands imported.
+pub(crate) fn imported(conn: &Connection, id: Uuid) -> Result<bool, StoreError> {
+    let imported: Option<bool> = conn
+        .query_row(
+            "SELECT imported FROM review_marks WHERE id = ?1",
+            [id.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(imported.unwrap_or(false))
+}
+
 /// Refuses an Issue under review that does not exist, or is in another
 /// Project, which could show the Finding but not settle it.
-fn reviewed(tx: &Transaction<'_>, project: ProjectId, finding: &Finding) -> Result<(), StoreError> {
+pub(crate) fn reviewed(
+    tx: &Transaction<'_>,
+    project: ProjectId,
+    finding: &Finding,
+) -> Result<(), StoreError> {
     let Some(issue) = finding.issue else {
         return Ok(());
     };

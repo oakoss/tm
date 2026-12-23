@@ -141,6 +141,7 @@ pub(crate) fn apply(
         | Change::MemorySource
         | Change::AddFinding { .. }
         | Change::SetFinding { .. }
+        | Change::MarkReview { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {
             unreachable!(
@@ -242,6 +243,7 @@ fn apply_record(
         Subject::Shortlist => shortlist::apply(tx, op, change, version),
         Subject::Memory => crate::memory::apply(tx, op, change, version),
         Subject::Finding => crate::finding::apply(tx, op, change, version),
+        Subject::Review => crate::finding::mark(tx, op, change, version),
         Subject::Person => crate::people::apply(tx, op, change, version),
         Subject::Notification => crate::notifications::apply(tx, op, change, version),
         Subject::Issue | Subject::Project => unreachable!("Issues and Projects apply above"),

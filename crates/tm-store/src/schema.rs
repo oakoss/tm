@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 31;
+pub(crate) const PROJECTION_VERSION: i64 = 32;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -205,6 +205,7 @@ DROP TABLE IF EXISTS issue_text;
 DROP TABLE IF EXISTS notification_reads;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS people;
+DROP TABLE IF EXISTS review_marks;
 DROP TABLE IF EXISTS finding_versions;
 DROP TABLE IF EXISTS findings;
 DROP TABLE IF EXISTS memory_versions;
@@ -508,6 +509,16 @@ CREATE TABLE findings (
 
 CREATE INDEX findings_by_project ON findings (project, created_hlc);
 CREATE INDEX findings_by_issue ON findings (issue_id, created_hlc);
+
+-- Reviews whose Findings were imported (ADR 0024), the latest mark by clock
+-- winning, as for `people`.
+CREATE TABLE review_marks (
+  id BLOB PRIMARY KEY,
+  imported INTEGER NOT NULL,
+  hlc INTEGER NOT NULL,
+  replica_id BLOB NOT NULL,
+  op_id BLOB NOT NULL
+) STRICT;
 
 -- As `field_versions`, for a Finding's state and tombstone.
 CREATE TABLE finding_versions (
