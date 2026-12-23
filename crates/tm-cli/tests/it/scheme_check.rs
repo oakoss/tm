@@ -446,6 +446,53 @@ fn each_project_is_judged_by_its_own_scheme() {
     );
 }
 
+/// A child is judged by its own Project's Scheme, whatever its parent's says.
+#[test]
+fn a_candidate_that_limits_parents_lists_the_children_it_breaks() {
+    let scratch = Scratch::new();
+    let (repo, mut store, _) = initialized(&scratch);
+    store
+        .create_project(&Actor::human("jace"), "TUI", "Terminal UI")
+        .unwrap();
+    drop(store);
+    let path = repo.join(".config/tm.toml");
+    let mut file = RepoFile::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    file.paths.push(PathProject {
+        prefix: "tui".into(),
+        project: "TUI".into(),
+    });
+    fs::write(&path, file.render()).unwrap();
+    let tui = repo.join("tui");
+    fs::create_dir_all(&tui).unwrap();
+    new_task(&scratch, &repo, &[]);
+    new_task(&scratch, &repo, &["--parent", "TM-1"]);
+    new_task(&scratch, &tui, &["--parent", "TM-1"]);
+    let limits = |project: &str| {
+        format!(
+            "[projects.{project}.types.task]\nlabel = \"Task\"\nworkflow = \"default\"\nparents = [\"epic\"]\n"
+        )
+    };
+    let broken = "makes 1 Issue non-conforming\n  adds  type task may not be under type task";
+    for (project, says) in [
+        ("TM", format!("TM: {broken}: TM-2\nTUI: no Issue changes\n")),
+        (
+            "TUI",
+            format!("TM: no Issue changes\nTUI: {broken}: TUI-1\n"),
+        ),
+    ] {
+        let file = candidate(&scratch, &limits(project));
+        let out = text(&tm(&scratch, &repo, &["scheme", "check", &file]).stdout);
+        assert!(out.ends_with(&says), "{out}");
+        repo_scheme(&repo, &limits(project));
+        let out = text(&tm(&scratch, &repo, &["doctor"]).stdout);
+        let child = if project == "TM" { "TM-2" } else { "TUI-1" };
+        let listed = format!("{project}  type task may not be under type task: {child}\n");
+        assert_eq!(out.matches("may not be under").count(), 1, "{out}");
+        assert!(out.contains(&listed), "{out}");
+        fs::remove_file(repo.join(".config/tm/scheme.toml")).unwrap();
+    }
+}
+
 #[test]
 fn against_a_commit_compares_its_repo_scheme_with_the_working_trees() {
     let scratch = Scratch::new();

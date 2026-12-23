@@ -34,6 +34,10 @@ pub struct IssueView {
     pub violations: Vec<Violation>,
     #[serde(skip)]
     pub active_since_snooze: bool,
+    /// Its parent's; `None` too when this store does not hold the parent, or
+    /// the parent has no type.
+    #[serde(skip)]
+    pub parent_type: Option<String>,
 }
 
 /// An Issue as text names it: its Key, else its id.
@@ -99,7 +103,8 @@ impl IssueView {
     #[must_use]
     pub fn judged(&self, scheme: &Scheme, cleared: Option<&str>) -> Vec<Violation> {
         let status = self.fields.get("status").and_then(Value::as_str);
-        violation::violations(scheme, (self.issue_type(), status), |field| {
+        let parent_type = (self.parent_type.as_deref()).filter(|_| cleared != Some("parent"));
+        violation::violations(scheme, (self.issue_type(), status), parent_type, |field| {
             if cleared == Some(field.name.as_str()) {
                 Held::Nothing
             } else {
@@ -235,8 +240,9 @@ fn issues_by<'s>(
         "SELECT i.id, i.project, i.type, i.title, i.description, i.status, i.priority,
                 i.assignee, i.reporter, i.parent_id, i.archived, i.created_ms, i.updated_ms,
                 l.id, iif(l.id IS NULL, NULL, i.shortlist_rank), i.snooze,
-                coalesce(i.active_hlc > i.snooze_hlc, 0)
+                coalesce(i.active_hlc > i.snooze_hlc, 0), p.type
          FROM issues i
+         LEFT JOIN issues p ON p.id = i.parent_id
          LEFT JOIN shortlists l
            ON l.id = i.shortlist AND l.deleted = 0 AND l.project = i.project
               AND i.shortlist_rank IS NOT NULL
@@ -363,6 +369,7 @@ fn built_in<'s>(
         sets: BTreeMap::new(),
         violations: Vec::new(),
         active_since_snooze: row.get(16)?,
+        parent_type: row.get(17)?,
     })
 }
 

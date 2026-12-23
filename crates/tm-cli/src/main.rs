@@ -577,8 +577,9 @@ enum Command {
     ///
     /// At a terminal it asks about each Violation in turn: a missing value,
     /// whether to clear a field the type does not carry, a Status of the
-    /// Workflow. Anyone else gets each Violation with the command that mends
-    /// it. `--status FROM=TO` moves every Issue in a Status its Workflow no
+    /// Workflow, or for a parent of a type its own does not allow another
+    /// parent, a type that fits there, or - for none. Anyone else gets each
+    /// Violation with the command that mends it. `--status FROM=TO` moves every Issue in a Status its Workflow no
     /// longer has, without asking.
     Fix(fix::Fix),
     /// What the hooks tm setup writes run, each reading the hook's JSON on

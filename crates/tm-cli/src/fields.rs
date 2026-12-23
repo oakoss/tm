@@ -472,35 +472,29 @@ impl<'a> Lacking<'a> {
     }
 }
 
-/// Each field as `missing_fields` names it, with the values the Scheme allows
-/// where it lists them.
+/// The values field `name` may take, where the Scheme lists them.
+pub(crate) fn allowed(scheme: &Scheme, name: &str) -> Vec<String> {
+    let Some(field) = scheme.field(name) else {
+        return Vec::new();
+    };
+    match field.field_type {
+        FieldType::IssueType => scheme.type_ids(),
+        FieldType::Priority => (scheme.priorities.iter())
+            .map(|level| level.id.clone())
+            .filter(|level| level != "none")
+            .collect(),
+        FieldType::SingleSelect | FieldType::MultiSelect => (field.options.iter())
+            .map(|choice| choice.id.clone())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Each field as `missing_fields` names it, with its [`allowed`] values.
 pub(crate) fn described(scheme: &Scheme, fields: &[String]) -> Vec<Value> {
-    fields
-        .iter()
+    (fields.iter())
         .map(|name| {
-            let allowed: Vec<&str> = match scheme.field(name).map(|field| &field.field_type) {
-                Some(FieldType::IssueType) => scheme
-                    .types
-                    .iter()
-                    .map(|issue_type| issue_type.id.as_str())
-                    .collect(),
-                Some(FieldType::Priority) => scheme
-                    .priorities
-                    .iter()
-                    .map(|level| level.id.as_str())
-                    .filter(|level| *level != "none")
-                    .collect(),
-                Some(FieldType::SingleSelect | FieldType::MultiSelect) => {
-                    scheme.field(name).map_or_default(|field| {
-                        field
-                            .options
-                            .iter()
-                            .map(|choice| choice.id.as_str())
-                            .collect()
-                    })
-                }
-                _ => Vec::new(),
-            };
+            let allowed = allowed(scheme, name);
             if allowed.is_empty() {
                 json!({ "name": name })
             } else {

@@ -1216,6 +1216,75 @@ fn a_type_takes_only_the_parents_it_lists() {
 }
 
 #[test]
+fn a_pair_the_scheme_now_refuses_is_reported_with_its_fix() {
+    let scratch = Scratch::new();
+    let repo = epics_hold_stories(&scratch);
+    let run = |args: &[&str]| tm(&scratch, &repo, args);
+    let said = |args: &[&str]| String::from_utf8_lossy(&run(args).stdout).into_owned();
+    let broken = "type story may not be under type task";
+    let doctor = said(&["doctor"]);
+    assert!(doctor.contains(&format!("{broken}: TM-3\n")), "{doctor}");
+    let shown = said(&["show", "TM-3"]);
+    assert!(shown.contains(broken), "{shown}");
+    let rule = json!({ "rule": "parent_type", "type": "story", "parent_type": "task" });
+    assert_eq!(
+        data(&run(&["--json", "show", "TM-3"]))["violations"],
+        json!([rule])
+    );
+
+    let mut row = rule;
+    row["issue"] = json!("TM-3");
+    row["fix"] = json!("tm edit TM-3 --parent '<key>'");
+    row["parent_types"] = json!(["epic"]);
+    row["types"] = json!(["task", "bug", "sub_task", "spike", "design", "chore"]);
+    row["alternatives"] = json!([
+        "tm edit TM-3 --set 'type=<type>'",
+        "tm edit TM-3 --no-parent"
+    ]);
+    assert_eq!(data(&run(&["--json", "fix"]))["violations"], json!([row]));
+    assert_eq!(
+        said(&["fix"]),
+        format!(
+            "TM-3  {broken}: tm edit TM-3 --parent '<key>' (epic); or tm edit TM-3 --set \
+             'type=<type>' (task, bug, sub_task, spike, design, chore); or tm edit TM-3 --no-parent\n"
+        )
+    );
+
+    // Retyping the parent mends the child, which no write touched.
+    assert!(
+        run(&["edit", "TM-2", "--set", "type=epic"])
+            .status
+            .success()
+    );
+    let doctor = said(&["doctor"]);
+    assert!(doctor.contains("every Issue in TM fits"), "{doctor}");
+}
+
+#[test]
+fn fix_offers_only_no_parent_where_no_type_may_have_one() {
+    let scratch = Scratch::new();
+    let repo = epics_hold_stories(&scratch);
+    let types = [
+        "epic", "story", "task", "bug", "sub_task", "spike", "design",
+    ];
+    let none = types.map(|id| format!("[types.{id}]\nworkflow = \"default\"\nparents = []\n"));
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        none.concat(),
+    )
+    .unwrap();
+    let text = tm(&scratch, &repo, &["fix"]).stdout;
+    assert_eq!(
+        String::from_utf8_lossy(&text),
+        "TM-3  type story may not be under type task: tm edit TM-3 --no-parent\n"
+    );
+    let row = &data(&tm(&scratch, &repo, &["--json", "fix"]))["violations"][0];
+    for empty in ["parent_types", "types", "alternatives"] {
+        assert_eq!(row[empty], json!([]), "{empty}: {row}");
+    }
+}
+
+#[test]
 fn a_pair_the_scheme_now_refuses_is_repaired_by_retyping_its_parent() {
     let scratch = Scratch::new();
     let repo = epics_hold_stories(&scratch);

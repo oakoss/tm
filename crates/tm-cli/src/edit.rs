@@ -94,6 +94,14 @@ impl Edit {
         }
     }
 
+    /// `tm edit ISSUE --no-parent`.
+    pub(crate) fn unparenting(issue: &str) -> Self {
+        let mut edit = Self::field(issue, "", None, None);
+        edit.unset.clear();
+        edit.no_parent = true;
+        edit
+    }
+
     /// `tm edit ISSUE` giving `field` the value `value` by the flag that
     /// takes it: `--label`, `--parent`, `--add` for a field of several
     /// values, else `--set`.
