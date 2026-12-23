@@ -1302,6 +1302,60 @@ fn a_pair_the_scheme_now_refuses_is_repaired_by_retyping_its_parent() {
     assert!(!run(&["edit", "TM-2", "--set", "type=task"]));
 }
 
+/// Following the fix as printed is not refused again for the rest.
+#[test]
+fn a_create_names_every_field_it_lacks_at_once() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    fs::write(
+        workspace_dir(&scratch, &repo).join("scheme.toml"),
+        "[fields.area]\ntype = \"number\"\n\n[workflows.default]\nstart = \"todo\"\nstatuses = [\n  { id = \"todo\", category = \"todo\", requires = [\"area\"] },\n  { id = \"doing\", category = \"active\", requires = [\"description\", \"area\"] },\n]\n",
+    )
+    .unwrap();
+    for (given, needs, target, flags) in [
+        (
+            &["--type=bug"][..],
+            &["title", "area"][..],
+            "todo",
+            "--title '<title>' --set 'area=<value>'",
+        ),
+        (
+            &["--type=bug", "--set=status=doing"],
+            &["title", "description", "area"],
+            "doing",
+            "--title '<title>' --set 'description=<value>' --set 'area=<value>'",
+        ),
+    ] {
+        let args = [&["--json", "create"], given].concat();
+        let refused = tm(&scratch, &repo, &args);
+        let error = doc(&refused);
+        assert_eq!(error["error"], "missing_fields", "{error}");
+        let named: Vec<&str> = (error["fields"].as_array().unwrap().iter())
+            .map(|field| field["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(named, needs, "{error}");
+        assert_eq!(error["target"], target, "{error}");
+        assert_eq!(
+            error["message"],
+            format!("a new Issue needs {}", needs.join(", "))
+        );
+        let fix = format!("tm create {} {flags}", given.join(" "));
+        assert_eq!(error["fix"], fix.as_str());
+
+        let filled: Vec<String> = (needs.iter())
+            .map(|name| match *name {
+                "title" => "--title=t".to_owned(),
+                "area" => "--set=area=2".to_owned(),
+                name => format!("--set={name}=x"),
+            })
+            .collect();
+        let filled: Vec<&str> = filled.iter().map(String::as_str).collect();
+        let made = tm(&scratch, &repo, &[&["create"], given, &filled].concat());
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
 #[test]
 fn a_new_issue_starts_from_its_types_description_template() {
     let scratch = Scratch::new();

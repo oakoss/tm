@@ -151,7 +151,7 @@ fn new_issue(scheme: &Scheme, create: &Create, parent: Option<Uuid>) -> NewIssue
 }
 
 /// `missing_fields` with each field's allowed values, and the starting
-/// Status when it requires them. Without a type the Status cannot be given,
+/// Status when it requires any. Without a type the Status cannot be given,
 /// since it follows from the type, so it is not named.
 fn missing(
     scheme: &Scheme,

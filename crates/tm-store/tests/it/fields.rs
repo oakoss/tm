@@ -798,7 +798,7 @@ fn imported(store: &mut Store, issue: Uuid, name: &str, value: Value) {
 }
 
 #[test]
-fn a_field_the_scheme_requires_is_refused_apart_from_the_status() {
+fn a_field_the_scheme_requires_is_refused_with_those_the_status_does() {
     let dir = TempDir::new();
     let mut scheme = requiring();
     let tier = scheme.fields.iter_mut().find(|f| f.name == "tier").unwrap();
@@ -826,7 +826,19 @@ fn a_field_the_scheme_requires_is_refused_apart_from_the_status() {
             draft(issue, set_field("status", json!("in_progress"))),
         ])
         .unwrap_err();
-    assert_eq!(missing(refused), (vec!["tier".to_owned()], None));
+    assert!(
+        (refused.to_string()).ends_with(" is missing fields it needs in in_progress: tier, area"),
+        "{refused}"
+    );
+    assert_eq!(
+        missing(refused),
+        (
+            vec!["tier".to_owned(), "area".to_owned()],
+            Some("in_progress".to_owned())
+        )
+    );
+    let alone = set(&mut store, issue, "tier", Value::Null).unwrap_err();
+    assert_eq!(missing(alone), (vec!["tier".to_owned()], None));
 }
 
 #[test]
