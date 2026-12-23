@@ -183,6 +183,13 @@ pub enum StoreError {
     WorkspaceNotEmpty { workspace: Uuid, held: i64 },
     #[error("line {line} of the file: {reason}")]
     InvalidExport { line: usize, reason: String },
+    /// The operation on `line` of an export needs a newer tm.
+    #[error("line {line} of the file: {source}")]
+    NewerOperation {
+        line: usize,
+        #[source]
+        source: OpError,
+    },
     #[error("the export's operations are format {found}, and this tm reads {supported}")]
     ExportFormat { found: u16, supported: u16 },
     #[error("reading or writing an export: {0}")]
@@ -2283,6 +2290,15 @@ fn write_drafts(
     shortlist::check_batch(tx, &ops, &half_held)?;
     memory::check_batch(tx, &ops)?;
     Ok((ops, hlc))
+}
+
+/// The change a logged `payload` holds. One that names a kind this tm cannot
+/// read is taken for a newer tm's; only replay and restore check its hash.
+pub(crate) fn logged(payload: &str) -> Result<Change, StoreError> {
+    Change::read(payload).map_err(|err| match err {
+        OpError::Payload(err) => StoreError::Corrupt(format!("a logged payload: {err}")),
+        err => err.into(),
+    })
 }
 
 /// The latest server position in `project`'s log.

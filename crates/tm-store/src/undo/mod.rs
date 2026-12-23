@@ -12,7 +12,9 @@ use tm_core::op::{
     ClaimAction,
 };
 use tm_core::snooze::{self, Snooze};
-use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, finding, link, memory, shortlist};
+use tm_core::{
+    Actor, Change, Hlc, Op, OpError, ProjectId, Subject, finding, link, memory, shortlist,
+};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
@@ -347,6 +349,8 @@ const fn failed(err: &StoreError) -> bool {
         StoreError::Busy(_)
             | StoreError::Sqlite(_)
             | StoreError::Corrupt(_)
+            // Else a write would land over a value a newer tm wrote.
+            | StoreError::Op(OpError::Unknown(_))
             | StoreError::Clock(_)
             | StoreError::Replay { .. }
             | StoreError::NewerStore { .. }
@@ -561,8 +565,7 @@ fn batch_ops(conn: &Connection, batch: Uuid) -> Result<Vec<BatchOp>, StoreError>
             seq: row.get(0)?,
             op_id: uuid_from(&row.get::<_, Vec<u8>>(1)?)?,
             issue: uuid_from(&row.get::<_, Vec<u8>>(2)?)?,
-            change: serde_json::from_str(&payload)
-                .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?,
+            change: crate::logged(&payload)?,
         });
     }
     Ok(ops)
@@ -827,8 +830,7 @@ fn target_ops(
                 .map(|batch| uuid_from(&batch))
                 .transpose()?,
             version: Version::from_row(row, 1)?,
-            change: serde_json::from_str(&payload)
-                .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?,
+            change: crate::logged(&payload)?,
         });
     }
     Ok(ops)

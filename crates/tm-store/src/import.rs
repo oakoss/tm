@@ -960,8 +960,7 @@ pub(crate) fn base(
         let key = (uuid_from(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?);
         let version = Version::from_row(row, 2)?;
         let payload: String = row.get(8)?;
-        let change: Change = serde_json::from_str(&payload)
-            .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?;
+        let change: Change = crate::logged(&payload)?;
         if winners
             .get(&key)
             .is_none_or(|(best, _)| version.beats(best))

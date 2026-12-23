@@ -206,6 +206,8 @@ fn about_file(err: &CliError, path: &str) -> bool {
     match err.code {
         "invalid_export" | "workspace_mismatch" | "export_format_changed" => true,
         "io" => err.details.get("path") == Some(&json!(path)),
+        // A line of the file, not a store that is itself too new.
+        "upgrade_required" => err.details.contains_key("line"),
         _ => false,
     }
 }
@@ -429,6 +431,17 @@ mod tests {
         assert!(about_file(&io("a"), "a"));
         assert!(!about_file(&io("/home/workspaces"), "a"), "tm's own home");
         assert!(!about_file(&CliError::new("busy", "x"), "a"));
+        let newer = CliError::from(tm_store::StoreError::NewerOperation {
+            line: 3,
+            source: tm_core::OpError::Unknown("add_widget".into()),
+        });
+        assert!(about_file(&newer, "a"));
+        let store = CliError::from(tm_store::StoreError::NewerStore {
+            found: 2,
+            supported: 1,
+        });
+        assert_eq!(store.code, newer.code);
+        assert!(!about_file(&store, "a"), "no other file helps");
     }
 
     #[test]

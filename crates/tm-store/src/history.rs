@@ -124,8 +124,7 @@ impl Store {
                     utc_ms: row.get(7)?,
                     offset_min: row.get(3)?,
                     subject,
-                    change: serde_json::from_str(&payload)
-                        .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?,
+                    change: crate::logged(&payload)?,
                     unapplied,
                     lost,
                 });

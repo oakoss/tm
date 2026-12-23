@@ -404,8 +404,7 @@ pub(crate) fn not_editable(
     if on != issue.as_bytes() {
         return Ok(Some(format!("comment {comment} is on another Issue")));
     }
-    let change: Change = serde_json::from_str(&payload)
-        .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?;
+    let change: Change = crate::logged(&payload)?;
     Ok(match change {
         Change::Comment { .. } => None,
         Change::Ask { .. } | Change::Answer { .. } | Change::Withdraw { .. } => Some(
