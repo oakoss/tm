@@ -251,7 +251,7 @@ pub(crate) fn import_records(
         let target = workspace::locate(&home, &found)?;
         let staged = Staged::new(&std::env::temp_dir())?;
         tm_store::copy_store(&target.store_path(), &staged.store())?;
-        let all = here::schemes_at(&found, &target, &cwd)?;
+        let all = here::schemes_at(&found, &target, &cwd).map_err(here::unusable)?;
         let copy = Store::open_existing(&staged.store(), target.id)?;
         let schemes = here::by_project(&copy, all)?;
         warnings.extend(schemes.unheld().map(here::unheld_warning));

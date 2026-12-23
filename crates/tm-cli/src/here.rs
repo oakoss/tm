@@ -391,10 +391,16 @@ pub(crate) fn drop_held(store: &Store, warnings: &mut Vec<String>) {
     warnings.retain(|warning| !held.contains(warning));
 }
 
+/// The error of a live Scheme file that cannot be used, with the command that
+/// judges its repair.
+pub(crate) fn unusable(fault: SchemeFileError) -> CliError {
+    CliError::from(fault).fix("tm scheme check '<file>'")
+}
+
 /// The Here, unless its Scheme file could not be read (ADR 0022).
 fn schemed((here, fault): PastScheme) -> Result<Here, CliError> {
     match fault {
-        Some(fault) => Err(fault.into()),
+        Some(fault) => Err(unusable(fault)),
         None => Ok(here),
     }
 }
