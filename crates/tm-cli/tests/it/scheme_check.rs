@@ -3,10 +3,12 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use serde_json::json;
 use tm_core::Actor;
-use tm_store::workspace::{PathProject, RepoFile};
+use tm_store::scheme_file::{Source, resolve_all};
+use tm_store::workspace::{PathProject, RepoFile, Workspace};
 
 use crate::support::{Scratch, data, git, initialized, text, tm};
 
@@ -618,4 +620,363 @@ fn a_candidate_that_does_not_parse_names_its_file_and_line() {
     let out = tm(&scratch, &repo, &["scheme", "check", &file]);
     assert!(!out.status.success());
     assert!(text(&out.stderr).contains(&format!("{file}:2")), "{out:?}");
+}
+
+/// A Project's `area` field, or the Workspace's `size`, of type `kind`.
+fn area(kind: &str) -> String {
+    format!("[projects.TM.fields.area]\ntype = \"{kind}\"\n")
+}
+
+fn size(kind: &str) -> String {
+    format!("[fields.size]\ntype = \"{kind}\"\n")
+}
+
+fn workspace_file(scratch: &Scratch, repo: &Path) -> PathBuf {
+    let file = fs::read_to_string(repo.join(".config/tm.toml")).unwrap();
+    let id = RepoFile::parse(&file).unwrap().workspace;
+    Workspace::at(&scratch.home(), id).dir.join("scheme.toml")
+}
+
+const BOGUS: &str = ":2: \"bogus\" is not a field type; one of:";
+
+/// What a field of type bogus is refused with.
+fn message() -> String {
+    let source = Source {
+        path: Path::new("x"),
+        text: &size("bogus"),
+    };
+    resolve_all(Some(source), None, &[]).unwrap_err().message
+}
+
+fn fix_names_the_check(out: &Output) {
+    let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["error"], "invalid_scheme", "{error}");
+    assert_eq!(error["fix"], "tm scheme check '<file>'", "{error}");
+}
+
+#[test]
+fn a_repair_is_judged_against_the_scheme_without_the_broken_file() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let live = repo.join(".config/tm/scheme.toml");
+    repo_scheme(&repo, &area("bogus"));
+    let listed = tm(&scratch, &repo, &["list"]);
+    let said = text(&listed.stderr);
+    assert!(
+        said.ends_with("  fix: tm scheme check '<file>'\n"),
+        "{said}"
+    );
+
+    // Requires a field, so the repair is seen to be judged.
+    let fix = candidate(&scratch, &todo_requires_area());
+    let out = tm(&scratch, &repo, &["scheme", "check", &fix]);
+    assert!(out.status.success(), "{out:?}");
+    let said = text(&out.stdout);
+    let (head, rest) = said.split_once("so this compares with ").unwrap();
+    assert!(
+        head.starts_with(&format!("{fix} in place of the repo's Scheme file:\n")),
+        "{said}"
+    );
+    assert!(head.contains(&format!("scheme.toml{BOGUS}")), "{said}");
+    assert_eq!(
+        rest,
+        "the Scheme without .config/tm/scheme.toml:\nTM: makes 1 Issue non-conforming\n  adds  todo requires area: TM-2\n"
+    );
+    assert_eq!(fs::read_to_string(&live).unwrap(), area("bogus"));
+
+    let doc = tm(&scratch, &repo, &["--json", "scheme", "check", &fix]);
+    let data = data(&doc);
+    let broken = json!({ "path": live.to_str().unwrap(), "line": 2, "message": message() });
+    assert_eq!(data["broken"], broken);
+    assert_eq!(data["compared_with"], "without_it");
+    assert_eq!(data.get("repair_next"), None, "{data}");
+
+    // One with no tables takes the broken file's place.
+    let empty = candidate(&scratch, "# nothing yet\n");
+    let said = text(&tm(&scratch, &repo, &["scheme", "check", &empty]).stdout);
+    assert!(
+        said.contains(" in place of the repo's Scheme file:\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_repairs_own_fault_is_the_one_reported() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(&repo, &area("bogus"));
+    for (text_of, says) in [
+        (area("bogus"), BOGUS),
+        // Its layer cannot be told, which must not hide the slip.
+        (
+            "[projects.TM.fields.area\ntype = \"number\"\n".to_owned(),
+            ":1: unclosed table",
+        ),
+        (size("bogus"), BOGUS),
+    ] {
+        let file = candidate(&scratch, &text_of);
+        let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let said = text(&out.stderr);
+        assert!(said.starts_with(&format!("tm: {file}{says}")), "{said}");
+    }
+}
+
+#[test]
+fn with_both_files_broken_the_workspaces_is_repaired_first() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let workspace = workspace_file(&scratch, &repo);
+    repo_scheme(&repo, &area("bogus"));
+    fs::write(&workspace, size("bogus")).unwrap();
+    let check = |text_of: &str| {
+        let file = candidate(&scratch, text_of);
+        tm(&scratch, &repo, &["--json", "scheme", "check", &file])
+    };
+    let judged = data(&check(&size("number")));
+    assert_eq!(judged["compared_with"], "built_in", "{judged}");
+    assert_eq!(judged["change"]["layer"], "Workspace's", "{judged}");
+    let live = repo.join(".config/tm/scheme.toml");
+    for (key, path) in [("broken", &workspace), ("repair_next", &live)] {
+        let fault = json!({ "path": path.to_str().unwrap(), "line": 2, "message": message() });
+        assert_eq!(judged[key], fault, "{key}");
+    }
+    // One with no tables takes the place of the file to repair first.
+    let empty = data(&check("# nothing yet\n"));
+    assert_eq!(empty["change"]["layer"], "Workspace's", "{empty}");
+    let file = candidate(&scratch, &size("number"));
+    let said = text(&tm(&scratch, &repo, &["scheme", "check", &file]).stdout);
+    assert!(
+        said.contains(
+            "so this judges without the repo's file; if yours removed what it needs, put that back, else repair it next\n"
+        ),
+        "{said}"
+    );
+
+    // The repo's file builds on the Workspace's, so it waits, whether that is
+    // the only one broken or not.
+    for repo_kind in ["bogus", "number"] {
+        repo_scheme(&repo, &area(repo_kind));
+        let refused = check(&area("number"));
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(error["path"], workspace.to_str().unwrap(), "{error}");
+        fix_names_the_check(&refused);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.ends_with("; repair that file first"), "{error}");
+    }
+}
+
+/// The repo's file uses a type the Workspace's stopped defining.
+#[test]
+fn a_workspace_change_that_repairs_the_repos_file_is_judged() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(
+        &repo,
+        "[projects.TM.types.task]\nworkflow = \"default\"\nparents = [\"saga\"]\n",
+    );
+    let refused = candidate(&scratch, &size("number"));
+    let out = tm(&scratch, &repo, &["scheme", "check", &refused]);
+    assert!(
+        text(&out.stderr).contains("; repair that file first"),
+        "{out:?}"
+    );
+    let mends = candidate(&scratch, "[types.saga]\nworkflow = \"default\"\n");
+    let out = tm(&scratch, &repo, &["scheme", "check", &mends]);
+    assert!(out.status.success(), "{out:?}");
+    let said = text(&out.stdout);
+    assert!(
+        said.contains(" in place of the Workspace's Scheme file:\n"),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(".config/tm/scheme.toml:\nTM: no Issue changes\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_file_broken_at_a_commit_compares_without_it_and_a_broken_working_tree_is_refused() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(&repo, &area("bogus"));
+    git(&scratch, &repo, &["add", "--all"]);
+    git(&scratch, &repo, &["commit", "--quiet", "-m", "a slip"]);
+    let against = || tm(&scratch, &repo, &["scheme", "check", "--against", "HEAD"]);
+    let refused = against();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let said = text(&refused.stderr);
+    assert!(said.contains(BOGUS), "{said}");
+    assert!(
+        said.ends_with("  fix: tm scheme check '<file>'\n"),
+        "{said}"
+    );
+
+    repo_scheme(&repo, &todo_requires_area());
+    let out = against();
+    assert!(out.status.success(), "{out:?}");
+    let said = text(&out.stdout);
+    assert!(said.contains(&format!("HEAD:./.config/tm/scheme.toml{BOGUS}")));
+    let json = tm(
+        &scratch,
+        &repo,
+        &["--json", "scheme", "check", "--against", "HEAD"],
+    );
+    assert_eq!(data(&json)["compared_with"], "without_it");
+    assert_eq!(data(&json)["broken"]["line"], 2);
+    assert!(
+        said.ends_with(
+            "so this compares with the Scheme without .config/tm/scheme.toml:\nTM: makes 1 Issue non-conforming\n  adds  todo requires area: TM-2\n"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_repaired_like_one_that_does_not_parse() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let live = repo.join(".config/tm/scheme.toml");
+    let workspace = workspace_file(&scratch, &repo);
+    fs::write(&live, b"# \xff\n").unwrap();
+    let check = |text_of: &str| {
+        let file = candidate(&scratch, text_of);
+        tm(&scratch, &repo, &["--json", "scheme", "check", &file])
+    };
+    let judged = data(&check(&todo_requires_area()));
+    assert_eq!(judged["compared_with"], "without_it", "{judged}");
+    let why = judged["broken"]["message"].as_str().unwrap();
+    assert!(why.starts_with("cannot be read"), "{judged}");
+    let broken = &judged["projects"][0]["made_non_conforming"];
+    assert_eq!(broken, &json!(["TM-2"]));
+
+    // Nothing says what the Workspace's change does to a file no one can read.
+    let refused = check(&size("number"));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    fix_names_the_check(&refused);
+
+    fs::write(&workspace, size("bogus")).unwrap();
+    let judged = data(&check(&size("number")));
+    for (key, path) in [("broken", &workspace), ("repair_next", &live)] {
+        assert_eq!(judged[key]["path"], path.to_str().unwrap(), "{judged}");
+    }
+
+    // A repo file using a type the Workspace's defined is not to blame.
+    fs::write(&workspace, b"# \xff\n").unwrap();
+    let uses = "[projects.TM.types.task]\nworkflow = \"default\"\nparents = [\"saga\"]\n";
+    for repo_file in [uses, "# \n"] {
+        fs::write(&live, repo_file).unwrap();
+        let refused = check(uses);
+        fix_names_the_check(&refused);
+        let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(error["path"], workspace.to_str().unwrap(), "{error}");
+    }
+    let judged = data(&check(&size("number")));
+    assert_eq!(judged["broken"]["path"], workspace.to_str().unwrap());
+}
+
+/// Its own Statuses say what is finished, not the built-in Scheme's, which is
+/// what Issues are read by past a broken file.
+#[test]
+fn a_repair_is_judged_by_its_own_finished_statuses() {
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let workspace = workspace_file(&scratch, &repo);
+    let pairs = |readiness: &str| {
+        format!(
+            "[link_types.pairs]\noutward = \"pairs with\"\ninward = \"is paired with\"\nreadiness = \"{readiness}\"\n"
+        )
+    };
+    fs::write(&workspace, pairs("none")).unwrap();
+    repo_scheme(
+        &repo,
+        "[projects.TM.workflows.default]\nstart = \"todo\"\nstatuses = [\n  { id = \"todo\", category = \"todo\" },\n  { id = \"done\", category = \"active\" },\n  { id = \"released\", category = \"done\" },\n]\n",
+    );
+    for _ in 0..4 {
+        new_task(&scratch, &repo, &[]);
+    }
+    for args in [
+        ["link", "TM-1", "pairs", "with", "TM-2"],
+        ["link", "TM-2", "pairs", "with", "TM-1"],
+        ["link", "TM-3", "pairs", "with", "TM-4"],
+    ] {
+        assert!(tm(&scratch, &repo, &args).status.success(), "{args:?}");
+    }
+    for (key, status) in [("TM-1", "done"), ("TM-2", "done"), ("TM-4", "released")] {
+        let out = tm(&scratch, &repo, &["move", key, status]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let file = candidate(&scratch, &pairs("blocks"));
+    let check = || text(&tm(&scratch, &repo, &["scheme", "check", &file]).stdout);
+    let says = "  makes Link type pairs hold back TM-1, TM-2\n  holds back a cycle no Issue in it can leave: TM-1 -> TM-2 -> TM-1\n";
+    assert!(check().ends_with(says), "{}", check());
+    fs::write(&workspace, "[link_types.pairs\n").unwrap();
+    assert!(check().ends_with(says), "{}", check());
+}
+
+#[test]
+fn a_workspace_change_that_breaks_the_repos_file_is_named() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(
+        &repo,
+        "[projects.TM.types.task]\nworkflow = \"default\"\nparents = [\"epic\"]\n",
+    );
+    let workspace = workspace_file(&scratch, &repo);
+    let file = candidate(&scratch, "[remove]\ntypes = [\"epic\"]\n");
+    for live in ["", &size("bogus")] {
+        fs::write(&workspace, live).unwrap();
+        let out = tm(&scratch, &repo, &["scheme", "check", &file]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let said = text(&out.stderr);
+        let ends = format!("; {file} removes what that file needs\n");
+        assert!(said.contains(".config/tm/scheme.toml:3:"), "{said}");
+        assert!(said.ends_with(&ends), "{said}");
+    }
+}
+
+#[test]
+fn every_command_a_broken_file_stops_names_the_check() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let records = scratch.0.join("records.jsonl");
+    let out = tm(&scratch, &repo, &["export", "--records"]);
+    fs::write(&records, &out.stdout).unwrap();
+    repo_scheme(&repo, &area("bogus"));
+    let records = records.to_str().unwrap();
+    for args in [
+        &["--json", "list"][..],
+        &["--json", "create", "--type", "task", "--title", "t"],
+        &["--json", "scheme", "show"],
+        &["--json", "import", "--records", "--dry-run", records],
+    ] {
+        fix_names_the_check(&tm(&scratch, &repo, args));
+    }
+    let doctor = text(&tm(&scratch, &repo, &["doctor"]).stdout);
+    assert!(
+        doctor.contains("\n  tm scheme check FILE judges a repair of it\n"),
+        "{doctor}"
+    );
+}
+
+#[test]
+fn a_check_keeps_the_stores_warnings_whether_it_judges_or_not() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    let mapped = repo.join(".config/tm.toml");
+    let file = fs::read_to_string(&mapped).unwrap();
+    let unheld = format!("{file}\n[[paths]]\nprefix = \"new\"\nproject = \"NEW\"\n");
+    fs::write(&mapped, unheld).unwrap();
+    repo_scheme(&repo, "[projects.NEW.fields.size]\ntype = \"number\"\n");
+    let good = candidate(&scratch, &size("number"));
+    for file in [good.as_str(), "missing.toml"] {
+        let out = tm(&scratch, &repo, &["scheme", "check", file]);
+        let warned = text(&out.stderr);
+        assert!(
+            warned.contains("Scheme tables for Project NEW"),
+            "{file}: {warned}"
+        );
+    }
 }

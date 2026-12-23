@@ -662,6 +662,9 @@ enum SchemeAction {
         issue_type: Option<String>,
     },
     /// Show what a Scheme change would break or mend; writes nothing.
+    ///
+    /// While a Scheme file cannot be used, it judges a repair of that file,
+    /// compared with the Scheme without it.
     Check {
         /// A Scheme file in place of the Workspace's, or the repo's when it has a projects table.
         #[arg(value_name = "FILE", required_unless_present = "against")]
@@ -992,7 +995,8 @@ fn loaded_scheme() -> Result<(Layered, Vec<String>), CliError> {
         Ok((home, cwd, found)) => {
             let workspace = tm_store::workspace::locate(&home, &found)?;
             let cwd = here::canonical(&cwd)?;
-            Ok((here::layered_at(&found, &workspace, &cwd)?, Vec::new()))
+            let layered = here::layered_at(&found, &workspace, &cwd).map_err(here::unusable)?;
+            Ok((layered, Vec::new()))
         }
         Err(err) if err.code == "no_workspace" => {
             let warning = "no repo file maps this directory, so this is the built-in Scheme";

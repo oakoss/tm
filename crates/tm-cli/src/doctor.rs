@@ -105,7 +105,7 @@ pub(crate) fn run() -> Result<Output, CliError> {
     };
     let scheme = fault
         .as_ref()
-        .map(|fault| json!({ "path": fault.path, "line": fault.line, "message": fault.message }));
+        .map(|fault| json!({ "path": fault.path.display().to_string(), "line": fault.line, "message": fault.message }));
     let judged = judge(&here, fault.is_some());
     let (violations, unchecked) = match &judged {
         Ok((RepoIssues { unchecked, .. }, by_rule)) => {
@@ -135,7 +135,8 @@ pub(crate) fn run() -> Result<Output, CliError> {
     if let Some(fault) = &fault {
         let _ = writeln!(
             text,
-            "the Scheme cannot be read, so every command that reads it stops:\n  {fault}"
+            "the Scheme cannot be read, so every command that reads it stops:\n  {fault}\n  \
+             tm scheme check FILE judges a repair of it"
         );
     }
     if lost.is_empty() && problems.is_empty() {

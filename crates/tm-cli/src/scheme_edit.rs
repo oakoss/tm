@@ -1,6 +1,7 @@
 //! `tm scheme edit`: a Scheme file changed in the person's editor, written
 //! only on their yes to its diff and what `tm scheme check` reports for it.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -127,37 +128,12 @@ fn edit(
     // Read again, as Issues may have changed while the editor was open.
     let read = scheme_check::scoped(here).map_err(|err| keep(&err.message))?;
     let after = replaced(&before, layer, (&draft, Some(&text)));
-    // A file that does not parse has no Scheme to compare with: the baseline
-    // is the Scheme without it, or the built-in Scheme when the other layer
-    // does not resolve without it.
-    let (baseline, against, other_fails) = match broken {
-        None => (before.clone(), None, false),
-        Some(fault) => {
-            let without = replaced(&before, layer, (&path, None));
-            let (mapped, _) = here::mapping(&here.found, &here.cwd);
-            if without.resolve_all(&mapped).is_ok() {
-                let against = format!("the Scheme without {name}");
-                (without, Some((fault, against)), false)
-            } else {
-                let against = "the built-in Scheme".to_owned();
-                (bare(&before), Some((fault, against)), true)
-            }
-        }
-    };
-    // Only a repo file that fails without this layer too may fail for its
-    // own sake; one that resolved without it is broken by this edit.
-    let (baseline, after, next) = match layer {
-        Layer::Workspace if other_fails => past_the_repo_file(here, (baseline, after)),
-        _ => (baseline, after, None),
-    };
-    let (mut shown, mut data) =
-        scheme_check::preview(here, &read, &baseline, &after).map_err(|err| keep(&err.message))?;
-    if let Some((fault, against)) = against {
-        shown.insert_str(0, &format!("{fault}\nso this compares with {against}:\n"));
-    }
-    if let Some(next) = next {
-        shown.insert_str(0, &next);
-    }
+    let judged = judged(here, (layer, broken), &before, after);
+    let (preview, mut data) = scheme_check::preview(here, &read, &judged.before, &judged.after)
+        .map_err(|err| keep(&err.message))?;
+    let next = "previews without .config/tm/scheme.toml; writing leaves it failing: if this edit removed what it \
+                needs, answer no and put that back, else repair it next with tm scheme edit";
+    let shown = format!("{}{preview}", judged.lead(next));
     let diff = crate::diff::unified(name, was.as_deref(), &text);
     let yes = confirm(&format!("{diff}\n{shown}"), &format!("Write {file}?"))
         .map_err(|why| keep(&why))?;
@@ -217,32 +193,102 @@ fn discard(draft: &Path) -> Vec<String> {
 
 /// `before` with `layer`'s file at `path` holding `text`, or absent. The
 /// draft's path makes a fault name the line in the file the person edited.
-fn replaced(before: &Texts, layer: Layer, (path, text): (&Path, Option<&str>)) -> Texts {
+pub(crate) fn replaced(before: &Texts, layer: Layer, (path, text): (&Path, Option<&str>)) -> Texts {
     let mut after = before.clone();
     *layer.slot(&mut after) = (path.to_path_buf(), text.map(str::to_owned));
     after
 }
 
-/// A Workspace repair's `baseline` and `after` without the repo file when
-/// that fails too, so neither file waits on the other, with the line saying
-/// so. A repo repair never needs this: it is refused while the Workspace file
-/// fails, and the Workspace file resolves without the repo's.
-fn past_the_repo_file(
+/// What a change is compared with while a live file is broken.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Baseline {
+    /// The Scheme without this layer's file.
+    Without(Layer),
+    BuiltIn,
+}
+
+impl Baseline {
+    fn text(self) -> String {
+        match self {
+            Self::Without(layer) => format!("the Scheme without {}", layer.name()),
+            Self::BuiltIn => "the built-in Scheme".to_owned(),
+        }
+    }
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Without(_) => "without_it",
+            Self::BuiltIn => "built_in",
+        }
+    }
+}
+
+/// The two Schemes a change is judged between, and why they are not the files
+/// as they stand when one of those is broken.
+pub(crate) struct Judged {
+    pub(crate) before: Texts,
+    pub(crate) after: Texts,
+    /// The fault in a live file, which `before` is without, and what is left.
+    pub(crate) broken: Option<(SchemeFileError, Baseline)>,
+    /// The repo file's own fault, both sides being without it.
+    pub(crate) next: Option<SchemeFileError>,
+}
+
+impl Judged {
+    /// The lines that go before what the change does; `next` says what is
+    /// done about a repo file left out.
+    pub(crate) fn lead(&self, next: &str) -> String {
+        let mut lead = String::new();
+        if let Some(fault) = &self.next {
+            let _ = writeln!(lead, "{fault}\nso this {next}");
+        }
+        if let Some((fault, against)) = &self.broken {
+            let against = against.text();
+            let _ = writeln!(lead, "{fault}\nso this compares with {against}:");
+        }
+        lead
+    }
+}
+
+/// `after` against `before`. `broken` is the fault in `layer`'s live file when
+/// it has one: that file then has no Scheme to compare with, so the baseline
+/// is the Scheme without it, or the built-in Scheme when the other layer does
+/// not resolve without it.
+pub(crate) fn judged(
     here: &Here,
-    (baseline, after): (Texts, Texts),
-) -> (Texts, Texts, Option<String>) {
-    let (mapped, _) = here::mapping(&here.found, &here.cwd);
-    let other = match after.resolve_all(&mapped) {
-        Err(other) if other.path != after.workspace.0 => other,
-        _ => return (baseline, after, None),
+    (layer, broken): (Layer, Option<&SchemeFileError>),
+    before: &Texts,
+    after: Texts,
+) -> Judged {
+    let mut judged = Judged {
+        before: before.clone(),
+        after,
+        broken: None,
+        next: None,
     };
-    let without = |texts: &Texts| replaced(texts, Layer::Repo, (&other.path, None));
-    let next = format!(
-        "{other}\nso this previews without {repo}; writing leaves it failing: if this edit \
-         removed what it needs, answer no and put that back, else repair it next with tm scheme edit\n",
-        repo = Layer::Repo.name()
-    );
-    (without(&baseline), without(&after), Some(next))
+    let Some(fault) = broken else {
+        return judged;
+    };
+    let (mapped, _) = here::mapping(&here.found, &here.cwd);
+    let without = replaced(before, layer, (&fault.path, None));
+    if without.resolve_all(&mapped).is_ok() {
+        judged.before = without;
+        judged.broken = Some((fault.clone(), Baseline::Without(layer)));
+        return judged;
+    }
+    judged.before = bare(before);
+    judged.broken = Some((fault.clone(), Baseline::BuiltIn));
+    // Only a repo file that fails without this layer too may fail for its own
+    // sake; one that resolved without it is broken by this change. A repo
+    // repair never leaves the Workspace's out: it is refused while that fails.
+    if matches!(layer, Layer::Workspace)
+        && let Err(other) = judged.after.resolve_all(&mapped)
+        && other.path != judged.after.workspace.0
+    {
+        judged.after = replaced(&judged.after, Layer::Repo, (&other.path, None));
+        judged.next = Some(other);
+    }
+    judged
 }
 
 /// `texts` with neither layer: the built-in Scheme.

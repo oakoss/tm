@@ -422,27 +422,56 @@ impl Texts {
 ///
 /// A file that exists but cannot be read.
 pub fn read_texts(workspace_dir: &Path, repo_dir: Option<&Path>) -> Result<Texts, SchemeFileError> {
-    let workspace_path = workspace_dir.join(WORKSPACE_FILE);
-    let workspace_text = text(workspace_dir, &workspace_path)?;
-    let repo = match repo_dir {
-        Some(dir) => {
-            let path = dir.join(REPO_FILE);
-            let text = text(dir, &path)?;
-            Some((path, text))
-        }
-        None => None,
-    };
-    Ok(Texts {
-        workspace: (workspace_path, workspace_text),
-        repo,
-    })
+    let (texts, unreadable) = read_texts_past(workspace_dir, repo_dir);
+    match unreadable.into_iter().next() {
+        Some(fault) => Err(fault),
+        None => Ok(texts),
+    }
 }
 
-/// Whether `text` has the repo file's shape, its tables under `projects`,
-/// rather than the Workspace file's.
+/// [`read_texts`] with each file that cannot be read as absent, and why it
+/// cannot, for judging a file that would replace it.
 #[must_use]
-pub fn is_repo_layer(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text).is_ok_and(|table| table.contains_key("projects"))
+pub fn read_texts_past(
+    workspace_dir: &Path,
+    repo_dir: Option<&Path>,
+) -> (Texts, Vec<SchemeFileError>) {
+    let mut unreadable = Vec::new();
+    let mut read = |base: &Path, file: &str| {
+        let path = base.join(file);
+        let text = text(base, &path).unwrap_or_else(|fault| {
+            unreadable.push(fault);
+            None
+        });
+        (path, text)
+    };
+    let texts = Texts {
+        workspace: read(workspace_dir, WORKSPACE_FILE),
+        repo: repo_dir.map(|dir| read(dir, REPO_FILE)),
+    };
+    (texts, unreadable)
+}
+
+/// Which layer's file a text could be, by its tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Its tables are under `projects`.
+    Repo,
+    /// They are not, or the text is not TOML, which resolving it reports.
+    Workspace,
+    /// It has none, so it could be either's.
+    Empty,
+}
+
+impl Shape {
+    #[must_use]
+    pub fn of(text: &str) -> Self {
+        match toml::from_str::<toml::Table>(text) {
+            Ok(table) if table.is_empty() => Self::Empty,
+            Ok(table) if table.contains_key("projects") => Self::Repo,
+            Ok(_) | Err(_) => Self::Workspace,
+        }
+    }
 }
 
 /// The text of the Scheme file at `path` under `base`. It is absent when a

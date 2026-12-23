@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tm_core::Scheme;
 use tm_core::link::Readiness;
 use tm_core::scheme::Category;
 use tm_core::violation::Violation;
-use tm_store::scheme_file::{self, Texts};
+use tm_store::scheme_file::{self, SchemeFileError, Shape, Texts};
 use tm_store::{Direction, IssueView, Store};
 use uuid::Uuid;
 
@@ -20,6 +20,7 @@ use crate::error::CliError;
 use crate::here::{self, Here};
 use crate::list;
 use crate::output::{Output, printable};
+use crate::scheme_edit::{self, Judged, Layer};
 
 /// The Scheme to compare with the one in effect.
 pub(crate) enum Candidate {
@@ -68,6 +69,15 @@ impl Change {
     }
 }
 
+/// Whether `scheme` places `issue` as finished. An Issue read past a broken
+/// Scheme file has its category from the built-in Scheme instead.
+fn finished(scheme: &Scheme, issue: &IssueView) -> bool {
+    let status = issue.fields.get("status").and_then(Value::as_str);
+    let category = (issue.issue_type().zip(status))
+        .and_then(|(issue_type, status)| scheme.category(issue_type, status));
+    matches!(category, Some(Category::Done | Category::Cancelled))
+}
+
 /// The Link types whose readiness differs between `before` and `after`, a
 /// type either lacks reading as `none`, with the open Issues of `issues`
 /// their Links point at.
@@ -98,7 +108,7 @@ fn link_changes(
         return Ok(links);
     }
     for issue in issues {
-        if matches!(issue.category, Some(Category::Done | Category::Cancelled)) {
+        if finished(after, issue) {
             continue;
         }
         for link in store.links(issue.id)? {
@@ -210,7 +220,9 @@ pub(crate) fn compare(before: &Scheme, after: &Scheme, issues: &[&IssueView]) ->
 }
 
 pub(crate) fn run(candidate: &Candidate) -> Result<Output, CliError> {
-    let here = here::read()?;
+    // Past a Scheme file that cannot be used, since judging its repair is what
+    // a person or an Agent needs then.
+    let (here, _) = here::read_past_scheme()?;
     match checked(&here, candidate) {
         Ok(mut output) => {
             output.warnings = here.warnings;
@@ -244,46 +256,139 @@ pub(crate) fn preview(
 
 fn checked(here: &Here, candidate: &Candidate) -> Result<Output, CliError> {
     let read = scoped(here)?;
-    let texts = scheme_file::read_texts(&here.workspace.dir, Some(&here.found.dir))?;
-    let (before, after, change) = match candidate {
+    let (texts, unreadable) =
+        scheme_file::read_texts_past(&here.workspace.dir, Some(&here.found.dir));
+    let fault = first_fault(here, &texts, &unreadable);
+    let fault = fault.as_ref();
+    let (judged, change, line) = match candidate {
         Candidate::File(path) => {
-            let (after, layer) = replaced(texts.clone(), path)?;
+            let text = fs::read_to_string(path).map_err(|err| {
+                CliError::new("io", format!("{}: cannot be read: {err}", path.display()))
+                    .with("path", path.display().to_string())
+            })?;
+            let layer = replaces(&texts, fault, &text);
+            let judged = replacing(here, (layer, fault), (&texts, &unreadable), (path, &text))?;
             let shown = path.display().to_string();
-            let line = format!("{} in place of the {layer} Scheme file:", printable(&shown));
-            (
-                texts,
-                after,
-                (json!({ "file": shown, "layer": layer }), line),
-            )
+            let whose = match layer {
+                Layer::Repo => "repo's",
+                Layer::Workspace => "Workspace's",
+            };
+            let line = format!("{} in place of the {whose} Scheme file:", printable(&shown));
+            (judged, json!({ "file": shown, "layer": whose }), line)
         }
         Candidate::Against(rev) => {
+            if let Some(fault) = fault {
+                return Err(here::unusable(fault.clone()));
+            }
             let line = format!(
                 "the repo's Scheme file at {}, then as the working tree holds it:",
                 printable(rev)
             );
             let before = at_rev(here, texts.clone(), rev)?;
-            (before, texts, (json!({ "against": rev }), line))
+            (since(here, &before, texts), json!({ "against": rev }), line)
         }
     };
-    let (text, mut data) = preview(here, &read, &before, &after)?;
-    data["change"] = change.0;
-    Ok(Output::new(format!("{}\n{text}", change.1), data))
+    let (text, mut data) = preview(here, &read, &judged.before, &judged.after)?;
+    data["change"] = change;
+    let fault = |fault: &SchemeFileError| {
+        let path = fault.path.display().to_string();
+        json!({ "path": path, "line": fault.line, "message": fault.message })
+    };
+    if let Some((broken, against)) = &judged.broken {
+        data["broken"] = fault(broken);
+        data["compared_with"] = json!(against.id());
+    }
+    if let Some(next) = &judged.next {
+        data["repair_next"] = fault(next);
+    }
+    let next = "judges without the repo's file; if yours removed what it needs, put that back, else \
+                repair it next";
+    Ok(Output::new(
+        format!("{line}\n{}{text}", judged.lead(next)),
+        data,
+    ))
 }
 
-/// `texts` with the file at `path` in place of the layer whose shape it has,
-/// and which layer that is.
-fn replaced(mut texts: Texts, path: &PathBuf) -> Result<(Texts, &'static str), CliError> {
-    let text = fs::read_to_string(path).map_err(|err| {
-        CliError::new("io", format!("{}: cannot be read: {err}", path.display()))
-            .with("path", path.display().to_string())
-    })?;
-    if scheme_file::is_repo_layer(&text) {
-        texts.repo = Some((path.clone(), Some(text)));
-        Ok((texts, "repo's"))
-    } else {
-        texts.workspace = (path.clone(), Some(text));
-        Ok((texts, "Workspace's"))
+/// The fault to repair first, if any: the Workspace's file's before the
+/// repo's, which builds on it.
+fn first_fault(
+    here: &Here,
+    texts: &Texts,
+    unreadable: &[SchemeFileError],
+) -> Option<SchemeFileError> {
+    let (mapped, _) = here::mapping(&here.found, &here.cwd);
+    (unreadable.iter())
+        .find(|fault| fault.path == texts.workspace.0)
+        .cloned()
+        .or_else(|| texts.resolve_all(&mapped).err())
+        .or_else(|| unreadable.first().cloned())
+}
+
+/// The layer whose file one holding `text` takes the place of. One without
+/// tables takes the broken file's place when there is one.
+fn replaces(texts: &Texts, fault: Option<&SchemeFileError>, text: &str) -> Layer {
+    match (Shape::of(text), fault) {
+        (Shape::Repo, _) => Layer::Repo,
+        (Shape::Empty, Some(fault)) if fault.path != texts.workspace.0 => Layer::Repo,
+        (Shape::Empty | Shape::Workspace, _) => Layer::Workspace,
     }
+}
+
+/// `texts` with `text`, from `path`, as `layer`'s file. When the other file is
+/// the broken one, that is refused until it is repaired, unless this change is
+/// what repairs it, as giving back a type the repo's file uses does; a file
+/// that cannot be read is never repaired so.
+fn replacing(
+    here: &Here,
+    (layer, fault): (Layer, Option<&SchemeFileError>),
+    (texts, unreadable): (&Texts, &[SchemeFileError]),
+    (path, text): (&Path, &str),
+) -> Result<Judged, CliError> {
+    let after = scheme_edit::replaced(texts, layer, (path, Some(text)));
+    let (mapped, _) = here::mapping(&here.found, &here.cwd);
+    let resolved = after.resolve_all(&mapped).err();
+    let elsewhere = fault
+        .filter(|fault| (fault.path == texts.workspace.0) != matches!(layer, Layer::Workspace));
+    // A repo file may use what the Workspace's defines, so nothing can be told
+    // of one while that fails.
+    let waits = elsewhere.is_some() && matches!(layer, Layer::Repo);
+    if let Some(own) = (resolved.as_ref()).filter(|own| own.path == path && !waits) {
+        return Err(own.clone().into());
+    }
+    if let Some(fault) = elsewhere {
+        if resolved.is_none() && !unreadable.contains(fault) {
+            return Ok(scheme_edit::judged(
+                here,
+                (Layer::Repo, Some(fault)),
+                texts,
+                after,
+            ));
+        }
+        let mut err = here::unusable(fault.clone());
+        err.message.push_str("; repair that file first");
+        return Err(err);
+    }
+    let mut judged = scheme_edit::judged(here, (layer, fault), texts, after);
+    // Read as absent, so nothing else says the repo's file still fails.
+    let unread = (unreadable.iter()).find(|other| Some(*other) != fault);
+    judged.next = judged.next.or(unread.cloned());
+    match resolved {
+        // The other file worked until this change, so its fault is this one's.
+        Some(other) if judged.next.is_none() => {
+            let mut err = CliError::from(other);
+            let file = printable(&path.display().to_string());
+            let _ = write!(err.message, "; {file} removes what that file needs");
+            Err(err)
+        }
+        _ => Ok(judged),
+    }
+}
+
+/// `before`, holding a commit's repo file, against `after`.
+fn since(here: &Here, before: &Texts, after: Texts) -> Judged {
+    let (mapped, _) = here::mapping(&here.found, &here.cwd);
+    let fault = before.resolve_as_read(&mapped).err();
+    scheme_edit::judged(here, (Layer::Repo, fault.as_ref()), before, after)
 }
 
 /// `texts` with the repo file as `rev` holds it, read as the working tree's
@@ -361,7 +466,7 @@ fn at_rev(here: &Here, mut texts: Texts, rev: &str) -> Result<Texts, CliError> {
 
 /// The commit `rev` names. One `git rev-parse` cannot resolve to a commit is
 /// `not_found` only when `rev` names nothing at all.
-fn commit_of(dir: &std::path::Path, rev: &str) -> Result<String, CliError> {
+fn commit_of(dir: &Path, rev: &str) -> Result<String, CliError> {
     let peeled = format!("{rev}^{{commit}}");
     let args = ["rev-parse", "--verify", "--quiet", peeled.as_str()];
     let output = crate::scan::git_output(dir, &args)?;
@@ -398,7 +503,7 @@ fn changes(
     // cross Projects.
     let open: HashSet<Uuid> = (here.store.every_issue()?.into_iter())
         .filter(|view| {
-            !matches!(view.category, Some(Category::Done | Category::Cancelled))
+            !finished(after.of(view.project), view)
                 && view.fields.get("archived") != Some(&serde_json::json!(true))
         })
         .map(|view| view.id)
