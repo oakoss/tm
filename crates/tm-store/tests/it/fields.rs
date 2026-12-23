@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use tm_core::scheme::{Field, FieldType, Parents};
+use tm_core::violation::Violation;
 use tm_core::{Change, Hlc};
 use tm_store::{Store, StoreError};
 use uuid::Uuid;
@@ -1021,7 +1022,14 @@ fn a_parent_pair_the_scheme_now_refuses_stays_editable_undone_and_imported() {
     let mut store = open(&dir.db(), &ManualClock::at(1_000));
     let [epic, user_story, task] = ["epic", "story", "task"].map(|t| typed(&mut store, t));
     set(&mut store, user_story, "parent", json!(task.to_string())).unwrap();
+    assert_eq!(violations(&store, user_story), []);
     let mut store = store.with_scheme(epics_hold_stories());
+    let under_task = [Violation::ParentType {
+        issue_type: "story".into(),
+        parent_type: "task".into(),
+    }];
+    assert_eq!(violations(&store, user_story), under_task);
+    assert_eq!(violations(&store, task), [], "the child is the one listed");
     set(&mut store, user_story, "title", json!("kept")).unwrap();
     set(&mut store, task, "title", json!("kept")).unwrap();
 
@@ -1033,11 +1041,13 @@ fn a_parent_pair_the_scheme_now_refuses_stays_editable_undone_and_imported() {
             ))
             .unwrap(),
     );
+    assert_eq!(violations(&store, user_story), []);
     unpassed(store.undo(&jace(), moved.op_id).unwrap().1);
     assert_eq!(
         field(&store, user_story, "parent"),
         Some(json!(task.to_string()))
     );
+    assert_eq!(violations(&store, user_story), under_task);
 
     set(&mut store, user_story, "parent", json!(epic.to_string())).unwrap();
     let provenance = tm_store::Provenance {
@@ -1057,6 +1067,21 @@ fn a_parent_pair_the_scheme_now_refuses_stays_editable_undone_and_imported() {
         field(&store, user_story, "parent"),
         Some(json!(task.to_string()))
     );
+    assert_eq!(violations(&store, user_story), under_task);
+
+    // A parent this store does not hold has no type to judge.
+    store
+        .connection()
+        .execute(
+            "UPDATE issues SET parent_id = ?1 WHERE id = ?2",
+            [Uuid::now_v7().as_bytes(), user_story.as_bytes()],
+        )
+        .unwrap();
+    assert_eq!(violations(&store, user_story), []);
+}
+
+fn violations(store: &Store, issue: Uuid) -> Vec<Violation> {
+    store.issue(issue).unwrap().unwrap().violations
 }
 
 #[test]

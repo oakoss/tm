@@ -2,7 +2,7 @@
 //! but a merge or a Scheme edit can leave one, so they are judged from an
 //! Issue's state rather than from the write that reached it.
 
-use serde::ser::{Serialize, SerializeMap, Serializer};
+use serde::ser::{Serialize, Serializer};
 
 use crate::scheme::{Field, Scheme};
 
@@ -20,33 +20,43 @@ pub enum Violation {
     UncarriedField { field: String },
     /// The Status is not one of its type's Workflow; an unknown type has none.
     StatusOutsideWorkflow,
+    /// Its type lists the types its parent may have, and `parent_type` is
+    /// not one.
+    ParentType {
+        issue_type: String,
+        parent_type: String,
+    },
 }
 
-/// `{"field", "rule", "status"}` with the keys it has, in the order a JSON
+/// `{"field", "parent_type", "rule", "status", "type"}` with the keys it has, in the order a JSON
 /// value sorts them, so a list written field by field matches one built as
 /// a value.
 impl Serialize for Violation {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let (rule, field, status) = match self {
-            Self::MissingField { field } => ("missing_field", Some(field), None),
-            Self::MissingForStatus { status, field } => {
-                ("missing_for_status", Some(field), Some(status))
-            }
-            Self::UnfilledTemplate { status, field } => {
-                ("unfilled_template", Some(field), Some(status))
-            }
-            Self::UncarriedField { field } => ("uncarried_field", Some(field), None),
-            Self::StatusOutsideWorkflow => ("status_outside_workflow", None, None),
+        let entries: &[(&str, &str)] = match self {
+            Self::MissingField { field } => &[("field", field), ("rule", "missing_field")],
+            Self::MissingForStatus { status, field } => &[
+                ("field", field),
+                ("rule", "missing_for_status"),
+                ("status", status),
+            ],
+            Self::UnfilledTemplate { status, field } => &[
+                ("field", field),
+                ("rule", "unfilled_template"),
+                ("status", status),
+            ],
+            Self::UncarriedField { field } => &[("field", field), ("rule", "uncarried_field")],
+            Self::StatusOutsideWorkflow => &[("rule", "status_outside_workflow")],
+            Self::ParentType {
+                issue_type,
+                parent_type,
+            } => &[
+                ("parent_type", parent_type),
+                ("rule", "parent_type"),
+                ("type", issue_type),
+            ],
         };
-        let mut map = serializer.serialize_map(None)?;
-        if let Some(field) = field {
-            map.serialize_entry("field", field)?;
-        }
-        map.serialize_entry("rule", rule)?;
-        if let Some(status) = status {
-            map.serialize_entry("status", status)?;
-        }
-        map.end()
+        serializer.collect_map(entries.iter().copied())
     }
 }
 
@@ -63,11 +73,13 @@ pub enum Held {
 /// The Violations of an Issue of `issue_type` in `status` under `scheme`:
 /// missing fields, then those its Status requires, then uncarried ones, each
 /// in the Scheme's order; `held` says what the Issue holds for a field. An
-/// unset type or Status fits any Workflow.
+/// unset type or Status fits any Workflow. `parent_type` is its parent's, or
+/// none when it has no parent or its parent's type is not known here.
 #[must_use]
 pub fn violations(
     scheme: &Scheme,
     (issue_type, status): (Option<&str>, Option<&str>),
+    parent_type: Option<&str>,
     held: impl Fn(&Field) -> Held,
 ) -> Vec<Violation> {
     let mut found: Vec<Violation> = scheme
@@ -111,6 +123,14 @@ pub fn violations(
     {
         found.push(Violation::StatusOutsideWorkflow);
     }
+    if let (Some(issue_type), Some(parent_type)) = (issue_type, parent_type)
+        && !scheme.may_be_under(issue_type, parent_type)
+    {
+        found.push(Violation::ParentType {
+            issue_type: issue_type.to_owned(),
+            parent_type: parent_type.to_owned(),
+        });
+    }
     found
 }
 
@@ -125,7 +145,8 @@ impl Violation {
             }
             Self::MissingField { .. }
             | Self::UncarriedField { .. }
-            | Self::StatusOutsideWorkflow => None,
+            | Self::StatusOutsideWorkflow
+            | Self::ParentType { .. } => None,
         }
     }
 }
@@ -151,7 +172,7 @@ pub fn added(before: &[Violation], after: Vec<Violation>) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scheme::FieldType;
+    use crate::scheme::{FieldType, Parents};
 
     fn missing(name: &str) -> Violation {
         Violation::MissingField { field: name.into() }
@@ -165,19 +186,22 @@ mod tests {
     fn an_issue_violates_its_required_fields_and_its_workflow() {
         let scheme = Scheme::built_in();
         let all = |_: &Field| Held::Value;
-        assert_eq!(violations(&scheme, (Some("task"), Some("todo")), all), []);
-        assert_eq!(violations(&scheme, (None, None), all), []);
         assert_eq!(
-            violations(&scheme, (Some("task"), Some("gone")), all),
+            violations(&scheme, (Some("task"), Some("todo")), None, all),
+            []
+        );
+        assert_eq!(violations(&scheme, (None, None), None, all), []);
+        assert_eq!(
+            violations(&scheme, (Some("task"), Some("gone")), None, all),
             [Violation::StatusOutsideWorkflow]
         );
         assert_eq!(
-            violations(&scheme, (Some("gone"), Some("todo")), all),
+            violations(&scheme, (Some("gone"), Some("todo")), None, all),
             [Violation::StatusOutsideWorkflow]
         );
         let untitled = |field: &Field| holding(field.name != "title" && field.name != "type");
         assert_eq!(
-            violations(&scheme, (Some("task"), Some("gone")), untitled),
+            violations(&scheme, (Some("task"), Some("gone")), None, untitled),
             [
                 missing("type"),
                 missing("title"),
@@ -197,20 +221,55 @@ mod tests {
         scheme.types[3].fields = Some(vec!["severity".into()]);
         let held = |field: &Field| holding(!matches!(field.name.as_str(), "description" | "plan"));
         assert_eq!(
-            violations(&scheme, (Some("bug"), Some("todo")), held),
+            violations(&scheme, (Some("bug"), Some("todo")), None, held),
             [Violation::UncarriedField {
                 field: "area".into()
             }]
         );
-        assert_eq!(violations(&scheme, (Some("task"), Some("todo")), held), []);
+        assert_eq!(
+            violations(&scheme, (Some("task"), Some("todo")), None, held),
+            []
+        );
         let without_area = |field: &Field| holding(!matches!(field.name.as_str(), "area" | "plan"));
         assert_eq!(
-            violations(&scheme, (Some("bug"), Some("todo")), without_area),
+            violations(&scheme, (Some("bug"), Some("todo")), None, without_area),
             []
         );
         assert!(scheme.carries("bug", scheme.field("waiting_on").unwrap()));
         assert!(scheme.carries("bug", scheme.field("priority").unwrap()));
         assert!(scheme.carries("gone", scheme.field("area").unwrap()));
+    }
+
+    #[test]
+    fn an_issue_violates_its_types_parents_only_under_a_type_not_listed() {
+        let mut scheme = Scheme::built_in();
+        let judged = |scheme: &Scheme, parent| {
+            violations(scheme, (Some("task"), Some("todo")), parent, |_| {
+                Held::Value
+            })
+        };
+        assert_eq!(judged(&scheme, Some("task")), []);
+        let task = (scheme.types.iter_mut())
+            .find(|kind| kind.id == "task")
+            .unwrap();
+        task.parents = Parents::Listed(vec!["epic".into()]);
+        assert_eq!(judged(&scheme, None), []);
+        assert_eq!(judged(&scheme, Some("epic")), []);
+        // A type the Scheme lacks is not one it lists.
+        for parent in ["task", "gone"] {
+            let found = judged(&scheme, Some(parent));
+            let expected = Violation::ParentType {
+                issue_type: "task".into(),
+                parent_type: parent.into(),
+            };
+            assert_eq!(found, [expected]);
+            assert_eq!(
+                serde_json::to_string(&found[0]).unwrap(),
+                format!(r#"{{"parent_type":"{parent}","rule":"parent_type","type":"task"}}"#)
+            );
+        }
+        let gone = violations(&scheme, (Some("gone"), None), Some("task"), |_| Held::Value);
+        assert_eq!(gone, []);
     }
 
     #[test]
@@ -229,13 +288,18 @@ mod tests {
             }
         }
         let judged = |description: Held| {
-            violations(&scheme, (Some("task"), Some("in_progress")), |field| {
-                if field.name == "description" {
-                    description
-                } else {
-                    Held::Value
-                }
-            })
+            violations(
+                &scheme,
+                (Some("task"), Some("in_progress")),
+                None,
+                |field| {
+                    if field.name == "description" {
+                        description
+                    } else {
+                        Held::Value
+                    }
+                },
+            )
         };
         let unfilled = |status: &str| Violation::UnfilledTemplate {
             status: status.into(),

@@ -2315,7 +2315,9 @@ fn no_worse(
                 Violation::MissingField { .. }
                 | Violation::MissingForStatus { .. }
                 | Violation::UnfilledTemplate { .. }
-                | Violation::StatusOutsideWorkflow => None,
+                | Violation::StatusOutsideWorkflow
+                // `family` refuses it, naming the pair and what is allowed.
+                | Violation::ParentType { .. } => None,
             })
             .collect();
         if !uncarried.is_empty() {

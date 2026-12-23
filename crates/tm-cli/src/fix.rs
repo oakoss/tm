@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::Scheme;
+use tm_core::scheme::IssueType;
 use tm_core::violation::Violation;
 use tm_store::IssueView;
 
@@ -247,19 +248,24 @@ fn walk(here: &mut Here, mut ask: impl Prompt) -> Result<(Output, Vec<String>), 
             Ok(true) => {}
             Ok(false) => break,
             // A read failed; what landed stays.
-            Err(err) => {
-                let mut warnings = tally.warnings;
-                let fixed = tally.fixed;
-                warnings.push(format!(
-                    "fixed {fixed} before this; tm doctor lists what is left"
-                ));
-                return Err(err.warned(warnings));
+            Err(err) => return Err(cut_short(tally, err)),
+        }
+    }
+    // Read again, since a later answer can mend one skipped before it.
+    let mut skipped = 0;
+    for (id, violation) in &tally.passed {
+        match here.store.issue(*id) {
+            Ok(view) => {
+                skipped += usize::from(
+                    view.is_some_and(|view| tm_core::violation::had(&view.violations, violation)),
+                );
             }
+            Err(err) => return Err(cut_short(tally, err.into())),
         }
     }
     let Walked {
         fixed,
-        skipped,
+        passed: _,
         stopped,
         mut warnings,
     } = tally;
@@ -275,10 +281,21 @@ fn walk(here: &mut Here, mut ask: impl Prompt) -> Result<(Output, Vec<String>), 
     Ok((Output::new(text, json!({ "fixed": fixed })), warnings))
 }
 
+/// `err`, which ended the walk, saying what landed before it.
+fn cut_short(tally: Walked, err: CliError) -> CliError {
+    let mut warnings = tally.warnings;
+    warnings.push(format!(
+        "fixed {} before this; tm doctor lists what is left",
+        tally.fixed
+    ));
+    err.warned(warnings)
+}
+
 #[derive(Default)]
 struct Walked {
     fixed: usize,
-    skipped: usize,
+    /// Each Violation a person skipped.
+    passed: Vec<(uuid::Uuid, Violation)>,
     stopped: bool,
     warnings: Vec<String>,
 }
@@ -302,8 +319,9 @@ fn walk_issue(
             break;
         };
         let scheme = here.store.schemes().of(view.project).clone();
-        let Some(answer) =
-            ask(&question(&scheme, &view, &violation)).map_err(|err| CliError::new("io", err))?
+        let parent = parent_key(here, &view)?;
+        let Some(answer) = ask(&question(&scheme, (&view, &parent), &violation))
+            .map_err(|err| CliError::new("io", err))?
         else {
             tally.stopped = true;
             return Ok(false);
@@ -341,7 +359,7 @@ fn walk_issue(
             Err(err) => eprintln!("tm: {}", printable(&err.message)),
         }
     }
-    tally.skipped += passed.len();
+    (tally.passed).extend(passed.into_iter().map(|violation| (id, violation)));
     Ok(true)
 }
 
@@ -357,6 +375,13 @@ enum Remedy<'a> {
     Retype,
     Give(&'a str),
     Clear(&'a str),
+    Reparent {
+        /// The types its parent may have; empty when it takes no parent.
+        parents: Vec<String>,
+        /// The types it could have under the parent it has, whose Workflows
+        /// have its Status.
+        fits: Vec<String>,
+    },
 }
 
 fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Remedy<'a> {
@@ -366,6 +391,16 @@ fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Re
             Remedy::Give(field)
         }
         Violation::UncarriedField { field } => Remedy::Clear(field),
+        Violation::ParentType {
+            issue_type,
+            parent_type,
+        } => Remedy::Reparent {
+            parents: scheme.parent_types(issue_type).unwrap_or_default().to_vec(),
+            fits: (scheme.type_ids().into_iter())
+                .filter(|id| scheme.may_be_under(id, parent_type))
+                .filter(|id| scheme.category(id, status_of(view)).is_some())
+                .collect(),
+        },
         Violation::MissingField { .. } | Violation::StatusOutsideWorkflow => {
             match known_type(scheme, view).and_then(|issue_type| scheme.workflow(issue_type)) {
                 Some(workflow) => Remedy::Move(
@@ -403,7 +438,18 @@ fn choices(scheme: &Scheme, field: &str) -> String {
     }
 }
 
-fn question(scheme: &Scheme, view: &IssueView, violation: &Violation) -> String {
+/// How text names `view`'s parent; blank with none.
+fn parent_key(here: &Here, view: &IssueView) -> Result<String, CliError> {
+    let parent = (view.fields.get("parent").and_then(Value::as_str))
+        .and_then(|id| id.parse::<uuid::Uuid>().ok());
+    Ok(match parent {
+        Some(parent) => here.store.issue(parent)?.map(|parent| parent.shown_key()),
+        None => None,
+    }
+    .unwrap_or_default())
+}
+
+fn question(scheme: &Scheme, (view, parent): (&IssueView, &str), violation: &Violation) -> String {
     let key = view.shown_key();
     let issue_type = printable(view.issue_type().unwrap_or_default());
     match (remedy(scheme, view, violation), violation) {
@@ -445,6 +491,21 @@ fn question(scheme: &Scheme, view: &IssueView, violation: &Violation) -> String 
                 printable(&held)
             )
         }
+        (Remedy::Reparent { parents, fits }, _) => {
+            let mut choices = Vec::new();
+            if !parents.is_empty() {
+                choices.push(format!("a parent of type {}", parents.join(" or ")));
+            }
+            if !fits.is_empty() {
+                choices.push(format!("a type that fits there ({})", fits.join(", ")));
+            }
+            choices.push("- for no parent".to_owned());
+            format!(
+                "{key}, of type {issue_type}, may not be under {parent}, of type {}; give {}: ",
+                printable(view.parent_type.as_deref().unwrap_or_default()),
+                choices.join(", or ")
+            )
+        }
     }
 }
 
@@ -472,7 +533,23 @@ fn mend(scheme: &Scheme, view: &IssueView, violation: &Violation, answer: &str) 
                 Mend::Edit(Edit::removing(&key, field, &held))
             }
         }
+        Remedy::Reparent { .. } if answer == "-" => Mend::Edit(Edit::unparenting(&key)),
+        Remedy::Reparent { .. } => match type_named(scheme, answer) {
+            Some(id) => Mend::Edit(Edit::field(&key, "type", Some(id), None)),
+            None => Mend::Edit(Edit::giving(&key, "parent", answer, false)),
+        },
     })
+}
+
+/// The type whose id or label is `name`, without case. A Key is neither
+/// unless a label is spelled as one.
+fn type_named<'a>(scheme: &'a Scheme, name: &str) -> Option<&'a str> {
+    let by = |of: fn(&IssueType) -> &str| {
+        (scheme.types.iter()).find(|kind| of(kind).eq_ignore_ascii_case(name))
+    };
+    by(|kind| &kind.id)
+        .or_else(|| by(|kind| &kind.label))
+        .map(|kind| kind.id.as_str())
 }
 
 /// The values a field of several values holds; `tm edit --unset` refuses
@@ -497,8 +574,29 @@ fn listed(here: &Here) -> Result<Output, CliError> {
         let key = view.shown_key();
         for violation in &view.violations {
             let (fix, allowed) = command(&scheme, &view, violation);
-            let _ = writeln!(text, "{key}  {}: {fix}", list::broken(violation));
+            let _ = write!(text, "{key}  {}: {fix}", list::broken(violation));
             let mut row = json!(violation);
+            if let Remedy::Reparent { parents, fits } = remedy(&scheme, &view, violation) {
+                let edit = format!("tm edit {}", quoted(&key));
+                let mut others = Vec::new();
+                if !parents.is_empty() {
+                    let _ = write!(text, " ({})", parents.join(", "));
+                }
+                if !fits.is_empty() {
+                    let retype = format!("{edit} --set {}", quoted("type=<type>"));
+                    let _ = write!(text, "; or {retype} ({})", fits.join(", "));
+                    others.push(retype);
+                }
+                if !parents.is_empty() {
+                    let clear = format!("{edit} --no-parent");
+                    let _ = write!(text, "; or {clear}");
+                    others.push(clear);
+                }
+                row["parent_types"] = json!(parents);
+                row["types"] = json!(fits);
+                row["alternatives"] = json!(others);
+            }
+            text.push('\n');
             row["issue"] = json!(key);
             row["fix"] = json!(fix);
             if !allowed.is_empty() {
@@ -550,6 +648,13 @@ fn command(scheme: &Scheme, view: &IssueView, violation: &Violation) -> (String,
             };
             (format!("tm edit {key} {}", flags.join(" ")), Vec::new())
         }
+        Remedy::Reparent { parents, .. } if parents.is_empty() => {
+            (format!("tm edit {key} --no-parent"), Vec::new())
+        }
+        Remedy::Reparent { .. } => (
+            format!("tm edit {key} {}", fields::placeholder(scheme, "parent")),
+            Vec::new(),
+        ),
     }
 }
 
@@ -731,6 +836,119 @@ mod tests {
         );
     }
 
+    /// TM-1, a task, over TM-2 a story, TM-3 a story and TM-4 an epic, whose
+    /// types then take only an epic, only an epic and no parent.
+    #[test]
+    fn a_parent_its_type_may_not_have_is_replaced_kept_by_a_type_or_cleared() {
+        let at = here::fixture();
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (tm_core::Actor::human("jace"), here.project().unwrap());
+        for issue_type in ["task", "story", "story", "epic", "epic"] {
+            here.store
+                .create_issue(&jace, project, issue_type, "a")
+                .unwrap();
+        }
+        for child in ["TM-2", "TM-3", "TM-4"] {
+            let edit = Edit::giving(child, "parent", "TM-1", false);
+            edit::write(&mut here, child, &edit).unwrap();
+        }
+        let takes = |id: &str, parents: &str| {
+            format!("[types.{id}]\nworkflow = \"default\"\nparents = [{parents}]\n")
+        };
+        let limits = [
+            "[remove]\ntypes = [\"spike\", \"design\", \"bug\"]\n".to_owned(),
+            takes("story", "\"epic\""),
+            takes("epic", ""),
+            takes("sub_task", "\"story\", \"task\"").replace("workflow", "label = \"Sub-task\"\nworkflow"),
+            // May sit under a task, but its Workflow has no todo.
+            "[workflows.brief]\nstart = \"open\"\nstatuses = [{ id = \"open\", category = \"todo\" }]\n[types.note]\nworkflow = \"brief\"\n".to_owned(),
+            takes("task", "\"epic\""),
+        ];
+        scheme_file(&at, &limits.concat());
+        let mut here = here::open_at(&at).unwrap();
+        let typed = [Some("TM-3"), Some("TM-5"), Some("SUB-TASK"), Some("-")];
+        let mut asked = Vec::new();
+        let (output, _) = walk(&mut here, scripted(&typed, &mut asked)).unwrap();
+        let story = |key: &str| {
+            format!(
+                "{key}, of type story, may not be under TM-1, of type task; give a parent of type epic, or a type that fits there (sub_task), or - for no parent: "
+            )
+        };
+        assert_eq!(
+            asked,
+            [
+                story("TM-2"),
+                story("TM-2"),
+                story("TM-3"),
+                "TM-4, of type epic, may not be under TM-1, of type task; give a type that fits there (sub_task), or - for no parent: ".to_owned(),
+            ]
+        );
+        assert_eq!(output.text, "fixed 3\n");
+        let held = |key: &str| {
+            let id = here.store.issue_by_key(key).unwrap().unwrap();
+            let view = here.store.issue(id).unwrap().unwrap();
+            (
+                view.issue_type().unwrap().to_owned(),
+                parent_key(&here, &view).unwrap(),
+            )
+        };
+        assert_eq!(held("TM-2"), ("story".to_owned(), "TM-5".to_owned()));
+        assert_eq!(held("TM-3"), ("sub_task".to_owned(), "TM-1".to_owned()));
+        assert_eq!(held("TM-4"), ("epic".to_owned(), String::new()));
+    }
+
+    /// TM-1's skipped Violation goes when TM-2, its parent, is retyped.
+    #[test]
+    fn a_skipped_violation_a_later_answer_mends_is_not_counted() {
+        let at = here::fixture();
+        let mut here = here::open_at(&at).unwrap();
+        let (jace, project) = (tm_core::Actor::human("jace"), here.project().unwrap());
+        for issue_type in ["story", "task", "bug"] {
+            here.store
+                .create_issue(&jace, project, issue_type, "a")
+                .unwrap();
+        }
+        for (child, parent) in [("TM-1", "TM-2"), ("TM-2", "TM-3")] {
+            let edit = Edit::giving(child, "parent", parent, false);
+            edit::write(&mut here, child, &edit).unwrap();
+        }
+        let takes =
+            |id: &str| format!("[types.{id}]\nworkflow = \"default\"\nparents = [\"epic\"]\n");
+        scheme_file(&at, &[takes("story"), takes("task")].concat());
+        let mut here = here::open_at(&at).unwrap();
+        let typed = [Some(""), Some("epic")];
+        let mut asked = Vec::new();
+        let (output, _) = walk(&mut here, scripted(&typed, &mut asked)).unwrap();
+        assert_eq!(output.text, "fixed 1\n", "{asked:?}");
+        assert_eq!(broken(&here).unwrap().issues.len(), 0);
+    }
+
+    #[test]
+    fn a_type_that_takes_no_parent_is_told_to_clear_it() {
+        let mut scheme = Scheme::built_in();
+        for kind in &mut scheme.types {
+            kind.parents = tm_core::scheme::Parents::Listed(Vec::new());
+        }
+        let view = IssueView {
+            id: uuid::Uuid::now_v7(),
+            key: Some("TM-1".into()),
+            project: tm_core::ProjectId::new(),
+            category: None,
+            fields: std::collections::BTreeMap::from([("type".into(), json!("task"))]),
+            sets: std::collections::BTreeMap::new(),
+            violations: Vec::new(),
+            active_since_snooze: false,
+            parent_type: Some("epic".into()),
+        };
+        let found = view.judged(&scheme, None);
+        let (fix, _) = command(&scheme, &view, found.last().unwrap());
+        assert_eq!(fix, "tm edit TM-1 --no-parent");
+        assert_eq!(
+            question(&scheme, (&view, "TM-9"), found.last().unwrap()),
+            "TM-1, of type task, may not be under TM-9, of type epic; give - for no parent: "
+        );
+    }
+
     #[test]
     fn a_missing_status_is_given_by_a_move() {
         let scheme = Scheme::built_in();
@@ -743,6 +961,7 @@ mod tests {
             sets: std::collections::BTreeMap::new(),
             violations: Vec::new(),
             active_since_snooze: false,
+            parent_type: None,
         };
         let missing = Violation::MissingField {
             field: "status".into(),
@@ -764,7 +983,7 @@ mod tests {
             Some(Mend::Move(_))
         ));
         assert!(
-            question(&scheme, &view, &missing)
+            question(&scheme, (&view, ""), &missing)
                 .starts_with("TM-1 has no Status; move it to (triage, todo")
         );
     }

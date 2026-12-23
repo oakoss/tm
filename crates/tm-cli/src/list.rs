@@ -465,6 +465,14 @@ pub(crate) fn broken(violation: &Violation) -> String {
             format!("holds {field}, which its type does not carry")
         }
         Violation::StatusOutsideWorkflow => "its Status is not in its type's Workflow".to_owned(),
+        Violation::ParentType {
+            issue_type,
+            parent_type,
+        } => format!(
+            "type {} may not be under type {}",
+            printable(issue_type),
+            printable(parent_type)
+        ),
     }
 }
 
@@ -493,6 +501,7 @@ mod tests {
                 field: "title".into(),
             }],
             active_since_snooze: false,
+            parent_type: None,
         };
         let projects = HashMap::from([(project, Some("TM".to_owned()))]);
         let written = serde_json::to_string(&IssueJson::of(&view, &projects)).unwrap();

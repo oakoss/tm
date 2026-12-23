@@ -733,6 +733,7 @@ mod tests {
             sets: BTreeMap::new(),
             violations: Vec::new(),
             active_since_snooze: false,
+            parent_type: None,
         }
     }
 

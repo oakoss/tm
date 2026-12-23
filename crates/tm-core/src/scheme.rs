@@ -748,6 +748,13 @@ impl Scheme {
         }
     }
 
+    /// Whether an Issue of `issue_type` may have a parent of `parent_type`.
+    #[must_use]
+    pub fn may_be_under(&self, issue_type: &str, parent_type: &str) -> bool {
+        self.parent_types(issue_type)
+            .is_none_or(|allowed| allowed.iter().any(|id| id == parent_type))
+    }
+
     #[must_use]
     pub fn priority(&self, id: &str) -> Option<&Choice> {
         self.priorities.iter().find(|level| level.id == id)
