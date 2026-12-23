@@ -446,17 +446,17 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        row.map(|(actor, payload)| match serde_json::from_str(&payload) {
-            Ok(Change::Claim {
-                action: ClaimAction::Hand { note, .. },
-            }) => Ok(Some((actor, note))),
-            Ok(_) => Ok(None),
-            Err(err) => Err(StoreError::Corrupt(format!(
-                "Claim {claim}'s operation: {err}"
-            ))),
-        })
-        .transpose()
-        .map(Option::flatten)
+        let Some((actor, payload)) = row else {
+            return Ok(None);
+        };
+        Ok(
+            match crate::logged(&format!("Claim {claim}'s operation"), &payload)? {
+                Change::Claim {
+                    action: ClaimAction::Hand { note, .. },
+                } => Some((actor, note)),
+                _ => None,
+            },
+        )
     }
 
     /// Whether `agent` has written anything in this Workspace, so a handoff
@@ -838,8 +838,7 @@ fn take_of(conn: &Connection, claim: Uuid) -> Result<Option<Take>, StoreError> {
     let Some((actor, on_behalf_of, payload)) = row else {
         return Ok(None);
     };
-    let change: Change = serde_json::from_str(&payload)
-        .map_err(|err| StoreError::Corrupt(format!("the take {claim}'s payload: {err}")))?;
+    let change: Change = crate::logged(&format!("the take {claim}'s payload"), &payload)?;
     Ok(match change {
         Change::Claim {
             action:
@@ -1305,8 +1304,7 @@ fn took_over(tx: &Transaction<'_>, held: &Claim, claim: Uuid) -> Result<bool, St
                 held.id, held.issue
             ))
         })?;
-    let change: Change = serde_json::from_str(&payload)
-        .map_err(|err| StoreError::Corrupt(format!("the take {}'s payload: {err}", held.id)))?;
+    let change: Change = crate::logged(&format!("the take {}'s payload", held.id), &payload)?;
     Ok(matches!(
         change,
         Change::Claim {

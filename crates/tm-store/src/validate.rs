@@ -404,7 +404,7 @@ pub(crate) fn not_editable(
     if on != issue.as_bytes() {
         return Ok(Some(format!("comment {comment} is on another Issue")));
     }
-    let change: Change = crate::logged(&payload)?;
+    let change: Change = crate::logged("a logged payload", &payload)?;
     Ok(match change {
         Change::Comment { .. } => None,
         Change::Ask { .. } | Change::Answer { .. } | Change::Withdraw { .. } => Some(

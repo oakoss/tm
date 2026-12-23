@@ -2294,9 +2294,10 @@ fn write_drafts(
 
 /// The change a logged `payload` holds. One that names a kind this tm cannot
 /// read is taken for a newer tm's; only replay and restore check its hash.
-pub(crate) fn logged(payload: &str) -> Result<Change, StoreError> {
+/// `what` names it when it is damaged.
+pub(crate) fn logged(what: &str, payload: &str) -> Result<Change, StoreError> {
     Change::read(payload).map_err(|err| match err {
-        OpError::Payload(err) => StoreError::Corrupt(format!("a logged payload: {err}")),
+        OpError::Payload(err) => StoreError::Corrupt(format!("{what}: {err}")),
         err => err.into(),
     })
 }

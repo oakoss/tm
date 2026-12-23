@@ -565,7 +565,7 @@ fn batch_ops(conn: &Connection, batch: Uuid) -> Result<Vec<BatchOp>, StoreError>
             seq: row.get(0)?,
             op_id: uuid_from(&row.get::<_, Vec<u8>>(1)?)?,
             issue: uuid_from(&row.get::<_, Vec<u8>>(2)?)?,
-            change: crate::logged(&payload)?,
+            change: crate::logged("a logged payload", &payload)?,
         });
     }
     Ok(ops)
@@ -793,9 +793,12 @@ fn first_text(conn: &Connection, elem: &str) -> Result<Change, StoreError> {
         .ok_or_else(|| {
             StoreError::Corrupt(format!("an edit names {comment}, which is not in the log"))
         })?;
-    match serde_json::from_str(&payload) {
-        Ok(Change::Comment { body }) => Ok(Change::EditComment { comment, body }),
-        Ok(Change::AddCheck { text }) => Ok(Change::EditCheck {
+    match crate::logged(
+        &format!("the payload of {comment}, which an edit names"),
+        &payload,
+    )? {
+        Change::Comment { body } => Ok(Change::EditComment { comment, body }),
+        Change::AddCheck { text } => Ok(Change::EditCheck {
             check: comment,
             text,
         }),
@@ -830,7 +833,7 @@ fn target_ops(
                 .map(|batch| uuid_from(&batch))
                 .transpose()?,
             version: Version::from_row(row, 1)?,
-            change: crate::logged(&payload)?,
+            change: crate::logged("a logged payload", &payload)?,
         });
     }
     Ok(ops)

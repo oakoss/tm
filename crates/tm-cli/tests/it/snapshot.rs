@@ -2,9 +2,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use tm_core::{Actor, Op};
-use tm_store::Store;
+use tm_core::{Actor, Op, OpError};
 use tm_store::workspace::Workspace;
+use tm_store::{Store, StoreError};
 use uuid::Uuid;
 
 use crate::support::{Scratch, doc, initialized, tm};
@@ -263,7 +263,7 @@ fn a_store_this_tm_cannot_read_is_not_read_from_the_snapshot() {
 
 /// Logs on `issue`'s `field`, as a newer tm would, an operation this one does
 /// not know.
-fn log_newer(store: &mut Store, issue: Uuid, field: Option<&str>) {
+fn log_newer(store: &mut Store, issue: Uuid, field: Option<&str>) -> Uuid {
     let (_, op) = (store.create_project(&Actor::human("jace"), "TUI", "Terminal UI")).unwrap();
     let newer = Op {
         op_id: Uuid::now_v7(),
@@ -294,6 +294,7 @@ fn log_newer(store: &mut Store, issue: Uuid, field: Option<&str>) {
         [newer.op_id.as_bytes()],
     )
     .unwrap();
+    newer.op_id
 }
 
 #[test]
@@ -302,7 +303,7 @@ fn what_a_newer_tm_wrote_asks_for_an_upgrade_wherever_it_is_read() {
     let (repo, mut store, project) = initialized(&scratch);
     let jace = Actor::human("jace");
     let issue = (store.create_issue(&jace, project, "task", "x")).unwrap().0;
-    log_newer(&mut store, issue, None);
+    let newer = log_newer(&mut store, issue, None);
     let asks = |args: &[&str]| {
         let out = tm(&scratch, &repo, &[&["--json"], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
@@ -315,15 +316,12 @@ fn what_a_newer_tm_wrote_asks_for_an_upgrade_wherever_it_is_read() {
 
     // The tables are this tm's own, so nothing replays the log.
     asks(&["history", "TM-1"]);
-    let batch: Vec<u8> = store
-        .connection()
-        .query_row(
-            "SELECT op_id FROM ops WHERE kind = 'add_widget'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    asks(&["undo", &Uuid::from_slice(&batch).unwrap().to_string()]);
+    asks(&["undo", &newer.to_string()]);
+    let handed = store.handed_by(newer);
+    assert!(
+        matches!(handed, Err(StoreError::Op(OpError::Unknown(_)))),
+        "{handed:?}"
+    );
     let file = scratch.0.join("newer.jsonl");
     let exported = tm(&scratch, &repo, &["export"]);
     assert!(exported.status.success(), "{exported:?}");

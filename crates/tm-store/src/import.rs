@@ -960,7 +960,7 @@ pub(crate) fn base(
         let key = (uuid_from(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?);
         let version = Version::from_row(row, 2)?;
         let payload: String = row.get(8)?;
-        let change: Change = crate::logged(&payload)?;
+        let change: Change = crate::logged("a logged payload", &payload)?;
         if winners
             .get(&key)
             .is_none_or(|(best, _)| version.beats(best))
@@ -1462,7 +1462,9 @@ fn held_check(
         .optional()?;
     let (id, added_text) = match by_source {
         Some((id, payload)) => {
-            let Ok(Change::AddCheck { text }) = serde_json::from_str(&payload) else {
+            let Change::AddCheck { text } =
+                crate::logged(&format!("Check {source}'s payload"), &payload)?
+            else {
                 return Err(StoreError::Corrupt(format!("Check {source}'s payload")));
             };
             (uuid_from(&id)?, Some(text))

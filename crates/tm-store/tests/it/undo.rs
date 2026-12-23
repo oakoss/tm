@@ -847,3 +847,34 @@ fn an_imported_time_an_operation_cannot_hold_is_refused() {
     }
     assert_eq!(ops(&store), before);
 }
+
+#[test]
+fn a_damaged_first_text_is_named_by_its_comment_or_check() {
+    let dir = TempDir::new();
+    let mut store = open(&dir.db(), &ManualClock::at(1_000));
+    let issue = new_issue(&mut store);
+    let comment = write(&mut store, issue, Change::Comment { body: "a".into() });
+    let edit_comment = Change::EditComment {
+        comment,
+        body: "b".into(),
+    };
+    let check = write(&mut store, issue, Change::AddCheck { text: "a".into() });
+    let edit_check = Change::EditCheck {
+        check,
+        text: "b".into(),
+    };
+    for (first, edit) in [(comment, edit_comment), (check, edit_check)] {
+        let edit = write(&mut store, issue, edit);
+        store
+            .connection()
+            .execute_batch(&format!(
+                "DROP TRIGGER IF EXISTS ops_immutable;
+                 UPDATE ops SET payload = substr(payload, 1, 12) WHERE op_id = x'{}'",
+                first.simple()
+            ))
+            .unwrap();
+        let err = store.undo_plan(&jace(), edit).unwrap_err();
+        assert!(matches!(err, StoreError::Corrupt(_)), "{err}");
+        assert!(err.to_string().contains(&first.to_string()), "{err}");
+    }
+}

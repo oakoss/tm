@@ -124,7 +124,7 @@ impl Store {
                     utc_ms: row.get(7)?,
                     offset_min: row.get(3)?,
                     subject,
-                    change: crate::logged(&payload)?,
+                    change: crate::logged("a logged payload", &payload)?,
                     unapplied,
                     lost,
                 });
