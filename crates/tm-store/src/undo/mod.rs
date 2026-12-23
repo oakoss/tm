@@ -58,6 +58,10 @@ pub enum Target {
     Finding {
         finding: Uuid,
     },
+    /// A review's mark, by the id its reviewer gave it.
+    Review {
+        review: String,
+    },
     /// A Notification's read mark, with the Issue it is about.
     Notification {
         notification: Uuid,

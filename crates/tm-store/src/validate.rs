@@ -141,6 +141,7 @@ pub(crate) fn check(
         Subject::Shortlist => return crate::shortlist::check(tx, issue_id, change),
         Subject::Memory => return crate::memory::check(tx, issue_id, change),
         Subject::Finding => return crate::finding::check(tx, (writing.project, issue_id), change),
+        Subject::Review => return Ok(change),
         Subject::Person => {
             crate::people::check(writing.actor, issue_id)?;
             return Ok(change);
@@ -170,6 +171,7 @@ pub(crate) fn check(
         | Change::MemorySource
         | Change::AddFinding { .. }
         | Change::SetFinding { .. }
+        | Change::MarkReview { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {
             unreachable!(

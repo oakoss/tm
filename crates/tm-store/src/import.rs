@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tm_core::op::{CHECK_DONE_FIELD, CHECK_TEXT_FIELD, CHECKS_FIELD, COMMENTS_FIELD};
 use tm_core::scheme::{Category, FieldType, WAITING_ON};
-use tm_core::{Actor, Change, Op, ProjectId, Scheme, link, snooze};
+use tm_core::{Actor, Change, Op, OpError, ProjectId, Scheme, link, snooze};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
@@ -513,14 +513,22 @@ pub(crate) fn refused(
     }
 }
 
-/// What a refused import leaves written, for its message.
-pub(crate) fn kept(written: &[Uuid]) -> String {
+/// What a refused import leaves written, for its message, and the file's fix
+/// unless what `cause` names is in the store.
+pub(crate) fn kept(cause: &StoreError, written: &[Uuid]) -> String {
+    let then = match cause {
+        StoreError::Busy(_)
+        | StoreError::Sqlite(_)
+        | StoreError::Corrupt(_)
+        | StoreError::Op(OpError::Unknown(_)) => "",
+        _ => "; fix the line and import the file again",
+    };
     if written.is_empty() {
-        "nothing was written; fix the line and import the file again".into()
+        format!("nothing was written{then}")
     } else {
         let batches: Vec<String> = written.iter().map(Uuid::to_string).collect();
         format!(
-            "batches {} were written before it and stay; fix the line and import the file again",
+            "batches {} were written before it and stay{then}",
             batches.join(", ")
         )
     }
@@ -761,7 +769,11 @@ fn resolve(conn: &Connection, field: &str, reference: &str) -> Result<Uuid, Stor
 }
 
 /// A record's time, or `fallback` when it has none.
-fn time(field: &str, at: Option<&str>, fallback: WallTime) -> Result<WallTime, StoreError> {
+pub(crate) fn time(
+    field: &str,
+    at: Option<&str>,
+    fallback: WallTime,
+) -> Result<WallTime, StoreError> {
     let Some(at) = at else { return Ok(fallback) };
     let instant: jiff::Timestamp = at.parse().map_err(|err| StoreError::Invalid {
         field: field.to_owned(),
@@ -1829,4 +1841,32 @@ fn relations_plan(
         }
     }
     Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_blames_the_file_only_for_what_the_file_holds() {
+        let fix = "; fix the line and import the file again";
+        let batch = Uuid::from_u128(1);
+        let stays = format!("batches {batch} were written before it and stay");
+        let of_the_file = StoreError::Invalid {
+            field: "status".into(),
+            reason: "is not one".into(),
+            valid: Vec::new(),
+        };
+        assert_eq!(kept(&of_the_file, &[]), format!("nothing was written{fix}"));
+        assert_eq!(kept(&of_the_file, &[batch]), format!("{stays}{fix}"));
+        for of_the_store in [
+            StoreError::Corrupt("x".into()),
+            StoreError::Op(OpError::Unknown("add_widget".into())),
+            StoreError::Sqlite(rusqlite::Error::InvalidQuery),
+            StoreError::Busy(rusqlite::Error::InvalidQuery),
+        ] {
+            assert_eq!(kept(&of_the_store, &[]), "nothing was written");
+            assert_eq!(kept(&of_the_store, &[batch]), stays);
+        }
+    }
 }

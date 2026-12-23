@@ -208,6 +208,12 @@ pub enum Change {
     SetFinding {
         set: finding::Set,
     },
+    /// Marks a review's Findings imported or, by an undo, not, on the record
+    /// [`crate::finding::review_id`] of its Project and id (ADR 0024).
+    MarkReview {
+        review: String,
+        imported: bool,
+    },
     /// The writer's own name, from git's `user.name`, on the record
     /// [`crate::person::id`] of their email (ADR 0019).
     SetName {
@@ -238,6 +244,7 @@ pub enum Subject {
     Shortlist,
     Memory,
     Finding,
+    Review,
     Person,
     Notification,
 }
@@ -363,6 +370,7 @@ impl Change {
             Self::MemorySource => "memory_source",
             Self::AddFinding { .. } => "add_finding",
             Self::SetFinding { .. } => "set_finding",
+            Self::MarkReview { .. } => "mark_review",
             Self::SetName { .. } => "set_name",
             Self::SetRead { .. } => "set_read",
             Self::PassedClaim { .. } => "passed_claim",
@@ -380,6 +388,7 @@ impl Change {
             | Self::ShortlistSource => Subject::Shortlist,
             Self::CreateMemory | Self::SetMemory { .. } | Self::MemorySource => Subject::Memory,
             Self::AddFinding { .. } | Self::SetFinding { .. } => Subject::Finding,
+            Self::MarkReview { .. } => Subject::Review,
             Self::SetName { .. } => Subject::Person,
             Self::SetRead { .. } => Subject::Notification,
             Self::Create
@@ -422,6 +431,7 @@ impl Change {
             Self::SetShortlist { field, .. } => Some(field.as_str()),
             Self::SetMemory { field, .. } => Some(field.as_str()),
             Self::SetFinding { set } => Some(set.field()),
+            Self::MarkReview { .. } => Some(finding::REVIEW_FIELD),
             Self::ShortlistActor { .. } => Some(shortlist::ACTORS),
             Self::SetRead { .. } => Some(crate::notification::READ_FIELD),
             Self::Create
@@ -478,6 +488,7 @@ impl Change {
             | Self::MemorySource
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
+            | Self::MarkReview { .. }
             | Self::SetName { .. }
             | Self::SetRead { .. }
             | Self::PassedClaim { .. } => None,
@@ -773,6 +784,14 @@ impl Op {
             return Err(OpError::InvalidName {
                 field: "source",
                 reason: "is not imported on a passed Claim",
+            });
+        }
+        if let Change::MarkReview { review, .. } = &change
+            && self.subject != finding::review_id(self.project, review)
+        {
+            return Err(OpError::InvalidName {
+                field: finding::REVIEW_FIELD,
+                reason: "belongs on the review's own record",
             });
         }
         // A read mark is the reader's own, on their Notification of `op`.
@@ -1078,6 +1097,10 @@ pub(crate) mod tests {
             },
             Change::SetFinding {
                 set: finding::Set::State(finding::State::Fixed { commit: None }),
+            },
+            Change::MarkReview {
+                review: "r1".into(),
+                imported: true,
             },
             Change::SetMemory {
                 field: memory::Field::Key,

@@ -11,7 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use tm_core::{Actor, OpError};
 use tm_store::workspace::{self, Workspace, WorkspaceError};
-use tm_store::{Conflict, RecordOutcome, RecordsImported, Restored, Store, StoreError};
+use tm_store::{
+    Conflict, FindingOutcome, ImportedFinding, RecordOutcome, RecordsImported, Restored,
+    ReviewImported, Store, StoreError,
+};
 use uuid::Uuid;
 
 use crate::error::{CliError, RECORDS_FIX};
@@ -199,6 +202,114 @@ pub(crate) enum Adapter {
 /// What an import wrote, and what of the file it had no place for.
 type Written = (RecordsImported, Option<BTreeMap<String, usize>>);
 
+/// A copy of the store `found` maps, for a dry run to write into, and what
+/// its Schemes warn of; the copy goes with the directory returned.
+fn copied(
+    home: &Path,
+    found: &workspace::Found,
+    cwd: &Path,
+) -> Result<(Staged, Store, Vec<String>), CliError> {
+    let target = workspace::locate(home, found)?;
+    let staged = Staged::new(&std::env::temp_dir())?;
+    tm_store::copy_store(&target.store_path(), &staged.store())?;
+    let all = here::schemes_at(found, &target, cwd).map_err(here::unusable)?;
+    let copy = Store::open_existing(&staged.store(), target.id)?;
+    let schemes = here::by_project(&copy, all)?;
+    let warnings = schemes.unheld().map(here::unheld_warning).collect();
+    Ok((staged, copy.with_schemes(schemes), warnings))
+}
+
+/// Writes a review's Findings into the Project this directory maps to (ADR
+/// 0024); a dry run writes them into a copy of the store.
+pub(crate) fn import_findings(file: &str, dry_run: bool) -> Result<Output, CliError> {
+    let bytes = read(file)?;
+    if dry_run {
+        let (home, cwd, found) = here::find()?;
+        let identity = identity::required_in(identity::env, &found.dir)?;
+        let cwd = here::canonical(&cwd)?;
+        let (_staged, mut copy, warnings) = copied(&home, &found, &cwd)?;
+        let (project, _) = here::mapped_project(&copy, &found, &cwd)?;
+        let imported = copy.import_findings(&mut bytes.as_slice(), project, &identity.actor)?;
+        let mut output = findings_output(&imported, true);
+        output.warnings.extend(identity.warnings);
+        output.warnings.extend(warnings);
+        return Ok(output);
+    }
+    here::write(|here| {
+        let identity = here.writer()?;
+        let project = here.project()?;
+        let imported =
+            (here.store).import_findings(&mut bytes.as_slice(), project, &identity.actor)?;
+        let output = findings_output(&imported, false);
+        let output = match imported.batch {
+            Some(batch) => here.undoable(output, batch, &identity.actor)?,
+            None => output,
+        };
+        Ok((output, identity.warnings))
+    })
+}
+
+fn findings_output(imported: &ReviewImported, dry_run: bool) -> Output {
+    let count = |outcome| {
+        let same = |finding: &&ImportedFinding| finding.outcome == outcome;
+        imported.findings.iter().filter(same).count()
+    };
+    let counts = [
+        ("added", count(FindingOutcome::Added)),
+        ("reopened", count(FindingOutcome::Reopened)),
+        ("settled", count(FindingOutcome::Settled)),
+        ("unchanged", count(FindingOutcome::Unchanged)),
+    ];
+    let review = output::printable(&imported.review);
+    let missing = (imported.findings.iter())
+        .filter(|finding| finding.finding.is_none())
+        .count();
+    let mut findings = json!(imported.findings);
+    if dry_run {
+        // The ids it would add went with the copy.
+        let added: Vec<Value> = (imported.findings.iter())
+            .filter(|finding| finding.outcome == FindingOutcome::Added)
+            .map(|finding| json!(finding.finding))
+            .collect();
+        for finding in findings.as_array_mut().into_iter().flatten() {
+            if added.contains(&finding["finding"]) {
+                finding["finding"] = Value::Null;
+            }
+        }
+    }
+    let text = if imported.held {
+        format!("review {review} was imported before; nothing was written\n")
+    } else {
+        let said: Vec<String> = (counts.iter())
+            .filter(|(_, count)| *count > 0)
+            .map(|(what, count)| format!("{count} {what}"))
+            .collect();
+        let said = if said.is_empty() {
+            "no Findings".to_owned()
+        } else {
+            said.join(", ")
+        };
+        let verb = if dry_run { "would import" } else { "imported" };
+        format!("{verb} review {review}: {said}\n")
+    };
+    let mut data = json!({
+        "review": imported.review,
+        "held": imported.held,
+        "dry_run": dry_run,
+        "findings": findings,
+    });
+    for (what, count) in counts {
+        data[what] = json!(count);
+    }
+    let mut output = Output::new(text, data);
+    if missing > 0 {
+        output.warnings.push(format!(
+            "{missing} of its Findings are not held; a review that has changed needs an id of its own"
+        ));
+    }
+    output
+}
+
 /// Writes a file's Issue records, or an adapter's conversion of its export,
 /// into the Workspace this repo maps (ADR 0013); a dry run copies its store
 /// before opening anything, since opening may rebuild it, and writes into the
@@ -248,14 +359,8 @@ pub(crate) fn import_records(
     };
     let mut warnings = identity.warnings.clone();
     let ((imported, dropped), undo) = if dry_run {
-        let target = workspace::locate(&home, &found)?;
-        let staged = Staged::new(&std::env::temp_dir())?;
-        tm_store::copy_store(&target.store_path(), &staged.store())?;
-        let all = here::schemes_at(&found, &target, &cwd).map_err(here::unusable)?;
-        let copy = Store::open_existing(&staged.store(), target.id)?;
-        let schemes = here::by_project(&copy, all)?;
-        warnings.extend(schemes.unheld().map(here::unheld_warning));
-        let mut copy = copy.with_schemes(schemes);
+        let (_staged, mut copy, unheld) = copied(&home, &found, &cwd)?;
+        warnings.extend(unheld);
         // The copy's batches, on success or refusal, are gone with it.
         let key = project(&copy)?;
         let written = write(&mut copy, &key);

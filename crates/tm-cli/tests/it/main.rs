@@ -16,6 +16,7 @@ mod gate;
 mod guide;
 mod handoff;
 mod history;
+mod import_findings;
 mod init;
 mod issue_reference;
 mod json;

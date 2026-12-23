@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/oakoss/tm/blob/main/docs/specs/review-record.schema.json",
+  "title": "tm review record",
+  "description": "One line of the JSONL `tm import --findings` reads (ADR 0024): a review first, then its findings. An Issue is named by its Key or full id. Leave out the text of a line that holds a secret, and never repeat one in a finding's text: tm's log is permanent.",
+  "oneOf": [{ "$ref": "#/$defs/review" }, { "$ref": "#/$defs/finding" }],
+  "$defs": {
+    "review": {
+      "type": "object",
+      "required": ["_type", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "_type": { "const": "review" },
+        "id": {
+          "description": "Chosen by the reviewer, one per review: the same id sent again to the same Project writes nothing.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "issue": {
+          "description": "The Issue under review, for each finding that names none.",
+          "type": "string"
+        },
+        "commit": {
+          "description": "The commit reviewed, for each finding that names none.",
+          "type": "string"
+        },
+        "at": {
+          "description": "When the review ended, RFC 3339; the import's time when absent.",
+          "type": "string"
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["_type", "text", "places"],
+      "additionalProperties": false,
+      "properties": {
+        "_type": { "const": "finding" },
+        "text": {
+          "description": "What is wrong. The same text at the same first path is the same finding.",
+          "type": "string"
+        },
+        "places": {
+          "description": "Where it is, the main place first.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["path"],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "From the repository root, such as src/a.rs.",
+                "type": "string"
+              },
+              "lines": {
+                "description": "Counted from 1, both included.",
+                "type": "object",
+                "required": ["first", "last"],
+                "additionalProperties": false,
+                "properties": {
+                  "first": { "type": "integer", "minimum": 1 },
+                  "last": { "type": "integer", "minimum": 1 }
+                }
+              },
+              "quoted": {
+                "description": "The text of those lines, at most 20.",
+                "type": "string"
+              }
+            }
+          }
+        },
+        "issue": { "type": "string" },
+        "commit": { "type": "string" },
+        "severity": { "enum": ["critical", "high", "medium", "low"] },
+        "class": {
+          "description": "The general rule it is an instance of.",
+          "type": "string"
+        },
+        "suggestion": { "description": "How to fix it.", "type": "string" },
+        "reviewers": {
+          "description": "Who raised it, such as codex.",
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "state": {
+          "description": "Open when absent.",
+          "enum": ["open", "fixed", "rebutted", "accepted", "deferred"]
+        },
+        "reason": {
+          "description": "Why; needed by rebutted and accepted, and only theirs.",
+          "type": "string"
+        },
+        "fixed_in": {
+          "description": "The commit that fixed it; only for fixed.",
+          "type": "string"
+        },
+        "deferred_to": {
+          "description": "The Issue that carries it; needed by deferred, and only its.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

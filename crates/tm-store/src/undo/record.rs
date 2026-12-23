@@ -16,6 +16,12 @@ pub(super) enum Record {
     List(crate::shortlist::Shortlist),
     Memory(crate::memory::Memory),
     Finding(Box<crate::FindingView>),
+    /// A review's mark: its Project, the review's own id, and what it holds.
+    Review {
+        project: ProjectId,
+        review: String,
+        imported: bool,
+    },
     /// A Notification, by the operation it is about and that one's Issue.
     Notification {
         op: Uuid,
@@ -35,6 +41,7 @@ impl Record {
             Subject::Finding => Self::Finding(Box::new(
                 crate::finding::read(conn, id)?.ok_or(StoreError::UnknownFinding(id))?,
             )),
+            Subject::Review => review(conn, id)?,
             Subject::Notification => {
                 let (op, issue) = conn
                     .query_row(
@@ -91,6 +98,9 @@ impl Record {
                 key: memory.key.clone(),
             },
             Self::Finding(_) => Target::Finding { finding: id },
+            Self::Review { review, .. } => Target::Review {
+                review: review.clone(),
+            },
             Self::Notification { issue, .. } => Target::Notification {
                 notification: id,
                 issue: *issue,
@@ -110,6 +120,7 @@ impl Record {
             Self::List(_) => list_state(conn, id, field, elem),
             Self::Memory(memory) => memory_state(memory, field),
             Self::Finding(finding) => finding_state(finding, field),
+            Self::Review { imported, .. } => Ok(json!(imported)),
             Self::Notification { .. } => read_state(conn, id),
             Self::Issue => super::current_state(conn, schemes, id, field, elem),
         }
@@ -127,6 +138,11 @@ impl Record {
             Self::List(_) => list_inverse(field, elem, prior),
             Self::Memory(_) => memory_inverse(field, prior),
             Self::Finding(_) => Some(finding_inverse(field, prior)),
+            Self::Review { review, .. } => {
+                let imported = matches!(prior, Some(Change::MarkReview { imported: true, .. }));
+                let review = review.clone();
+                Some((json!(imported), Change::MarkReview { review, imported }))
+            }
             Self::Notification { op, .. } => Some(read_inverse(*op, prior.as_ref())),
             Self::Issue => Some(super::inverse(field, elem, prior, wrote_comment)?),
         })
@@ -139,6 +155,7 @@ impl Record {
             Self::List(_) => "Short-list",
             Self::Memory(_) => "memory",
             Self::Finding(_) => "Finding",
+            Self::Review { .. } => "review",
             Self::Notification { .. } => "Notification",
         }
     }
@@ -148,6 +165,7 @@ impl Record {
             Self::List(list) => Ok(list.project),
             Self::Memory(memory) => Ok(memory.project),
             Self::Finding(finding) => Ok(finding.project),
+            Self::Review { project, .. } => Ok(*project),
             Self::Notification { issue, .. } => {
                 issue_project(conn, *issue)?.ok_or(StoreError::UnknownIssue(*issue))
             }
@@ -235,6 +253,23 @@ fn read_inverse(op: Uuid, prior: Option<&Change>) -> (Value, Change) {
         Some(&Change::SetRead { op, read }) => (json!(read), Change::SetRead { op, read }),
         _ => (json!(false), Change::SetRead { op, read: false }),
     }
+}
+
+/// The review whose mark is record `id`, read from an operation that wrote it.
+fn review(conn: &Connection, id: Uuid) -> Result<Record, StoreError> {
+    let (project, payload): (String, String) = conn.query_row(
+        "SELECT project, payload FROM ops WHERE issue_id = ?1 LIMIT 1",
+        [id.as_bytes()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Change::MarkReview { review, .. } = crate::logged("a review's mark", &payload)? else {
+        return Err(StoreError::Corrupt(format!("{id} is no review's mark")));
+    };
+    Ok(Record::Review {
+        project: crate::apply::project_from(&project)?,
+        review,
+        imported: crate::finding::imported(conn, id)?,
+    })
 }
 
 fn finding_state(finding: &crate::FindingView, field: &str) -> Result<Value, StoreError> {

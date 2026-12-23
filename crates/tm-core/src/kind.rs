@@ -50,6 +50,7 @@ impl Change {
             | Self::ShortlistActor { .. }
             | Self::SetMemory { .. }
             | Self::SetFinding { .. }
+            | Self::MarkReview { .. }
             | Self::SetRead { .. } => Undo::Restore,
             Self::Create | Self::CreateShortlist | Self::CreateMemory | Self::AddFinding { .. } => {
                 Undo::Created
@@ -114,6 +115,7 @@ impl Change {
             | Self::SetMemory { .. }
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
+            | Self::MarkReview { .. }
             | Self::MemorySource => None,
         }
     }
@@ -152,6 +154,7 @@ impl Change {
             | Self::SetMemory { .. }
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
+            | Self::MarkReview { .. }
             | Self::MemorySource
             | Self::SetName { .. }
             | Self::SetRead { .. } => None,
@@ -191,6 +194,7 @@ impl Change {
             | Self::SetMemory { .. }
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
+            | Self::MarkReview { .. }
             | Self::SetName { .. }
             | Self::SetRead { .. }
             | Self::PassedClaim { .. } => false,

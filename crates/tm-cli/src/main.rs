@@ -562,7 +562,8 @@ enum Command {
     /// An export restores into its Workspace on this machine, creating the
     /// Workspace when this machine lacks it; with `--records`, its Issue
     /// records are written into this repo's Workspace instead, and with
-    /// `--from`, another tracker's export as records.
+    /// `--from`, another tracker's export as records. With `--findings`, a
+    /// review's Findings are added to the Project this directory maps to.
     Import {
         /// The export, records file or tracker export, or `-` to read it from
         /// stdin.
@@ -575,6 +576,11 @@ enum Command {
         /// Trekker database such as .trekker/trekker.db, read-only.
         #[arg(long, value_enum, conflicts_with = "records")]
         from: Option<export::Adapter>,
+        /// Add a review's Findings, in the JSONL of
+        /// docs/specs/review-record.schema.json; the same review sent again
+        /// writes nothing.
+        #[arg(long, conflicts_with_all = ["records", "from"])]
+        findings: bool,
         /// Check the file and the Workspace, and write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -880,6 +886,12 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         }) => undo::run(batch.as_deref(), dry_run, force),
         Some(Command::Export { dated: true }) => backup::dated(),
         Some(Command::Export { dated: false }) => unreachable!("main writes the export itself"),
+        Some(Command::Import {
+            file,
+            findings: true,
+            dry_run,
+            ..
+        }) => export::import_findings(&file, dry_run),
         Some(Command::Import {
             file,
             records: true,

@@ -14,6 +14,7 @@ mod family;
 mod finding;
 mod history;
 mod import;
+mod import_findings;
 mod import_list;
 mod import_memory;
 mod import_record;
@@ -76,6 +77,9 @@ pub use family::{Lineage, ParentOutcome, ParentStart};
 pub use finding::{Added, FindingView};
 pub use history::HistoryEntry;
 pub use import::{Conflict, RecordOutcome, RecordsImported};
+pub use import_findings::{
+    FindingOutcome, FindingRecord, ImportedFinding, ReviewImported, ReviewRecord,
+};
 pub use import_list::{ListOutcome, Passed};
 pub use import_memory::MemoryOutcome;
 pub use membership::{Member, PassedOver, Place, Placed};
@@ -206,7 +210,7 @@ pub enum StoreError {
     },
     #[error(
         "line {line} of the import, {record}: {cause}; {}",
-        import::kept(written)
+        import::kept(cause, written)
     )]
     RecordRefused {
         line: usize,

@@ -49,10 +49,10 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 
 ### Sending a review
 
-- `tm import --findings FILE`, or `-` for stdin, reads JSONL: one line naming the review by an id its reviewer chose, then one line per finding. The format is documented, so any reviewer can write it. `--dry-run` works as for other imports.
+- `tm import --findings FILE`, or `-` for stdin, reads JSONL: one line naming the review by an id its reviewer chose, then one line per finding. [review-record.schema.json](../specs/review-record.schema.json) gives the format, so any reviewer can write it. `--dry-run` works as for other imports.
 - The file is written whole, in one undoable batch, or refused whole.
 - **The same finding** is the same text at the same first place's path in the same Project, ignoring whitespace. A reworded one is a new Finding: guessing at likeness would merge two that differ.
-- **The same review** sent again writes nothing. Each operation carries the review as its source ([ADR 0013](0013-export-carries-the-log-and-issue-records.md)), which is how tm knows.
+- **The same review** sent again writes nothing. The import's first operation, `mark_review`, marks the review imported on a record of its Project and id, even when no Finding changes, so the mark survives an export and restore and an undo takes it back; a Workspace's Projects keep their own marks. Each operation also carries the review as its source ([ADR 0013](0013-export-carries-the-log-and-issue-records.md)). One whose import was undone can be sent again, so a wrong file is undone, mended and imported under the same id; one that has changed otherwise needs an id of its own, and the import says how many of its Findings it does not hold.
 - **A later review** that raises a held Finding changes it only where this table says so, and the import counts the rest as unchanged:
 
 | It says | Held as open | Held as fixed | Held as rebutted, accepted or deferred |
@@ -85,7 +85,7 @@ A Finding keeps the places and commit it was sent with, and tm does not yet foll
 - Bad, because a reworded finding is recorded twice.
 - Bad, because the operation format gains kinds a tm built before them cannot read.
 - Bad, because exports and backups now hold short pieces of the code under review.
-- Neutral, because a review that finds nothing leaves no record, so tm cannot say a change was reviewed and clean.
+- Neutral, because a review that finds nothing leaves only its mark in the log, which no command lists, so tm does not yet say a change was reviewed and clean.
 - Neutral, because until lines are followed, a Finding's line numbers are only right at its commit, and its line text is what finds them later.
 
 ### Confirmation
