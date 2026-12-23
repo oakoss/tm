@@ -176,7 +176,7 @@ fn last(here: &Here, actor: &Actor) -> Result<(Uuid, Option<Uuid>), CliError> {
 const fn issue_of(restore: &Restore) -> Option<Uuid> {
     match restore.target {
         Target::Issue { issue } | Target::Notification { issue, .. } => Some(issue),
-        Target::Shortlist { .. } | Target::Memory { .. } => None,
+        Target::Shortlist { .. } | Target::Memory { .. } | Target::Finding { .. } => None,
     }
 }
 
@@ -246,6 +246,7 @@ fn describe(
         Target::Shortlist { shortlist, .. } => format!("Short-list {shortlist}"),
         Target::Memory { key: Some(key), .. } => format!("memory {}", printable(key)),
         Target::Memory { memory, .. } => format!("memory {memory}"),
+        Target::Finding { finding } => format!("Finding {}", crate::output::short(*finding)),
         Target::Notification {
             notification,
             issue,

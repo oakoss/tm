@@ -12,7 +12,7 @@ use tm_core::op::{
     ClaimAction,
 };
 use tm_core::snooze::{self, Snooze};
-use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, link, memory, shortlist};
+use tm_core::{Actor, Change, Hlc, Op, ProjectId, Subject, finding, link, memory, shortlist};
 use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
@@ -52,6 +52,9 @@ pub enum Target {
         memory: Uuid,
         /// None when a merge left the memory without one.
         key: Option<String>,
+    },
+    Finding {
+        finding: Uuid,
     },
     /// A Notification's read mark, with the Issue it is about.
     Notification {
@@ -432,7 +435,7 @@ fn plan(conn: &Connection, schemes: &Schemes, batch: Uuid) -> Result<UndoPlan, S
         match op.change.undo() {
             Undo::Refuse(reason) => return Err(cannot(reason)),
             Undo::Created => {
-                unreachable!("created Issues, Short-lists and memories are handled above")
+                unreachable!("created Issues, Short-lists, memories and Findings are handled above")
             }
             Undo::Leave => continue,
             Undo::Restore => {
@@ -521,9 +524,15 @@ fn write_order(change: &Change) -> u8 {
     }
 }
 
-/// Whether `change` sets a Short-list's deleted mark, or a memory's
-/// forgotten one, to `deleted`.
+/// Whether `change` sets a Short-list's deleted mark, a memory's forgotten
+/// one or a Finding's removed one to `deleted`.
 fn deletes(change: &Change, deleted: bool) -> bool {
+    if let Change::SetFinding {
+        set: finding::Set::Removed(removed),
+    } = change
+    {
+        return *removed == deleted;
+    }
     matches!(change, Change::SetShortlist { field: shortlist::Field::Deleted, value }
         | Change::SetMemory { field: memory::Field::Forgotten, value }
         if value == &json!(deleted))
@@ -570,7 +579,9 @@ fn remove_created(
     for op in ops {
         match op.change {
             Change::Create if created.insert(op.issue) => archive(conn, op.issue, plan)?,
-            Change::CreateShortlist | Change::CreateMemory if created.insert(op.issue) => {
+            Change::CreateShortlist | Change::CreateMemory | Change::AddFinding { .. }
+                if created.insert(op.issue) =>
+            {
                 Record::read(conn, op.change.subject(), op.issue)?.retire(op.issue, plan);
             }
             _ => {}

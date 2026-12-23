@@ -139,9 +139,13 @@ pub(crate) fn apply(
         | Change::CreateMemory
         | Change::SetMemory { .. }
         | Change::MemorySource
+        | Change::AddFinding { .. }
+        | Change::SetFinding { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {
-            unreachable!("Project, Short-list, memory, name and read operations return above")
+            unreachable!(
+                "Project, Short-list, memory, Finding, name and read operations return above"
+            )
         }
         Change::SetField { field, value, .. } => {
             set_value(tx, op, (&field, &value), site, &version)?;
@@ -206,7 +210,13 @@ pub(crate) fn apply(
             comment(tx, op, (&body, site), Some(CommentRole::Withdrawn), &[])?;
         }
     }
-    // Every operation counts as activity, comments included.
+    active(tx, op, &version)?;
+    Ok(None)
+}
+
+/// Records `op` on its Issue as activity, which every operation is, comments
+/// included.
+fn active(tx: &Transaction<'_>, op: &Op, version: &Version) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE issues SET updated_ms = max(updated_ms, ?1), active_hlc = max(active_hlc, ?2)
          WHERE id = ?3",
@@ -216,7 +226,7 @@ pub(crate) fn apply(
             op.subject.as_bytes()
         ],
     )?;
-    Ok(None)
+    Ok(())
 }
 
 /// Applies a change to a record other than an Issue or Project, which never
@@ -231,6 +241,7 @@ fn apply_record(
     match subject {
         Subject::Shortlist => shortlist::apply(tx, op, change, version),
         Subject::Memory => crate::memory::apply(tx, op, change, version),
+        Subject::Finding => crate::finding::apply(tx, op, change, version),
         Subject::Person => crate::people::apply(tx, op, change, version),
         Subject::Notification => crate::notifications::apply(tx, op, change, version),
         Subject::Issue | Subject::Project => unreachable!("Issues and Projects apply above"),
@@ -900,6 +911,7 @@ pub(crate) enum Versions {
     Issue,
     Shortlist,
     Memory,
+    Finding,
 }
 
 impl Versions {
@@ -909,6 +921,7 @@ impl Versions {
             Self::Issue => ("field_versions", "issue_id"),
             Self::Shortlist => ("shortlist_versions", "shortlist_id"),
             Self::Memory => ("memory_versions", "memory_id"),
+            Self::Finding => ("finding_versions", "finding_id"),
         }
     }
 
@@ -917,6 +930,7 @@ impl Versions {
             Self::Issue => "issues",
             Self::Shortlist => "shortlists",
             Self::Memory => "memories",
+            Self::Finding => "findings",
         }
     }
 

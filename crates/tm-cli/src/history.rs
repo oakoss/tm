@@ -285,6 +285,13 @@ fn check_line(op_id: Uuid, change: &Change) -> String {
     }
 }
 
+fn passed_line(holder: &str, fields: &[String]) -> String {
+    printable(&format!(
+        "wrote {} past {holder}'s Claim",
+        fields.join(", ")
+    ))
+}
+
 /// One operation as a line; a field set as the Issue is `creating` shows no
 /// earlier value. `before` holds each field's value so far, which an
 /// operation that was not applied or lost its merge leaves as it was.
@@ -365,10 +372,7 @@ fn describe(
             present,
         } => link_line(issue, entry, (link_type, *target, *present), names)?,
         Change::Claim { action } => claim_line(action, entry, before),
-        Change::PassedClaim { holder, fields, .. } => printable(&format!(
-            "wrote {} past {holder}'s Claim",
-            fields.join(", ")
-        )),
+        Change::PassedClaim { holder, fields, .. } => passed_line(holder, fields),
         Change::Retract { .. }
         | Change::AddCheck { .. }
         | Change::TickCheck { .. }
@@ -385,6 +389,8 @@ fn describe(
         | Change::CreateMemory
         | Change::SetMemory { .. }
         | Change::MemorySource
+        | Change::AddFinding { .. }
+        | Change::SetFinding { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => check_line(entry.op_id, &entry.change),
     };

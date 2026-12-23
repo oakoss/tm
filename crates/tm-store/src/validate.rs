@@ -24,6 +24,7 @@ use crate::query::Holding;
 /// Who writes a change, and when the operation records it.
 pub(crate) struct Writing<'a> {
     pub(crate) actor: &'a Actor,
+    pub(crate) project: tm_core::ProjectId,
     pub(crate) at_ms: i64,
     /// An undo writes back what a batch replaced, which may name a list
     /// deleted since; readers hide such a membership (ADR 0016).
@@ -139,6 +140,7 @@ pub(crate) fn check(
         Subject::Project => return check_project(change),
         Subject::Shortlist => return crate::shortlist::check(tx, issue_id, change),
         Subject::Memory => return crate::memory::check(tx, issue_id, change),
+        Subject::Finding => return crate::finding::check(tx, (writing.project, issue_id), change),
         Subject::Person => {
             crate::people::check(writing.actor, issue_id)?;
             return Ok(change);
@@ -166,9 +168,13 @@ pub(crate) fn check(
         | Change::CreateMemory
         | Change::SetMemory { .. }
         | Change::MemorySource
+        | Change::AddFinding { .. }
+        | Change::SetFinding { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {
-            unreachable!("Project, Short-list, memory, name and read operations return above")
+            unreachable!(
+                "Project, Short-list, memory, Finding, name and read operations return above"
+            )
         }
         Change::SetField { field, value, .. } => {
             check_set(tx, scheme, writing, issue_id, (field, value))

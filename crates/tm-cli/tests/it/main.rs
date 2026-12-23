@@ -10,6 +10,7 @@ mod create;
 mod defer;
 mod edit;
 mod export;
+mod finding;
 mod follow;
 mod gate;
 mod guide;

@@ -15,6 +15,7 @@ mod error;
 mod export;
 mod field_flag;
 mod fields;
+mod finding;
 mod fix;
 mod follow;
 mod gate;
@@ -84,7 +85,7 @@ struct Cli {
 
 /// The headings `tm --help` lists commands under, in order; clap gives a
 /// command list one heading only.
-const GROUPS: [(&str, &[&str]); 5] = [
+const GROUPS: [(&str, &[&str]); 6] = [
     (
         "Everyday",
         &[
@@ -125,6 +126,7 @@ const GROUPS: [(&str, &[&str]); 5] = [
             "guide",
         ],
     ),
+    ("Review", &["finding", "findings"]),
     ("Memories", &["remember", "memories", "forget"]),
     (
         "Setup and data",
@@ -475,6 +477,17 @@ enum Command {
     /// Progress on an Issue belongs in tm comment, and what AGENTS.md already
     /// says needs no memory. Memories stay in this machine's tm, not in git.
     Remember(memory::Remember),
+    /// Record what a review found, or settle a Finding.
+    ///
+    /// A Finding is a point about the code, kept on its Issue and by file, so
+    /// later work can ask what reviews said. It becomes an Issue only when
+    /// deferred to one.
+    Finding {
+        #[command(subcommand)]
+        command: finding::FindingCommand,
+    },
+    /// List this Project's open Findings, or search the settled ones.
+    Findings(finding::Findings),
     /// List, search or show this Project's memories.
     ///
     /// Search them by words, or show one by its key.
@@ -810,6 +823,8 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Answer(args)) => ask::answer(&args, json),
         Some(Command::Withdraw(args)) => ask::withdraw(&args),
         Some(Command::Notifications(args)) => notifications::run(&args),
+        Some(Command::Finding { command }) => finding::run(command),
+        Some(Command::Findings(args)) => finding::list(&args),
         Some(Command::Remember(args)) => memory::remember(&args),
         Some(Command::Memories(args)) => memory::memories(&args),
         Some(Command::Forget(args)) => memory::forget(&args),

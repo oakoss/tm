@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 30;
+pub(crate) const PROJECTION_VERSION: i64 = 31;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -205,6 +205,8 @@ DROP TABLE IF EXISTS issue_text;
 DROP TABLE IF EXISTS notification_reads;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS people;
+DROP TABLE IF EXISTS finding_versions;
+DROP TABLE IF EXISTS findings;
 DROP TABLE IF EXISTS memory_versions;
 DROP TABLE IF EXISTS memories;
 DROP TABLE IF EXISTS shortlist_actors;
@@ -486,6 +488,41 @@ CREATE TABLE memories (
 ) STRICT;
 
 CREATE INDEX memories_by_key ON memories (project, key);
+
+-- Findings (ADR 0024). `content` and `state` are JSON; `issue_id` repeats the
+-- content's Issue for the index, unreferenced as the Issue may replay later.
+CREATE TABLE findings (
+  id BLOB PRIMARY KEY,
+  project TEXT NOT NULL,
+  created_hlc INTEGER NOT NULL,
+  issue_id BLOB,
+  content TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT '',
+  removed INTEGER NOT NULL DEFAULT 0,
+  added_by TEXT NOT NULL DEFAULT '',
+  added_for TEXT,
+  added_ms INTEGER NOT NULL DEFAULT 0,
+  settled_by TEXT,
+  settled_ms INTEGER
+) STRICT;
+
+CREATE INDEX findings_by_project ON findings (project, created_hlc);
+CREATE INDEX findings_by_issue ON findings (issue_id, created_hlc);
+
+-- As `field_versions`, for a Finding's state and tombstone.
+CREATE TABLE finding_versions (
+  finding_id BLOB NOT NULL REFERENCES findings (id),
+  field TEXT NOT NULL,
+  elem TEXT NOT NULL,
+  present INTEGER NOT NULL,
+  op_id BLOB NOT NULL,
+  hlc INTEGER NOT NULL,
+  replica_id BLOB NOT NULL,
+  base_seq INTEGER NOT NULL,
+  server_seq INTEGER,
+  server_received_ms INTEGER,
+  PRIMARY KEY (finding_id, field, elem)
+) STRICT, WITHOUT ROWID;
 
 -- People's names (ADR 0019), one per email across the Workspace's Projects.
 -- The latest write by clock wins: Projects keep separate server positions.
