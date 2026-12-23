@@ -265,7 +265,7 @@ pub enum StoreError {
     MissingFields {
         issue: Named,
         fields: Vec<String>,
-        /// The Status that requires them, when one does.
+        /// The Status that requires them, or those not every Issue needs.
         target: Option<String>,
     },
     #[error("Issue {issue} belongs to Project {expected}, not {found}")]
@@ -2333,37 +2333,25 @@ fn no_worse(
     Ok(())
 }
 
-/// Refuses the missing fields `added` names: those the Scheme requires first,
-/// then those the Status requires, with it as the target.
+/// Refuses every missing field `added` names: those the Scheme requires, then
+/// those the Status requires, with it as the target when there are any.
 fn refuse_missing(issue: Uuid, added: &[Violation]) -> Result<(), StoreError> {
-    let required: Vec<String> = added
-        .iter()
-        .filter_map(|violation| match violation {
-            Violation::MissingField { field } => Some(field.clone()),
-            _ => None,
-        })
+    let required = added.iter().filter_map(|violation| match violation {
+        Violation::MissingField { field } => Some(field.as_str()),
+        _ => None,
+    });
+    let for_status = || added.iter().filter_map(Violation::unmet);
+    let fields: Vec<String> = required
+        .chain(for_status().map(|(_, field)| field))
+        .map(str::to_owned)
         .collect();
-    let mut target = None;
-    let for_status: Vec<String> = added
-        .iter()
-        .filter_map(Violation::unmet)
-        .map(|(status, field)| {
-            target = Some(status.to_owned());
-            field.to_owned()
-        })
-        .collect();
-    let (fields, target) = if required.is_empty() {
-        (for_status, target)
-    } else {
-        (required, None)
-    };
     if fields.is_empty() {
         return Ok(());
     }
     Err(StoreError::MissingFields {
         issue: issue.into(),
         fields,
-        target,
+        target: for_status().next().map(|(status, _)| status.to_owned()),
     })
 }
 
