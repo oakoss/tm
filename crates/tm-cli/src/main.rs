@@ -572,7 +572,14 @@ enum Command {
     ///
     /// A Claim is listed when another take, renewal or release won it, and
     /// each Violation with the Issues that break their Scheme by it.
-    Doctor,
+    ///
+    /// Exits 1 when an operation did not apply, the store cannot read its
+    /// Issues or a Scheme file cannot be used, its report printed all the same.
+    Doctor {
+        /// Exit 1 too when an Issue breaks its Scheme or none can be checked.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Mend the Issues that break their Scheme.
     ///
     /// At a terminal it asks about each Violation in turn: a missing value,
@@ -818,7 +825,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Gate(args)) => gate::run(&args),
         Some(Command::Defer(args)) => defer::run(&args),
         Some(Command::Plan(args)) => plan::run(&args),
-        Some(Command::Doctor) => doctor::run(),
+        Some(Command::Doctor { strict }) => doctor::run(strict),
         Some(Command::Fix(args)) => fix::run(&args),
         Some(Command::Create {
             issue_type,
