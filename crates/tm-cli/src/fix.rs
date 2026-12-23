@@ -416,21 +416,8 @@ fn remedy<'a>(scheme: &Scheme, view: &IssueView, violation: &'a Violation) -> Re
     }
 }
 
-/// The values `field` may take when the Scheme lists them.
-fn allowed(scheme: &Scheme, field: &str) -> Vec<String> {
-    fields::described(scheme, &[field.to_owned()])[0]["allowed"]
-        .as_array()
-        .map_or_default(|allowed| {
-            allowed
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-}
-
 fn choices(scheme: &Scheme, field: &str) -> String {
-    let allowed = allowed(scheme, field);
+    let allowed = fields::allowed(scheme, field);
     if allowed.is_empty() {
         String::new()
     } else {
@@ -635,7 +622,10 @@ fn command(scheme: &Scheme, view: &IssueView, violation: &Violation) -> (String,
                         .collect()
                 }
             };
-            (format!("tm edit {key} {flag}"), allowed(scheme, field))
+            (
+                format!("tm edit {key} {flag}"),
+                fields::allowed(scheme, field),
+            )
         }
         Remedy::Clear(field) => {
             let held = elements(view, field);
