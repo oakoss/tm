@@ -304,7 +304,7 @@ fn findings_output(imported: &ReviewImported, dry_run: bool) -> Output {
     let mut output = Output::new(text, data);
     if missing > 0 {
         output.warnings.push(format!(
-            "{missing} of its Findings are not held; a review that has changed needs an id of its own"
+            "{missing} of its Findings are not held, as an undo removed them or the review has changed; to add them, send them alone under a new id"
         ));
     }
     output

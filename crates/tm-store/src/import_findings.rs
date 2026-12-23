@@ -141,6 +141,7 @@ impl Store {
         let (now, _) = self.now()?;
         let at = crate::import::time("at", review.at.as_deref(), now)
             .map_err(|err| invalid(1, err.to_string()))?;
+        crate::check_wall(at).map_err(|reason| invalid(1, format!("at: {reason}")))?;
         let mark = review_id(project, &review.id);
         loop {
             // Read before the write and again inside it, so a Finding settled

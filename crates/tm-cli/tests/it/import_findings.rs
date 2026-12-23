@@ -23,6 +23,9 @@ const REVIEW: &str = concat!(
     "\n",
 );
 
+/// The warning for a review sent again with one Finding the Project lacks.
+const NOT_HELD: &str = "1 of its Findings are not held, as an undo removed them or the review has changed; to add them, send them alone under a new id";
+
 struct Repo {
     scratch: Scratch,
     dir: PathBuf,
@@ -215,6 +218,19 @@ fn a_restored_export_still_knows_the_reviews_it_holds() {
 }
 
 #[test]
+fn a_finding_undone_with_the_review_that_added_it_comes_back_under_a_new_id() {
+    let repo = Repo::new();
+    let first = data(&repo.send(&saying("a", "open")));
+    data(&repo.send(&saying("b", "open")));
+    ok(repo.run(&["undo", first["batch"].as_str().unwrap()]));
+    let again = repo.send(&saying("b", "open"));
+    assert_eq!(doc(&again)["warnings"], json!([NOT_HELD]));
+    assert_eq!(repo.held(), []);
+    assert_eq!(data(&repo.send(&saying("b2", "open")))["added"], 1);
+    repo.only();
+}
+
+#[test]
 fn an_import_undone_and_sent_again_is_not_brought_back_twice() {
     let repo = Repo::new();
     let first = data(&repo.send(&saying("a", "open")));
@@ -363,10 +379,7 @@ fn a_changed_review_under_the_same_id_says_what_it_lacks() {
     );
     let sent = repo.send(&more);
     assert_eq!(data(&sent)["findings"][1]["finding"], Value::Null);
-    assert_eq!(
-        doc(&sent)["warnings"],
-        json!(["1 of its Findings are not held; a review that has changed needs an id of its own"])
-    );
+    assert_eq!(doc(&sent)["warnings"], json!([NOT_HELD]));
     assert_eq!(repo.held().len(), 1);
 }
 
@@ -478,6 +491,11 @@ fn a_line_that_is_wrong_refuses_the_whole_file_and_is_named() {
             review.replace('}', r#","at":"noon"}"#),
             1,
             "at \"noon\" is not an RFC 3339 time",
+        ),
+        (
+            review.replace('}', r#","at":"1960-01-01T00:00:00Z"}"#),
+            1,
+            "is outside the supported range",
         ),
         (
             review.replace('}', r#","issue":"TM-9"}"#),
