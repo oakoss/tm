@@ -314,7 +314,7 @@ fn doctor_lists_the_issues_that_break_their_scheme_by_rule() {
         assert!(out.status.success(), "{args:?}: {out:?}");
         out
     };
-    let healthy = String::from_utf8(run(&["doctor"]).stdout).unwrap();
+    let healthy = String::from_utf8(run(&["doctor", "--strict"]).stdout).unwrap();
     assert!(
         healthy.contains("every Issue in TM fits its Scheme"),
         "{healthy}"
@@ -335,6 +335,12 @@ fn doctor_lists_the_issues_that_break_their_scheme_by_rule() {
         json!([{"field": "area", "issues": ["TM-1", "TM-2"], "project": "TM", "rule": "missing_for_status", "status": "todo"}]),
         "{found}"
     );
+    assert_eq!(found["healthy"], true, "a Violation is a report: {found}");
+    let strict = tm(&scratch, &repo, &["--json", "doctor", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    let mut held = found;
+    held["healthy"] = json!(false);
+    assert_eq!(doc(&strict)["data"], held, "the same report");
     let text = String::from_utf8(run(&["doctor"]).stdout).unwrap();
     assert!(
         text.ends_with(
@@ -345,13 +351,10 @@ fn doctor_lists_the_issues_that_break_their_scheme_by_rule() {
 
     fs::write(&scheme, "[fields.area\n").unwrap();
     let unread = tm(&scratch, &repo, &["--json", "doctor"]);
-    assert_eq!(data(&unread)["violations"], json!(null), "{unread:?}");
-    assert_eq!(data(&unread)["unchecked"], json!(null), "{unread:?}");
-    assert_eq!(
-        data(&unread)["not_checked"],
-        "until the Scheme can be read",
-        "{unread:?}"
-    );
+    let report = &doc(&unread)["data"];
+    assert_eq!(report["violations"], json!(null), "{report}");
+    assert_eq!(report["unchecked"], json!(null), "{report}");
+    assert_eq!(report["not_checked"], "until the Scheme can be read");
     let unread = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
     assert!(
         unread.ends_with(
@@ -397,6 +400,14 @@ fn doctor_checks_only_the_projects_this_repo_maps_and_splits_rules_by_project() 
         healthy.ends_with("every Issue in TM, TUI fits its Scheme\n"),
         "{healthy}"
     );
+    // One left to the repo that maps it fails nothing here.
+    fs::write(&repo_file, &tm_only).unwrap();
+    let strict = data(&run(&["--json", "doctor", "--strict"]));
+    assert_eq!(
+        (&strict["healthy"], &strict["unchecked"]),
+        (&json!(true), &json!(1))
+    );
+    fs::write(&repo_file, &with_tui).unwrap();
     fs::write(&scheme, gated(", requires = [\"area\"]")).unwrap();
 
     fs::write(&repo_file, &tm_only).unwrap();
@@ -430,6 +441,8 @@ fn doctor_checks_only_the_projects_this_repo_maps_and_splits_rules_by_project() 
         "as this repo maps no Project the Workspace has",
         "{unmapped:?}"
     );
+    let strict = tm(&scratch, &repo, &["doctor", "--strict"]);
+    assert_eq!(strict.status.code(), Some(1), "nothing checked is no pass");
     let unmapped = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
     assert!(
         unmapped.ends_with("Issues are not checked against their Scheme as this repo maps no Project the Workspace has\n"),
@@ -485,7 +498,9 @@ fn a_store_that_cannot_read_its_issues_fails_fix_as_itself_and_doctor_says_so() 
         "{fix} against {list}"
     );
     assert_eq!(fix["cause"], "corrupt", "{fix}");
-    let doctor = String::from_utf8(tm(&scratch, &repo, &["doctor"]).stdout).unwrap();
+    let doctor = tm(&scratch, &repo, &["doctor"]);
+    assert_eq!(doctor.status.code(), Some(1), "{doctor:?}");
+    let doctor = String::from_utf8(doctor.stdout).unwrap();
     assert!(
         doctor.ends_with("Issues are not checked against their Scheme as the store could not read them: the store is corrupt: priority rank 99 is not a level\n"),
         "{doctor}"
@@ -2045,8 +2060,10 @@ fn a_malformed_scheme_stops_commands_and_tm_doctor_reports_it() {
     }
 
     let doctor = tm(&scratch, &repo, &["--json", "doctor"]);
-    assert!(doctor.status.success(), "{doctor:?}");
-    let scheme = &data(&doctor)["scheme"];
+    assert_eq!(doctor.status.code(), Some(1), "{doctor:?}");
+    let report = &doc(&doctor)["data"];
+    assert_eq!(report["healthy"], false, "{report}");
+    let scheme = &report["scheme"];
     assert_eq!(scheme["line"], 2, "{scheme}");
     assert_eq!(scheme["path"], path.display().to_string());
     assert!(

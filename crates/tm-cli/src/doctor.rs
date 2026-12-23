@@ -81,19 +81,31 @@ pub(crate) fn unchecked_line(read: &RepoIssues) -> Option<String> {
     }
 }
 
-/// The Issues judged, or why none were.
-fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), String> {
+/// Why no Issue was judged, and whether something broken is why.
+struct Unjudged {
+    why: String,
+    broken: bool,
+}
+
+fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), Unjudged> {
     // A Scheme that cannot be read leaves the built-in one, which would
     // judge every Issue by rules nobody configured.
     if fault {
-        return Err("until the Scheme can be read".to_owned());
+        return Err(Unjudged {
+            why: "until the Scheme can be read".to_owned(),
+            broken: true,
+        });
     }
-    let read = scoped(here).map_err(|why| why.reason())?;
+    let read = scoped(here).map_err(|why| Unjudged {
+        why: why.reason(),
+        broken: matches!(why, Unchecked::Store(_)),
+    })?;
     let by_rule = by_rule(&read);
     Ok((read, by_rule))
 }
 
-pub(crate) fn run() -> Result<Output, CliError> {
+/// `strict` counts Violations, or no Issue checked, as unhealthy.
+pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     let (here, fault) = here::read_past_scheme()?;
     let (lost, problems): (Vec<Unapplied>, Vec<Unapplied>) = here
         .store
@@ -122,13 +134,18 @@ pub(crate) fn run() -> Result<Output, CliError> {
         }
         Err(_) => (Value::Null, Value::Null),
     };
+    // A lost Claim is how two sessions settle who holds an Issue, not a fault.
+    let sound = problems.is_empty() && !matches!(&judged, Err(none) if none.broken);
+    let fitting = matches!(&judged, Ok((_, by_rule)) if by_rule.is_empty());
+    let healthy = sound && (fitting || !strict);
     let data = json!({
+        "healthy": healthy,
         "scheme": scheme,
         "lost_claims": lost.iter().map(entry).collect::<Vec<_>>(),
         "problems": problems.iter().map(entry).collect::<Vec<_>>(),
         "violations": violations,
         "unchecked": unchecked,
-        "not_checked": judged.as_ref().err(),
+        "not_checked": judged.as_ref().err().map(|none| &none.why),
     });
 
     let mut text = String::new();
@@ -155,7 +172,8 @@ pub(crate) fn run() -> Result<Output, CliError> {
         }
     }
     match &judged {
-        Err(why) => {
+        Err(none) => {
+            let why = &none.why;
             let _ = writeln!(text, "Issues are not checked against their Scheme {why}");
         }
         Ok((read, by_rule)) => {
@@ -177,6 +195,7 @@ pub(crate) fn run() -> Result<Output, CliError> {
     // The unapplied warning every other command gives is this report's own
     // subject; that it read the Snapshot, or that the Scheme changed, is not.
     let mut output = Output::new(text, data);
+    output.unhealthy = !healthy;
     output.warnings.extend(here.snapshot);
     (output.warnings).extend(
         here.warnings

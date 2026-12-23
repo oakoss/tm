@@ -41,6 +41,8 @@ pub(crate) struct Output {
     /// ignores `data`.
     pub(crate) serialized: Option<String>,
     pub(crate) warnings: Vec<String>,
+    /// It exits 1 all the same: a report of something to put right.
+    pub(crate) unhealthy: bool,
 }
 
 impl Output {
@@ -50,6 +52,7 @@ impl Output {
             data,
             serialized: None,
             warnings: Vec::new(),
+            unhealthy: false,
         }
     }
 
@@ -230,7 +233,8 @@ pub(crate) fn install_panic_hook() {
     }));
 }
 
-/// Prints the result and returns the exit code: 0 on success, 1 on failure.
+/// Prints the result and returns the exit code: 0 on success, 1 on failure or
+/// for an unhealthy report.
 pub(crate) fn finish(
     json: bool,
     result: Result<Output, CliError>,
@@ -290,6 +294,11 @@ fn rendered(
         joined.extend_from_slice(warnings);
         &joined[..]
     };
+    let code = match &result {
+        Ok(output) if output.unhealthy => ExitCode::FAILURE,
+        Ok(_) => ExitCode::SUCCESS,
+        Err(err) => err.exit_code(),
+    };
     Ok(match (json, result) {
         // The keys in the order a JSON value sorts them, so the bytes match.
         (
@@ -304,7 +313,7 @@ fn rendered(
                 "{{\"data\":{data},\"schema_version\":{SCHEMA_VERSION},\"warnings\":{}}}\n",
                 json!(warnings.iter().chain(&own).collect::<Vec<_>>())
             ),
-            ExitCode::SUCCESS,
+            code,
         ),
         (true, Ok(output)) => (
             format!(
@@ -315,14 +324,14 @@ fn rendered(
                     "warnings": warnings.iter().chain(&output.warnings).collect::<Vec<_>>(),
                 })
             ),
-            ExitCode::SUCCESS,
+            code,
         ),
-        (true, Err(err)) => (format!("{}\n", err.document(warnings)), err.exit_code()),
+        (true, Err(err)) => (format!("{}\n", err.document(warnings)), code),
         (false, Ok(output)) => {
             for warning in warnings.iter().chain(&output.warnings) {
                 eprintln!("tm: warning: {warning}");
             }
-            (output.text, ExitCode::SUCCESS)
+            (output.text, code)
         }
         (false, Err(err)) => {
             for warning in warnings.iter().chain(&err.warnings) {

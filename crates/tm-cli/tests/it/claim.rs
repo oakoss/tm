@@ -595,6 +595,7 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
     }, @r#"
     {
       "data": {
+        "healthy": false,
         "lost_claims": [],
         "not_checked": null,
         "problems": [
@@ -645,9 +646,10 @@ fn doctor_lists_lost_claims_apart_from_operations_that_did_not_apply() {
         "every logged operation applied\nevery Issue in TM fits its Scheme\n"
     );
 
-    for reason in [
-        "lost: a take that saw it unclaimed, but claude holds it",
-        "unknown field",
+    // A lost Claim alone is no fault, however strict.
+    for (reason, exits) in [
+        ("lost: a take that saw it unclaimed, but claude holds it", 0),
+        ("unknown field", 1),
     ] {
         store
             .connection()
@@ -656,10 +658,16 @@ fn doctor_lists_lost_claims_apart_from_operations_that_did_not_apply() {
                 (Uuid::now_v7().as_bytes().to_vec(), reason),
             )
             .unwrap();
+        for args in [&["doctor"][..], &["doctor", "--strict"]] {
+            let out = tm(&scratch, &repo, args);
+            assert_eq!(out.status.code(), Some(exits), "{args:?}: {out:?}");
+            assert_eq!(text(&out.stderr), "", "a report, not an error");
+        }
     }
     let out = tm(&scratch, &repo, &["--json", "doctor"]);
-    assert!(out.status.success(), "{out:?}");
     let doc = doc(&out);
+    assert_eq!(doc["data"]["healthy"], false);
+    assert_eq!(doc.get("error"), None, "the run itself succeeded");
     assert_eq!(doc["data"]["lost_claims"].as_array().unwrap().len(), 1);
     assert_eq!(doc["data"]["problems"][0]["reason"], "unknown field");
     assert_eq!(
