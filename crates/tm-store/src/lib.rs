@@ -259,7 +259,7 @@ pub enum StoreError {
     },
     #[error(
         "Issue {issue} is missing {}: {}",
-        target.as_ref().map_or_else(|| "required fields".to_owned(), |status| format!("fields {status} requires")),
+        target.as_ref().map_or_else(|| "required fields".to_owned(), |status| format!("fields it needs in {status}")),
         fields.join(", ")
     )]
     MissingFields {

@@ -826,6 +826,10 @@ fn a_field_the_scheme_requires_is_refused_with_those_the_status_does() {
             draft(issue, set_field("status", json!("in_progress"))),
         ])
         .unwrap_err();
+    assert!(
+        (refused.to_string()).ends_with(" is missing fields it needs in in_progress: tier, area"),
+        "{refused}"
+    );
     assert_eq!(
         missing(refused),
         (
