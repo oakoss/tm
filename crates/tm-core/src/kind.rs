@@ -49,8 +49,11 @@ impl Change {
             | Self::SetShortlist { .. }
             | Self::ShortlistActor { .. }
             | Self::SetMemory { .. }
+            | Self::SetFinding { .. }
             | Self::SetRead { .. } => Undo::Restore,
-            Self::Create | Self::CreateShortlist | Self::CreateMemory => Undo::Created,
+            Self::Create | Self::CreateShortlist | Self::CreateMemory | Self::AddFinding { .. } => {
+                Undo::Created
+            }
             // A renewal records that the session was active (ADR 0009).
             Self::Claim {
                 action: ClaimAction::Renew { .. },
@@ -109,6 +112,8 @@ impl Change {
             | Self::ShortlistSource
             | Self::CreateMemory
             | Self::SetMemory { .. }
+            | Self::AddFinding { .. }
+            | Self::SetFinding { .. }
             | Self::MemorySource => None,
         }
     }
@@ -145,6 +150,8 @@ impl Change {
             | Self::ShortlistSource
             | Self::CreateMemory
             | Self::SetMemory { .. }
+            | Self::AddFinding { .. }
+            | Self::SetFinding { .. }
             | Self::MemorySource
             | Self::SetName { .. }
             | Self::SetRead { .. } => None,
@@ -182,6 +189,8 @@ impl Change {
             | Self::ShortlistActor { .. }
             | Self::CreateMemory
             | Self::SetMemory { .. }
+            | Self::AddFinding { .. }
+            | Self::SetFinding { .. }
             | Self::SetName { .. }
             | Self::SetRead { .. }
             | Self::PassedClaim { .. } => false,

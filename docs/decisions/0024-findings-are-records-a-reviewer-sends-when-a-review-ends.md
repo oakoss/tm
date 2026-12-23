@@ -26,7 +26,7 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 
 ### What a Finding is
 
-- A Finding holds its text and one or more places in one Project. It can also hold the Issue under review, the commit reviewed, a severity, a class (the general rule it is an instance of), suggested-fix text and the reviewers that raised it. Its id is that of the operation that adds it.
+- A Finding holds its text and one or more places in one Project. It can also hold the Issue under review, the commit reviewed, a severity, a class (the general rule it is an instance of), suggested-fix text and the reviewers that raised it. What it holds is fixed when it is added; only its state changes. It has an id of its own, as a memory does.
 - **A place** is a path, with a line range and the text of those lines when the reviewer gave them. The text is kept because the commit cannot be relied on: a squash merge or an amend leaves the reviewed commit, and the one that fixed the Finding, on no branch. tm keeps at most 20 lines of it per place.
 - **Secrets**: the log is permanent, so `tm undo` hides a Finding but its text stays in the log, exports and backups. A reviewer reporting a secret sends the place without its line text, and never repeats the secret in the Finding's own text. tm cannot tell a secret by reading it, so the rule is the sender's.
 - **Severity** is `critical`, `high`, `medium` or `low`, or absent. It is fixed rather than a Scheme field, as design.md had it, so findings from different reviewers and Projects compare. A class is free text.

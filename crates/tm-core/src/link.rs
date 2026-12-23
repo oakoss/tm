@@ -136,6 +136,8 @@ pub struct LinkType {
 
 pub const BLOCKS: &str = "blocks";
 
+pub const DERIVED_FROM: &str = "derived_from";
+
 pub const BUILT_IN: [LinkType; 6] = [
     LinkType {
         id: BLOCKS,
@@ -156,7 +158,7 @@ pub const BUILT_IN: [LinkType; 6] = [
         symmetric: false,
     },
     LinkType {
-        id: "derived_from",
+        id: DERIVED_FROM,
         outward: "is derived from",
         inward: "has derived",
         symmetric: false,

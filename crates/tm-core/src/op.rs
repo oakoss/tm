@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::project::ProjectId;
-use crate::{Hlc, memory, shortlist};
+use crate::{Hlc, finding, memory, shortlist};
 
 /// The operation format this binary writes and fully understands. Until tm
 /// v1 is released the format changes in place (ADR 0010).
@@ -198,6 +198,13 @@ pub enum Change {
     /// Carries a source an import matched a memory to by key, so a later
     /// import from it finds the memory (ADR 0017).
     MemorySource,
+    /// A Finding with what it holds for good (ADR 0024).
+    AddFinding {
+        finding: Box<finding::Finding>,
+    },
+    SetFinding {
+        set: finding::Set,
+    },
     /// The writer's own name, from git's `user.name`, on the record
     /// [`crate::person::id`] of their email (ADR 0019).
     SetName {
@@ -227,6 +234,7 @@ pub enum Subject {
     Project,
     Shortlist,
     Memory,
+    Finding,
     Person,
     Notification,
 }
@@ -333,6 +341,8 @@ impl Change {
             Self::CreateMemory => "create_memory",
             Self::SetMemory { .. } => "set_memory",
             Self::MemorySource => "memory_source",
+            Self::AddFinding { .. } => "add_finding",
+            Self::SetFinding { .. } => "set_finding",
             Self::SetName { .. } => "set_name",
             Self::SetRead { .. } => "set_read",
             Self::PassedClaim { .. } => "passed_claim",
@@ -349,6 +359,7 @@ impl Change {
             | Self::ShortlistActor { .. }
             | Self::ShortlistSource => Subject::Shortlist,
             Self::CreateMemory | Self::SetMemory { .. } | Self::MemorySource => Subject::Memory,
+            Self::AddFinding { .. } | Self::SetFinding { .. } => Subject::Finding,
             Self::SetName { .. } => Subject::Person,
             Self::SetRead { .. } => Subject::Notification,
             Self::Create
@@ -390,6 +401,7 @@ impl Change {
             Self::LiftGate { .. } => Some(crate::gate::FIELD),
             Self::SetShortlist { field, .. } => Some(field.as_str()),
             Self::SetMemory { field, .. } => Some(field.as_str()),
+            Self::SetFinding { set } => Some(set.field()),
             Self::ShortlistActor { .. } => Some(shortlist::ACTORS),
             Self::SetRead { .. } => Some(crate::notification::READ_FIELD),
             Self::Create
@@ -405,6 +417,7 @@ impl Change {
             | Self::ShortlistSource
             | Self::CreateMemory
             | Self::MemorySource
+            | Self::AddFinding { .. }
             | Self::SetName { .. }
             | Self::PassedClaim { .. } => None,
         }
@@ -443,6 +456,8 @@ impl Change {
             | Self::CreateMemory
             | Self::SetMemory { .. }
             | Self::MemorySource
+            | Self::AddFinding { .. }
+            | Self::SetFinding { .. }
             | Self::SetName { .. }
             | Self::SetRead { .. }
             | Self::PassedClaim { .. } => None,
@@ -1025,6 +1040,25 @@ pub(crate) mod tests {
             Change::ShortlistSource,
             Change::CreateMemory,
             Change::MemorySource,
+            Change::AddFinding {
+                finding: Box::new(finding::Finding {
+                    text: "reads the file twice".into(),
+                    places: vec![finding::Place {
+                        path: "src/a.rs".into(),
+                        lines: Some(finding::Lines { first: 3, last: 4 }),
+                        quoted: Some("read();".into()),
+                    }],
+                    issue: Some(Uuid::from_u128(4)),
+                    commit: None,
+                    severity: Some(finding::Severity::High),
+                    class: None,
+                    suggestion: None,
+                    reviewers: vec!["codex".into()],
+                }),
+            },
+            Change::SetFinding {
+                set: finding::Set::State(finding::State::Fixed { commit: None }),
+            },
             Change::SetMemory {
                 field: memory::Field::Key,
                 value: serde_json::json!("tests-need-race"),

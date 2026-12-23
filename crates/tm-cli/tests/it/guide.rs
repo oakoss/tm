@@ -103,7 +103,8 @@ fn as_claude(scratch: &Scratch, repo: &Path, args: &[&str], input: &str) -> Outp
 }
 
 /// Every command the guide prints runs as printed, in order, with KEY,
-/// OTHER, TEXT, AGENT, BATCH, COMMENT, CHECK and GATE filled in: an Agent runs all but the bare
+/// OTHER, TEXT, AGENT, BATCH, COMMENT, CHECK, GATE and
+/// FINDING filled in: an Agent runs all but the bare
 /// `tm undo` and `tm setup`, which the guide gives to a human, who
 /// confirms the setup with --yes here as no terminal asks. A shell
 /// redirection ends the command; the text it would pipe in is given on stdin.
@@ -122,6 +123,7 @@ fn every_command_in_the_guide_runs_as_printed() {
     let mut comment = String::new();
     let mut check = String::new();
     let mut gate = String::new();
+    let mut finding = String::new();
     let mut ran = Vec::new();
     for line in guide.lines().map(str::trim_start) {
         let Some(command) = line.strip_prefix("tm ") else {
@@ -143,6 +145,7 @@ fn every_command_in_the_guide_runs_as_printed() {
                 "COMMENT" => comment.clone(),
                 "CHECK" => check.clone(),
                 "GATE" => gate.clone(),
+                "FINDING" => finding.clone(),
                 word => word.replace("KEY", "TM-1"),
             })
             .collect();
@@ -178,6 +181,9 @@ fn every_command_in_the_guide_runs_as_printed() {
         }
         if let Some(written) = doc["data"]["gate"]["id"].as_str() {
             gate = written.to_owned();
+        }
+        if let Some(written) = doc["data"]["finding"]["id"].as_str() {
+            finding = written.to_owned();
         }
         ran.push(words.join(" "));
     }

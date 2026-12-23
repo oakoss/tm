@@ -72,6 +72,7 @@ fn create_answers_in_a_fixed_shape() {
           "type": "bug",
           "updated": "[ms]"
         },
+        "findings": [],
         "gates": [],
         "id": "[id]",
         "key": "TM-3",
@@ -133,11 +134,8 @@ fn create_answers_in_a_fixed_shape() {
 #[test]
 fn move_answers_in_a_fixed_shape() {
     let (scratch, repo) = two_issues();
-    let doc = run(
-        &scratch,
-        &repo,
-        &["move", "TM-1", "in_progress", "--set", "assignee=jace"],
-    );
+    let args = ["move", "TM-1", "in_progress", "--set", "assignee=jace"];
+    let doc = run(&scratch, &repo, &args);
     insta::assert_json_snapshot!(doc, {
         ".data.id" => "[id]",
         ".data.batch" => "[id]",
@@ -168,6 +166,7 @@ fn move_answers_in_a_fixed_shape() {
           "type": "task",
           "updated": "[ms]"
         },
+        "findings": [],
         "gates": [],
         "id": "[id]",
         "key": "TM-1",
@@ -492,6 +491,7 @@ fn undo_answers_in_a_fixed_shape() {
               "type": "task",
               "updated": "[ms]"
             },
+            "findings": [],
             "gates": [],
             "id": "[id]",
             "key": "TM-1",
@@ -595,7 +595,7 @@ fn import_records_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, retracted comments or removed Checks"
+        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, Findings, retracted comments or removed Checks"
       ]
     }
     "#);
@@ -654,7 +654,7 @@ fn import_from_beads_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, retracted comments or removed Checks"
+        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, Findings, retracted comments or removed Checks"
       ]
     }
     "#);

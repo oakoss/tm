@@ -2,6 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use tm_core::finding::{Set, State};
 use tm_core::{Change, ProjectId, Subject, memory, shortlist};
 use uuid::Uuid;
 
@@ -14,6 +15,7 @@ pub(super) enum Record {
     Issue,
     List(crate::shortlist::Shortlist),
     Memory(crate::memory::Memory),
+    Finding(Box<crate::FindingView>),
     /// A Notification, by the operation it is about and that one's Issue.
     Notification {
         op: Uuid,
@@ -30,6 +32,9 @@ impl Record {
             Subject::Memory => {
                 Self::Memory(crate::memory::read(conn, id)?.ok_or(StoreError::UnknownMemory(id))?)
             }
+            Subject::Finding => Self::Finding(Box::new(
+                crate::finding::read(conn, id)?.ok_or(StoreError::UnknownFinding(id))?,
+            )),
             Subject::Notification => {
                 let (op, issue) = conn
                     .query_row(
@@ -68,6 +73,9 @@ impl Record {
                     memory.key.as_deref().unwrap_or("without a key")
                 ))
             }
+            Self::Finding(finding) if finding.removed && field == "state" => {
+                Some("the Finding has been removed since; undo that first".into())
+            }
             _ => None,
         }
     }
@@ -82,6 +90,7 @@ impl Record {
                 memory: id,
                 key: memory.key.clone(),
             },
+            Self::Finding(_) => Target::Finding { finding: id },
             Self::Notification { issue, .. } => Target::Notification {
                 notification: id,
                 issue: *issue,
@@ -100,6 +109,7 @@ impl Record {
         match self {
             Self::List(_) => list_state(conn, id, field, elem),
             Self::Memory(memory) => memory_state(memory, field),
+            Self::Finding(finding) => finding_state(finding, field),
             Self::Notification { .. } => read_state(conn, id),
             Self::Issue => super::current_state(conn, schemes, id, field, elem),
         }
@@ -116,6 +126,7 @@ impl Record {
         Ok(match self {
             Self::List(_) => list_inverse(field, elem, prior),
             Self::Memory(_) => memory_inverse(field, prior),
+            Self::Finding(_) => Some(finding_inverse(field, prior)),
             Self::Notification { op, .. } => Some(read_inverse(*op, prior.as_ref())),
             Self::Issue => Some(super::inverse(field, elem, prior, wrote_comment)?),
         })
@@ -127,6 +138,7 @@ impl Record {
             Self::Issue => "Issue",
             Self::List(_) => "Short-list",
             Self::Memory(_) => "memory",
+            Self::Finding(_) => "Finding",
             Self::Notification { .. } => "Notification",
         }
     }
@@ -135,6 +147,7 @@ impl Record {
         match self {
             Self::List(list) => Ok(list.project),
             Self::Memory(memory) => Ok(memory.project),
+            Self::Finding(finding) => Ok(finding.project),
             Self::Notification { issue, .. } => {
                 issue_project(conn, *issue)?.ok_or(StoreError::UnknownIssue(*issue))
             }
@@ -142,7 +155,7 @@ impl Record {
         }
     }
 
-    /// Undoes a created list or memory by deleting or forgetting it, which
+    /// Undoes a created list, memory or Finding by its tombstone, which
     /// keeps its record and everything since; none when it already is.
     pub(super) fn retire(&self, id: Uuid, plan: &mut UndoPlan) {
         let (project, field, change) = match self {
@@ -160,6 +173,13 @@ impl Record {
                 Change::SetMemory {
                     field: memory::Field::Forgotten,
                     value: json!(true),
+                },
+            ),
+            Self::Finding(finding) if !finding.removed => (
+                finding.project,
+                "removed",
+                Change::SetFinding {
+                    set: Set::Removed(true),
                 },
             ),
             _ => return,
@@ -215,6 +235,29 @@ fn read_inverse(op: Uuid, prior: Option<&Change>) -> (Value, Change) {
         Some(&Change::SetRead { op, read }) => (json!(read), Change::SetRead { op, read }),
         _ => (json!(false), Change::SetRead { op, read: false }),
     }
+}
+
+fn finding_state(finding: &crate::FindingView, field: &str) -> Result<Value, StoreError> {
+    Ok(match field {
+        "state" => json!(finding.state),
+        "removed" => json!(finding.removed),
+        other => return Err(StoreError::Corrupt(format!("Finding field {other:?}"))),
+    })
+}
+
+/// [`super::inverse`] for a Finding. With no prior winner it is open and not
+/// removed.
+fn finding_inverse(field: &str, prior: Option<Change>) -> (Value, Change) {
+    let set = match prior {
+        Some(Change::SetFinding { set }) => set,
+        _ if field == "removed" => Set::Removed(false),
+        _ => Set::State(State::Open),
+    };
+    let value = match &set {
+        Set::State(state) => json!(state),
+        Set::Removed(removed) => json!(removed),
+    };
+    (value, Change::SetFinding { set })
 }
 
 fn memory_state(memory: &crate::memory::Memory, field: &str) -> Result<Value, StoreError> {

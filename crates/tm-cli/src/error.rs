@@ -268,6 +268,15 @@ impl CliError {
             .with("sources", sources)
     }
 
+    fn replay(source: StoreError, seq: i64, message: String) -> Self {
+        match source {
+            StoreError::Op(OpError::UnsupportedVersion(found)) => {
+                Self::from(OpError::UnsupportedVersion(found))
+            }
+            other => Self::internal(variant(&other), message).with("seq", seq),
+        }
+    }
+
     /// A memory no live one in the Project answers to.
     fn memory(err: StoreError, message: String) -> Self {
         match err {
@@ -467,6 +476,9 @@ impl From<StoreError> for CliError {
             err @ (StoreError::MemoryNotFound(_)
             | StoreError::UnknownMemory(_)
             | StoreError::MemoryKeyShared { .. }) => Self::memory(err, message),
+            StoreError::UnknownFinding(id) => {
+                Self::not_found("finding", &id, message).fix("tm findings")
+            }
             StoreError::DuplicateProject(id) => {
                 Self::new("duplicate_project", message).with("id", id.to_string())
             }
@@ -530,18 +542,15 @@ impl From<StoreError> for CliError {
             err @ (StoreError::RecordRefused { .. } | StoreError::ImportChanged(_)) => {
                 Self::import(err, message)
             }
-            StoreError::Replay { source, seq, .. } => match *source {
-                StoreError::Op(OpError::UnsupportedVersion(found)) => {
-                    Self::from(OpError::UnsupportedVersion(found))
-                }
-                other => Self::internal(variant(&other), message).with("seq", seq),
-            },
+            StoreError::Replay { source, seq, .. } => Self::replay(*source, seq, message),
             StoreError::Filter(err) => Self::from(err),
             StoreError::DuplicateIssue(_)
             | StoreError::DuplicateShortlist(_)
             | StoreError::ShortlistMismatch { .. }
             | StoreError::DuplicateMemory(_)
             | StoreError::MemoryMismatch { .. }
+            | StoreError::DuplicateFinding(_)
+            | StoreError::FindingMismatch { .. }
             | StoreError::SubjectNotProject { .. }
             | StoreError::ProjectMismatch { .. }
             | StoreError::Clock(_)
@@ -685,6 +694,8 @@ fn variant(err: &StoreError) -> &'static str {
         StoreError::ShortlistMismatch { .. } => "shortlist_mismatch",
         StoreError::DuplicateMemory(_) => "duplicate_memory",
         StoreError::MemoryMismatch { .. } => "memory_mismatch",
+        StoreError::DuplicateFinding(_) => "duplicate_finding",
+        StoreError::FindingMismatch { .. } => "finding_mismatch",
         StoreError::Clock(_) => "clock",
         StoreError::Corrupt(_) => "corrupt",
         StoreError::Sqlite(_) => "sqlite",

@@ -146,6 +146,18 @@ What the next session should know
   than write another, with tm remember --key KEY "fact", and when one is
   wrong, drop it with tm forget KEY.
 
+What reviews found
+  tm findings --path PATH                open Findings on a file, before
+                                         changing it; --state all adds the
+                                         settled ones with their reasons
+  tm finding add "problem" --at src/a.rs:12 --issue KEY
+  tm finding fix FINDING                 the code changed to answer it
+  tm finding rebut FINDING "why"         it was wrong
+  tm finding accept FINDING "why"        it is right, and left alone
+  tm finding defer FINDING --type task   an Issue carries it
+  Never put a secret in a Finding, and leave out --quote for a line that
+  holds one: undo hides a Finding, but its text stays in the log.
+
 New work found along the way
   tm create --type task --title TEXT --parent KEY
   tm link KEY blocks OTHER               to order it

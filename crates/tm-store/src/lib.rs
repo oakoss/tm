@@ -11,6 +11,7 @@ mod claim;
 mod creation;
 mod export;
 mod family;
+mod finding;
 mod history;
 mod import;
 mod import_list;
@@ -72,6 +73,7 @@ pub use claim::{
 pub use creation::{Created, NewIssue};
 pub use export::{Exported, Restored, copy_store, read_export};
 pub use family::{Lineage, ParentOutcome, ParentStart};
+pub use finding::{Added, FindingView};
 pub use history::HistoryEntry;
 pub use import::{Conflict, RecordOutcome, RecordsImported};
 pub use import_list::{ListOutcome, Passed};
@@ -136,6 +138,16 @@ pub enum StoreError {
     #[error("memory {memory} belongs to Project {expected}, not {found}")]
     MemoryMismatch {
         memory: Uuid,
+        expected: ProjectId,
+        found: ProjectId,
+    },
+    #[error("Finding {0} does not exist")]
+    UnknownFinding(Uuid),
+    #[error("Finding {0} already exists")]
+    DuplicateFinding(Uuid),
+    #[error("Finding {finding} belongs to Project {expected}, not {found}")]
+    FindingMismatch {
+        finding: Uuid,
         expected: ProjectId,
         found: ProjectId,
     },
@@ -2212,6 +2224,7 @@ fn write_drafts(
         let session = written_in(&draft, source.as_deref())?;
         let writing = validate::Writing {
             actor: &draft.actor,
+            project: draft.project,
             at_ms: at.utc_ms,
             undoing,
             imported: source.is_some(),
@@ -2222,11 +2235,6 @@ fn write_drafts(
             written.entry(draft.subject).or_default().insert(field);
         }
         hlc = hlc.tick(now_ms);
-        let base_seq: i64 = tx.query_row(
-            "SELECT coalesce(max(server_seq), 0) FROM ops WHERE project = ?1",
-            [draft.project.to_string()],
-            |row| row.get(0),
-        )?;
         let op = Op {
             v: CURRENT_VERSION,
             op_id: Uuid::now_v7(),
@@ -2238,7 +2246,7 @@ fn write_drafts(
             subject: draft.subject,
             kind: change.kind().to_owned(),
             hlc,
-            base_seq: rust_int(base_seq)?,
+            base_seq: base_seq(tx, draft.project)?,
             utc_ms: at.utc_ms,
             offset_min: at.offset_min,
             payload: serde_json::to_string(&change).map_err(OpError::from)?,
@@ -2275,6 +2283,16 @@ fn write_drafts(
     shortlist::check_batch(tx, &ops, &half_held)?;
     memory::check_batch(tx, &ops)?;
     Ok((ops, hlc))
+}
+
+/// The latest server position in `project`'s log.
+fn base_seq(tx: &Transaction<'_>, project: ProjectId) -> Result<u64, StoreError> {
+    let seq: i64 = tx.query_row(
+        "SELECT coalesce(max(server_seq), 0) FROM ops WHERE project = ?1",
+        [project.to_string()],
+        |row| row.get(0),
+    )?;
+    rust_int(seq)
 }
 
 /// The field `change` gives a value or an element, if any.
@@ -2532,6 +2550,9 @@ fn replay(tx: &Transaction<'_>, row: &log::StoredOp) -> Result<bool, StoreError>
             | StoreError::UnknownMemory(_)
             | StoreError::DuplicateMemory(_)
             | StoreError::MemoryMismatch { .. }
+            | StoreError::UnknownFinding(_)
+            | StoreError::DuplicateFinding(_)
+            | StoreError::FindingMismatch { .. }
             | StoreError::Invalid { .. }),
         ) => {
             tracing::debug!(seq = row.seq, reason = %err, "set aside");
