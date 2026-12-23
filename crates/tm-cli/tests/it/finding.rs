@@ -122,6 +122,11 @@ fn an_issue_shows_its_open_findings_and_counts_the_settled() {
         "{shown}"
     );
     assert!(!shown.contains("first"), "{shown}");
+    let again = text(&run(&["finding", "fix", &fixed]).stdout);
+    assert_eq!(
+        again,
+        format!("Finding {fixed} is already fixed in abc1234\n")
+    );
     let json = data(&run(&["--json", "show", "TM-1"]));
     assert_eq!(json["findings"].as_array().unwrap().len(), 2);
     assert_eq!(json["findings"][1]["fixed_in"], "abc1234");
@@ -151,6 +156,13 @@ fn deferring_creates_an_issue_derived_from_the_one_reviewed() {
     assert!(made.starts_with("TM-2  needs a rewrite\n"), "{made}");
     assert!(made.contains("At src/a.rs:1"), "{made}");
     assert!(made.contains("is derived from TM-1"), "{made}");
+
+    let twice = run(&["--json", "finding", "defer", &id, "--type", "task"]);
+    let refused = doc(&twice);
+    assert_eq!(refused["field"], "state", "{twice:?}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(message.contains("already deferred to TM-2"), "{message}");
+    assert_eq!(doc(&run(&["--json", "show", "TM-3"]))["error"], "not_found");
 
     // One undo takes back the Issue and the deferral together.
     ok(run(&["undo"]));

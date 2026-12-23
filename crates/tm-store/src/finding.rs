@@ -8,7 +8,7 @@ use tm_core::{Actor, Change, Op, ProjectId, link};
 use uuid::Uuid;
 
 use crate::apply::{Version, Versions, issue_project, project_from, record_in, uuid_from, wins_in};
-use crate::{Draft, NewIssue, Store, StoreError, drafts};
+use crate::{Draft, NewIssue, Store, StoreError, drafts, project};
 
 /// A Finding as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +89,8 @@ impl Store {
         })
     }
 
-    /// Sets Finding `id`'s state; writes nothing when it already holds it.
+    /// Sets Finding `id`'s state; writes nothing when it already holds it, as
+    /// a fixed one does when no commit is given.
     ///
     /// # Errors
     ///
@@ -104,7 +105,9 @@ impl Store {
         let writer = actor.clone();
         self.append_with(Vec::new(), |tx, _| {
             let held = held(tx, id)?;
-            if held.state == state {
+            let fixed_again =
+                state == State::Fixed { commit: None } && matches!(held.state, State::Fixed { .. });
+            if held.state == state || fixed_again {
                 return Ok(Vec::new());
             }
             Ok(drafts(&writer, held.project, id, vec![set(state)]))
@@ -117,7 +120,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// As [`Store::settle_finding`] and [`Store::create`].
+    /// [`StoreError::Invalid`] when an Issue already carries it, or as [`Store::settle_finding`] and [`Store::create`].
     pub fn defer_finding(
         &mut self,
         actor: &Actor,
@@ -130,6 +133,16 @@ impl Store {
         let mut changes = new.changes(self.schemes.of_in(&self.conn, project)?);
         let ops = self.append_with(Vec::new(), |tx, _| {
             let held = held(tx, id)?;
+            // A command run twice would otherwise leave a second Issue behind.
+            if let State::Deferred { issue } = held.state {
+                let carrier = crate::shown_key(project::key_of(tx, issue)?.as_deref(), issue);
+                return Err(invalid((
+                    "state",
+                    format!(
+                        "is already deferred to {carrier}; reopen the Finding to defer it anew"
+                    ),
+                )));
+            }
             if let Some(reviewed) = held.finding.issue {
                 changes.push(Change::Link {
                     link_type: link::DERIVED_FROM.into(),

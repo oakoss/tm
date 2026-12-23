@@ -155,11 +155,16 @@ fn place(given: &str) -> Result<Place, String> {
         Some((path, lines)) => (path, Some(lines)),
         None => (given, None),
     };
-    // A compiler's path:line:column would otherwise file it under path:line.
-    if let Some((file, line)) = path.rsplit_once(':')
-        && line.parse::<u32>().is_ok()
+    // Lines left on the path, a mistyped range or a compiler's
+    // path:line:column, would file it under a path nobody looks up.
+    if let Some((file, left)) = path.rsplit_once(':')
+        && left.starts_with(|c: char| c.is_ascii_digit())
+        && (left.chars()).all(|c| c.is_ascii_digit() || matches!(c, '-' | ',' | '.'))
     {
-        return Err(format!("names a column too; give {file}:{line}"));
+        return Err(match lines {
+            Some(_) => format!("names a column too; give {file}:{left}"),
+            None => format!("{left} is not a line or a range; give {file}:12 or {file}:12-15"),
+        });
     }
     Ok(Place {
         path: tm_core::paths::normalize(path)?,
@@ -618,6 +623,11 @@ mod tests {
                 "names a column too; give src/a.rs:3"
             );
         }
+        for typo in ["12-", "12,15", "12..15", "12-15-18", "99999999999"] {
+            let refused = place(&format!("src/a.rs:{typo}")).unwrap_err();
+            assert!(refused.contains("is not a line or a range"), "{refused}");
+        }
+        assert_eq!(read("v:1/a.rs"), "v:1/a.rs");
         assert!(place("../a.rs").is_err());
         assert!(place("/a.rs").is_err());
     }
