@@ -63,7 +63,7 @@ The status category for Issues that have not yet been accepted, typed or placed 
 _Avoid_: Inbox, backlog, intake
 
 **Finding**:
-A review observation anchored to code and attached to the Issue under review; it becomes an Issue of its own only when deferred.
+A review observation about one or more places in the code, attached to the Issue under review when one is known; it becomes an Issue of its own only when deferred.
 _Avoid_: Review comment, alert, note
 
 **Check**:

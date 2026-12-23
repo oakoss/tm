@@ -61,7 +61,7 @@ Done when a Jira-style Preset and a Minimal Preset both install and validate, an
 
 ## Phase 5: git integration and Findings
 
-Branch and trailer linking, closing branches, the orphaned-branch and reopen rules, Development panel data, Findings with anchors, relocation, staleness, fingerprints and states, and the review-cycle ledger importer.
+Branch and trailer linking, closing branches, the orphaned-branch and reopen rules, Development panel data, Findings with places and states, sent by review-cycle when a review ends ([ADR 0024](../decisions/0024-findings-are-records-a-reviewer-sends-when-a-review-ends.md)), then relocation and staleness if use shows they are needed.
 
 Done when this project's own commits and reviews flow into `tm` without manual copying.
 

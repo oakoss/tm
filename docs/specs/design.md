@@ -156,13 +156,12 @@ Everything is soft-deleted: archived, hidden and restorable. `tm purge` is the o
 
 ## Findings
 
-- A Finding is its own kind of record attached to the Issue under review, not an Issue, following the model of code-scanning alerts rather than issues: most findings are fixed or rebutted within the same change, and making each one an Issue would flood Boards. Deferring a Finding creates a full Issue linked as *derived from* it. Findings show on the reviewed Issue and in their own Views.
-- Each Finding has severity and category as Scheme fields, a source Actor (Claude, Codex, a human, a linter), a fingerprint for deduplication, one or more code anchors, optional suggested-fix text and a review-round field.
-- A code anchor stores path, line range, commit, a hash of the lines and the snippet text.
-- On `tm show`, in `tm doctor` and when a commit touches the anchored file, anchors are relocated: an exact match moves quietly, a close match asks for confirmation, and no match flags the Finding stale with a was-versus-now diff.
-- States: open, fixed (links the commit), rebutted (needs a reason) and deferred (creates a follow-up Issue). Stale is a flag on top of any state.
-- `tm list --path <file>` returns open Findings and Issues touching a file.
-- The importer brings in the review-cycle ledger.
+- A Finding is its own kind of record, not an Issue ([ADR 0024](../decisions/0024-findings-are-records-a-reviewer-sends-when-a-review-ends.md)), following the model of code-scanning alerts rather than issues: most findings are fixed or rebutted within the same change, and making each one an Issue would flood Boards. It belongs to a Project, and to the Issue under review when one is known.
+- Each Finding has its text and one or more places in the code, and can have the commit reviewed, a severity (`critical`, `high`, `medium` or `low`), a class, suggested-fix text and the reviewers that raised it (Claude, Codex, a human, a linter). A place is a path, with a line range and the text of those lines, at most 20, when the reviewer gave them.
+- States: open, fixed (with the commit when known), rebutted (needs a reason), accepted (right, and left alone on purpose; needs a reason) and deferred (creates an Issue, linked as *derived from* the one under review when there is one, or names an existing one).
+- A reviewer sends its findings when a review ends: `tm import --findings FILE` reads a documented JSONL format in one undoable batch. The same review sent twice writes nothing, a later one reopens a fixed Finding it raises again, and only a fix changes one rebutted, accepted or deferred. review-cycle sends each finished review behind a setting that is off by default, and its ledger is sent once as a backfill.
+- `tm findings` lists the open ones, `tm show` lists its Issue's open Findings and counts the settled, and `tm list --path <file>` returns open Findings and Issues touching a file.
+- Later (TM-238), places are relocated when read, never by a write: an exact match moves quietly, a close match is shown as likely, and no match shows the Finding as stale with a was-versus-now diff. Stale is a flag on top of any state, which `tm doctor` lists without failing.
 
 ## Checks and Evidence
 
