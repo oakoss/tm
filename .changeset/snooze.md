@@ -1,5 +1,0 @@
----
-tm-cli: minor
----
-
-`tm defer KEY` snoozes a todo Issue: `--until WHEN` for a duration such as `3d`, or until a date `YYYY-MM-DD` (its start, in local time) or an RFC 3339 time, and `--until-activity` until its next comment or change, whoever makes it. A snoozed Issue leaves the ready queue, and `tm next` and Short-lists pass it over as `snoozed`, but it is not blocked and still blocks what it blocks. When it ends is judged as the Issue is read, so nothing is written. `--clear` ends it early. `tm start`, or any other move out of todo, clears it in the same batch, and `tm undo` restores it unless activity had already ended it. `tm list` marks each one `[snoozed until …]` (and `snoozed` in its JSON), `is:snoozed` finds them, and the ready queue in `tm ready` and `tm prime` ends with how many Issues only a snooze keeps out of it and which is back first, with `snoozed` in their JSON. `tm show` prints the snooze and gives `snoozed` in its JSON, and a record export and import carry it as `snooze`. The first command after upgrading rebuilds the store's projection.
