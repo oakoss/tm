@@ -131,8 +131,7 @@ impl Store {
                 let session: String = row.get(0)?;
                 let at: i64 = row.get(3)?;
                 let payload: String = row.get(4)?;
-                let change: Change = serde_json::from_str(&payload)
-                    .map_err(|err| StoreError::Corrupt(format!("a logged payload: {err}")))?;
+                let change: Change = crate::logged("a logged payload", &payload)?;
                 let entry = work.entry(session.clone()).or_insert_with(|| SessionWork {
                     session,
                     agent: String::new(),

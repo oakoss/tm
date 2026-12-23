@@ -270,8 +270,8 @@ impl CliError {
 
     fn replay(source: StoreError, seq: i64, message: String) -> Self {
         match source {
-            StoreError::Op(OpError::UnsupportedVersion(found)) => {
-                Self::from(OpError::UnsupportedVersion(found))
+            StoreError::Op(err @ (OpError::UnsupportedVersion(_) | OpError::Unknown(_))) => {
+                Self::from(err)
             }
             other => Self::internal(variant(&other), message).with("seq", seq),
         }
@@ -427,6 +427,11 @@ impl CliError {
                     .with("held", held)
                     .fix(RECORDS_FIX)
             }
+            StoreError::NewerOperation { line, source } => {
+                let mut err = Self::from(source).with("line", line);
+                err.message = message;
+                err
+            }
             StoreError::InvalidExport { line, .. } => {
                 // The reason can quote the file.
                 Self::new("invalid_export", crate::output::printable(&message)).with("line", line)
@@ -496,6 +501,7 @@ impl From<StoreError> for CliError {
             | StoreError::SnapshotVersion { .. }
             | StoreError::WorkspaceNotEmpty { .. }
             | StoreError::InvalidExport { .. }
+            | StoreError::NewerOperation { .. }
             | StoreError::ExportFormat { .. }
             | StoreError::Io(_)
             | StoreError::Snapshot { .. }
@@ -567,6 +573,9 @@ impl From<OpError> for CliError {
             OpError::UnsupportedVersion(found) => Self::new("upgrade_required", message)
                 .with("found", found)
                 .with("supported", CURRENT_VERSION)
+                .fix("upgrade tm"),
+            OpError::Unknown(kind) => Self::new("upgrade_required", message)
+                .with("kind", kind)
                 .fix("upgrade tm"),
             OpError::TooLarge(bytes) => Self::new("too_large", message)
                 .with("bytes", bytes)
@@ -729,6 +738,15 @@ mod tests {
         });
         assert_eq!(err.code, "upgrade_required");
         assert_eq!(err.details["found"], 9);
+        assert_eq!(err.fix.as_deref(), Some("upgrade tm"));
+
+        let err = CliError::from(StoreError::Replay {
+            seq: 4,
+            op_id: None,
+            source: Box::new(StoreError::Op(OpError::Unknown("add_widget".into()))),
+        });
+        assert_eq!(err.code, "upgrade_required");
+        assert_eq!(err.details["kind"], "add_widget");
         assert_eq!(err.fix.as_deref(), Some("upgrade tm"));
     }
 

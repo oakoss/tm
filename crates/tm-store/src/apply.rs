@@ -304,7 +304,9 @@ fn pending_edit(tx: &Transaction<'_>, op: &Op) -> Result<(), StoreError> {
     let Some((payload, edited_ms)) = edit else {
         return Ok(());
     };
-    let Ok(Change::EditComment { body, .. }) = serde_json::from_str(&payload) else {
+    let Change::EditComment { body, .. } =
+        crate::logged(&format!("the edit of comment {}", op.op_id), &payload)?
+    else {
         return Err(StoreError::Corrupt(format!(
             "the edit of comment {} is no edit",
             op.op_id
@@ -491,7 +493,9 @@ fn add_check(tx: &Transaction<'_>, op: &Op, text: &str) -> Result<(), StoreError
     let Some(payload) = edit else {
         return Ok(());
     };
-    let Ok(Change::EditCheck { text, .. }) = serde_json::from_str(&payload) else {
+    let Change::EditCheck { text, .. } =
+        crate::logged(&format!("the edit of Check {}", op.op_id), &payload)?
+    else {
         return Err(StoreError::Corrupt(format!(
             "the edit of Check {} is no edit",
             op.op_id
@@ -568,8 +572,11 @@ pub(crate) fn field_written(tx: &Connection, issue_id: Uuid) -> Result<Json, Sto
         ))
     };
     let payload = payload.ok_or_else(|| corrupt("is not in the log"))?;
-    match serde_json::from_str(&payload) {
-        Ok(Change::SetField { value, .. }) => Ok(value),
+    match crate::logged(
+        &format!("the winning waiting_on write of {issue_id}"),
+        &payload,
+    )? {
+        Change::SetField { value, .. } => Ok(value),
         _ => Err(corrupt("sets no field")),
     }
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use tm_core::Actor;
+use tm_core::{Actor, OpError};
 use tm_store::workspace::{self, Workspace, WorkspaceError};
 use tm_store::{Conflict, RecordOutcome, RecordsImported, Restored, Store, StoreError};
 use uuid::Uuid;
@@ -329,7 +329,8 @@ pub(crate) fn undo_states(
                 err @ (StoreError::Busy(_)
                 | StoreError::Sqlite(_)
                 | StoreError::Clock(_)
-                | StoreError::Corrupt(_)),
+                | StoreError::Corrupt(_)
+                | StoreError::Op(OpError::Unknown(_))),
             ) => Undo::Unknown(err.to_string()),
             Err(_) => Undo::Cannot,
         };

@@ -26,6 +26,9 @@ pub const MAX_PAYLOAD_BYTES: usize = 1 << 20;
 pub enum OpError {
     #[error("operation payload is not valid: {0}")]
     Payload(#[from] serde_json::Error),
+    /// Well-formed, but of a kind or holding a value this tm does not know.
+    #[error("this tm cannot read a {0:?} operation, which a newer tm likely wrote; upgrade tm")]
+    Unknown(String),
     #[error("operation format v{0} is newer than this tm understands; upgrade tm")]
     UnsupportedVersion(u16),
     #[error("operation format v0 does not exist")]
@@ -311,6 +314,23 @@ pub enum ClaimAction {
 }
 
 impl Change {
+    /// The change `payload` holds.
+    ///
+    /// # Errors
+    ///
+    /// [`OpError::Unknown`] for a well-formed one that names its kind, which
+    /// this tm does not know or whose content it does not, else
+    /// [`OpError::Payload`].
+    pub fn read(payload: &str) -> Result<Self, OpError> {
+        serde_json::from_str(payload).map_err(|err| {
+            let value = serde_json::from_str::<serde_json::Value>(payload);
+            match value.as_ref().map(|value| value["kind"].as_str()) {
+                Ok(Some(kind)) => OpError::Unknown(kind.to_owned()),
+                _ => OpError::Payload(err),
+            }
+        })
+    }
+
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -728,7 +748,7 @@ impl Op {
         if self.payload.len() > MAX_PAYLOAD_BYTES {
             return Err(OpError::TooLarge(self.payload.len()));
         }
-        let change: Change = serde_json::from_str(&self.payload)?;
+        let change = Change::read(&self.payload)?;
         if change.kind() != self.kind {
             return Err(OpError::KindMismatch {
                 stored: self.kind.clone(),
@@ -1390,6 +1410,45 @@ pub(crate) mod tests {
         };
         assert_eq!(serde_json::from_str::<Change>(plain).unwrap(), ask);
         assert_eq!(serde_json::to_string(&ask).unwrap(), plain);
+    }
+
+    #[test]
+    fn what_a_newer_tm_wrote_is_told_from_a_damaged_payload() {
+        let read = |kind: &str, payload: &str| {
+            let op = Op {
+                kind: kind.into(),
+                payload: payload.into(),
+                ..sample()
+            };
+            op.change().unwrap_err()
+        };
+        for (kind, newer) in [
+            ("add_widget", r#"{"kind":"add_widget","size":2}"#),
+            (
+                "set_finding",
+                r#"{"kind":"set_finding","set":{"field":"state","value":{"state":"parked"}}}"#,
+            ),
+            (
+                "add_gate",
+                r#"{"kind":"add_gate","gate":{"type":"tide","level":3}}"#,
+            ),
+        ] {
+            let err = read(kind, newer);
+            assert!(
+                matches!(&err, OpError::Unknown(found) if found == kind),
+                "{err}"
+            );
+        }
+        for damaged in [
+            "",
+            r#"{"kind":"add_wid"#,
+            "\u{0}\u{0}",
+            "[]",
+            r#"{"size":2}"#,
+        ] {
+            let err = read("add_widget", damaged);
+            assert!(matches!(err, OpError::Payload(_)), "{damaged:?}: {err}");
+        }
     }
 
     #[test]

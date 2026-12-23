@@ -11,7 +11,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use tm_core::hlc::MAX_MS;
 use tm_core::op::CURRENT_VERSION;
-use tm_core::{Hlc, Op, ProjectId};
+use tm_core::{Hlc, Op, OpError, ProjectId};
 use uuid::Uuid;
 
 use crate::apply::{project_from, rust_int, sql_int, uuid_from};
@@ -373,7 +373,7 @@ fn parse(input: &mut dyn BufRead) -> Result<(Header, Vec<(usize, OpRecord)>), St
             }
             (Record::Project(_) | Record::Issue(_), Some(_)) => {}
             (Record::Op(record), Some(_)) => {
-                check_op(&record, &mut seen).map_err(|reason| invalid(line, reason))?;
+                check_op(line, &record, &mut seen)?;
                 ops.push((line, *record));
             }
         }
@@ -403,39 +403,42 @@ pub(crate) fn unreadable(err: &serde_json::Error) -> String {
 /// is not repeated, its time is one a write may record, its payload parses,
 /// and its `field` and `elem` columns, which the hash does not cover and undo
 /// reads, are what the payload names.
-fn check_op(record: &OpRecord, seen: &mut HashSet<Uuid>) -> Result<(), String> {
+fn check_op(line: usize, record: &OpRecord, seen: &mut HashSet<Uuid>) -> Result<(), StoreError> {
+    let invalid = |reason: String| StoreError::InvalidExport { line, reason };
     if hex(&record.op().op_hash()) != record.op_hash {
-        return Err(format!(
+        return Err(invalid(format!(
             "operation {} does not match its hash",
             record.op_id
-        ));
+        )));
     }
     if !seen.insert(record.op_id) {
-        return Err(format!("operation {} appears twice", record.op_id));
+        return Err(invalid(format!("operation {} appears twice", record.op_id)));
     }
     // Past it the clock cannot tick, so nothing written later could win.
     if Hlc::from_raw(record.hlc).ms() >= MAX_MS {
-        return Err(format!(
+        return Err(invalid(format!(
             "operation {}'s clock is at its limit",
             record.op_id
-        ));
+        )));
     }
     // Held to what a write may record, so the restored store can export it.
     crate::check_wall(crate::WallTime {
         utc_ms: record.utc_ms,
         offset_min: record.offset_min,
     })
-    .map_err(|reason| format!("operation {}'s time: {reason}", record.op_id))?;
-    let change = record
-        .op()
-        .change()
-        .map_err(|err| format!("operation {} does not parse: {err}", record.op_id))?;
+    .map_err(|reason| invalid(format!("operation {}'s time: {reason}", record.op_id)))?;
+    let change = record.op().change().map_err(|err| match err {
+        source @ (OpError::Unknown(_) | OpError::UnsupportedVersion(_)) => {
+            StoreError::NewerOperation { line, source }
+        }
+        err => invalid(format!("operation {} does not parse: {err}", record.op_id)),
+    })?;
     let elem = change.elem();
     if change.field() != record.field.as_deref() || elem.as_deref() != record.elem.as_deref() {
-        return Err(format!(
+        return Err(invalid(format!(
             "operation {}'s field and element do not match its payload",
             record.op_id
-        ));
+        )));
     }
     Ok(())
 }
