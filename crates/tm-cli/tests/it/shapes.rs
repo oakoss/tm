@@ -599,7 +599,7 @@ fn import_records_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent"
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks, Gates or which reviews were sent"
       ]
     }
     "#);
@@ -659,7 +659,7 @@ fn import_from_beads_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent"
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks, Gates or which reviews were sent"
       ]
     }
     "#);

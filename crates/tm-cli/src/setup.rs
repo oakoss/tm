@@ -236,9 +236,10 @@ impl Plan {
 fn finished(setup: &Setup, root: &Path, plan: &Plan) -> Output {
     let file = plan.file;
     let emptied = plan.after.is_none();
+    let stays = file == CLAUDE_LOCAL || (file == CODEX && ignored(root, file) == Some(true));
     let mut output = written(
         setup.harness,
-        file,
+        (file, stays),
         setup.undo,
         emptied,
         &plan.changed,
@@ -530,9 +531,10 @@ fn unchanged(undo: bool, file: &str) -> Output {
     )
 }
 
+/// `stays` is whether `file` is kept out of commits.
 fn written(
     harness: Harness,
-    file: &str,
+    (file, stays): (&str, bool),
     undo: bool,
     deleted: bool,
     changed: &[String],
@@ -559,7 +561,7 @@ fn written(
         (true, false) => format!("Removed tm's hooks from {file}\n"),
         (false, _) => format!("Added tm's hooks to {file}: {hooks}. {runs}\n"),
     };
-    let (commit, commit_line): (Vec<&str>, String) = if file == CLAUDE_LOCAL {
+    let (commit, commit_line): (Vec<&str>, String) = if stays {
         let line = if undo {
             String::new()
         } else {
@@ -567,7 +569,15 @@ fn written(
         };
         (Vec::new(), line)
     } else {
-        (vec![file], format!("Commit {file}\n"))
+        let line = if file == CODEX && !undo {
+            format!(
+                "Commit {file} to give everyone who clones the repo these hooks, or add it to \
+                 .gitignore to keep them yours\n"
+            )
+        } else {
+            format!("Commit {file}\n")
+        };
+        (vec![file], line)
     };
     Output::new(
         format!("{text}{commit_line}"),

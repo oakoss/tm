@@ -2,6 +2,7 @@
 //! parents in the same batch, and finishing or reopening one hints at the
 //! parent's move.
 
+use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -158,8 +159,10 @@ fn an_open_child_under_a_finished_parent_suggests_reopening_it() {
     let out = tm(&scratch, &repo, &["move", "TM-2", "in_progress"]);
     let stdout = text(&out.stdout);
     assert!(
-        stdout
-            .contains("TM-1 is done but TM-2 is open; reopen it with: tm move TM-1 in_progress\n"),
+        stdout.contains(
+            "TM-1 is done but TM-2 is open; reopen it with: tm move TM-1 in_progress\n  \
+             or take TM-2 out of it with: tm edit TM-2 --no-parent\n"
+        ),
         "{stdout}"
     );
     assert_eq!(status(&scratch, &repo, "TM-1"), "done");
@@ -171,8 +174,26 @@ fn an_open_child_under_a_finished_parent_suggests_reopening_it() {
             "create", "--type", "task", "--title", "t", "--parent", "TM-1",
         ],
     );
-    assert_eq!(doc["data"]["next"], json!(["tm move TM-1 in_progress"]));
+    let reopen = "tm move TM-1 in_progress";
+    let next = json!([reopen, "tm edit TM-3 --no-parent"]);
+    assert_eq!(doc["data"]["next"], next);
+
+    let dir = repo.join(".config/tm");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("scheme.toml"), PARENT_REQUIRED).unwrap();
+    let doc = run(&scratch, &repo, &["move", "TM-3", "in_progress"]);
+    assert_eq!(doc["data"]["next"], json!([reopen]));
 }
+
+const PARENT_REQUIRED: &str = r#"
+[projects.TM.workflows.default]
+start = "todo"
+statuses = [
+  { id = "todo", category = "todo" },
+  { id = "in_progress", category = "active", requires = ["parent"] },
+  { id = "done", category = "done" },
+]
+"#;
 
 #[test]
 fn creating_a_started_child_starts_its_parents() {

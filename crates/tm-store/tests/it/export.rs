@@ -349,14 +349,42 @@ fn restoring_what_a_store_holds_writes_nothing() {
 
     let again = copy.restore(&mut file.as_slice()).unwrap();
     assert!(again.already_held);
+    assert_eq!(again.newer, 0);
     assert_eq!(export(&copy), file);
 
     new_issue(&mut copy);
+    let since = export(&copy);
+    let more = op_count(&since) - op_count(&file);
+    let again = copy.restore(&mut file.as_slice()).unwrap();
+    assert!(again.already_held);
+    assert_eq!(again.newer, more);
+    assert_eq!(export(&copy), since);
+
+    let err = store.restore(&mut since.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, StoreError::WorkspaceNotEmpty { missing, .. } if missing == more),
+        "{err}"
+    );
+
+    rusqlite::Connection::open(other.db())
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER ops_immutable;
+             UPDATE ops SET op_hash = zeroblob(32) WHERE seq = 1;",
+        )
+        .unwrap();
     let err = copy.restore(&mut file.as_slice()).unwrap_err();
     assert!(
-        matches!(err, StoreError::WorkspaceNotEmpty { .. }),
-        "a store that wrote since holds more than the file: {err}"
+        matches!(err, StoreError::WorkspaceNotEmpty { missing: 1, .. }),
+        "an operation held with another hash is not the file's: {err}"
     );
+}
+
+fn op_count(export: &[u8]) -> usize {
+    let text = std::str::from_utf8(export).unwrap();
+    text.lines()
+        .filter(|line| line.starts_with(r#"{"_type":"op","#))
+        .count()
 }
 
 #[test]

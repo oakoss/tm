@@ -69,22 +69,23 @@ pub(crate) fn report(
             .push(format!("{name} was not started: {why}"));
     }
     let mut commands = Vec::new();
-    if let Some((message, command)) = next(store, child, &mut output.warnings)? {
+    if let Some((message, next)) = next(store, child, &mut output.warnings)? {
         let _ = writeln!(output.text, "{message}");
-        commands.push(command);
+        commands = next;
     }
     output.data["started"] = json!(started);
     output.data["next"] = json!(commands);
     Ok(output)
 }
 
-/// The suggested move and its command, or a warning in `warnings` when the
+/// The suggested move and its command, followed by the one that takes `child`
+/// out of a finished parent instead; or a warning in `warnings` when the
 /// parent's Workflow has no Status to suggest.
 pub(crate) fn next(
     store: &Store,
     child: Uuid,
     warnings: &mut Vec<String>,
-) -> Result<Option<(String, String)>, StoreError> {
+) -> Result<Option<(String, Vec<String>)>, StoreError> {
     let Some(child) = store.issue(child)? else {
         return Ok(None);
     };
@@ -123,16 +124,24 @@ pub(crate) fn next(
         }
     };
     let command = format!("tm move {key} {to}");
-    let message = if reopen {
-        format!(
-            "{key} is {} but {} is open; reopen it with: {command}",
-            printable(text(&parent, "status")),
-            child.shown_key()
-        )
-    } else {
-        format!("{key} has no open children left; close it with: {command}")
-    };
-    Ok(Some((message, command)))
+    if !reopen {
+        let message = format!("{key} has no open children left; close it with: {command}");
+        return Ok(Some((message, vec![command])));
+    }
+    let name = child.shown_key();
+    let mut message = format!(
+        "{key} is {} but {name} is open; reopen it with: {command}",
+        printable(text(&parent, "status"))
+    );
+    let mut commands = vec![command];
+    // Not offered where the Scheme requires a parent.
+    let scheme = store.schemes().of(child.project);
+    if child.judged(scheme, Some("parent")).len() <= child.judged(scheme, None).len() {
+        let leave = format!("tm edit {name} --no-parent");
+        let _ = write!(message, "\n  or take {name} out of it with: {leave}");
+        commands.push(leave);
+    }
+    Ok(Some((message, commands)))
 }
 
 /// Why an Issue has no Status of a category to move to.

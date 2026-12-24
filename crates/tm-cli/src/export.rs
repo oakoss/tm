@@ -552,7 +552,7 @@ pub(crate) fn records_output(
         not_kept(&mut output, dropped);
     }
     output.warnings.push(
-        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent".into(),
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks, Gates or which reviews were sent".into(),
     );
     output
 }
@@ -892,7 +892,16 @@ fn read(file: &str) -> Result<Vec<u8>, CliError> {
 fn output(restored: &Restored, created: bool, dry_run: bool) -> Output {
     let Restored { workspace, ops, .. } = *restored;
     let ops_word = if ops == 1 { "operation" } else { "operations" };
+    let newer = restored.newer;
     let text = match (restored.already_held, dry_run, created) {
+        (true, _, _) if newer > 0 => format!(
+            "Workspace {workspace} already holds this export and {newer} newer {}; nothing to restore\n",
+            if newer == 1 {
+                "operation"
+            } else {
+                "operations"
+            }
+        ),
         (true, _, _) => format!("Workspace {workspace} already holds this export\n"),
         (false, true, true) => {
             format!("would create Workspace {workspace} and restore {ops} {ops_word} into it\n")
@@ -906,6 +915,7 @@ fn output(restored: &Restored, created: bool, dry_run: bool) -> Output {
         "workspace": workspace,
         "ops": ops,
         "already_held": restored.already_held,
+        "newer": newer,
         "created": created,
         "unapplied": restored.unapplied,
         "dry_run": dry_run,

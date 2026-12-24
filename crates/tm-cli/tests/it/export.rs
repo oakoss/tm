@@ -211,9 +211,22 @@ fn a_fresh_clone_restores_its_workspace_from_an_export() {
         &repo,
         &["create", "--type", "task", "--title", "since"],
     );
-    let out = elsewhere(&scratch, &home, &repo, &["--json", "import", file]);
-    assert_eq!(doc(&out)["error"], "workspace_not_empty", "{out:?}");
-    assert_eq!(doc(&out)["fix"], "tm import --records FILE");
+    let out = elsewhere(&scratch, &home, &repo, &["import", file]);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains(" already holds this export and ")
+            && said.ends_with(" newer operations; nothing to restore\n"),
+        "{said}"
+    );
+
+    let out = elsewhere(&scratch, &home, &repo, &["export"]);
+    let ahead = scratch.0.join("ahead.jsonl");
+    fs::write(&ahead, &out.stdout).unwrap();
+    let args = ["--json", "import", ahead.to_str().unwrap()];
+    let refused = doc(&tm(&scratch, &repo, &args));
+    assert_eq!(refused["error"], "workspace_not_empty", "{refused}");
+    assert!(refused["missing"].as_u64() > Some(0), "{refused}");
+    assert_eq!(refused["fix"], "tm import --records FILE");
 }
 
 /// The store crate's copy of this repo's `bd export`.

@@ -371,6 +371,36 @@ fn a_local_file_git_ignores_is_not_warned_about() {
 }
 
 #[test]
+fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let setup = |more: &[&str]| {
+        let args = [&["setup", "codex", "--yes"], more].concat();
+        let out = tm(&scratch, &repo, &args);
+        assert!(out.status.success(), "{out:?}");
+        text(&out.stdout)
+    };
+    let said = setup(&[]);
+    assert!(
+        said.ends_with(
+            "Commit .codex/hooks.json to give everyone who clones the repo these hooks, or add \
+             it to .gitignore to keep them yours\n"
+        ),
+        "{said}"
+    );
+    assert!(setup(&["--undo"]).ends_with("Commit .codex/hooks.json\n"));
+
+    fs::write(repo.join(".gitignore"), ".codex/\n").unwrap();
+    let said = setup(&[]);
+    assert!(
+        said.ends_with(".codex/hooks.json stays on this machine; it is not committed\n"),
+        "{said}"
+    );
+    let undone = setup(&["--undo"]);
+    assert!(!undone.contains("Commit"), "{undone}");
+}
+
+#[test]
 fn codex_has_one_hooks_file_so_shared_is_refused() {
     let scratch = Scratch::new();
     let repo = fixture(&scratch, "repo");

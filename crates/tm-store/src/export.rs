@@ -125,6 +125,8 @@ pub struct Restored {
     pub workspace: Uuid,
     pub ops: usize,
     pub already_held: bool,
+    /// Operations the store holds beyond an export it already held.
+    pub newer: usize,
     pub unapplied: usize,
 }
 
@@ -179,7 +181,7 @@ impl Store {
     }
 
     /// Restores an export into this store: into one with no operations, or
-    /// one already holding exactly them, which writes nothing. Operations are
+    /// one already holding all of them, which writes nothing. Operations are
     /// inserted verbatim and hash-checked, the projections rebuilt, and the
     /// clock advanced past every rank they hold (ADR 0006), in one transaction.
     ///
@@ -189,7 +191,8 @@ impl Store {
     /// operation whose hash does not match, [`StoreError::ExportFormat`] for
     /// one of another operation format, [`StoreError::WorkspaceMismatch`] when
     /// it holds another Workspace, [`StoreError::WorkspaceNotEmpty`] when this
-    /// store holds other operations, or as [`Store::rebuild`].
+    /// store holds operations but lacks some of these, or as
+    /// [`Store::rebuild`].
     pub fn restore(&mut self, input: &mut dyn BufRead) -> Result<Restored, StoreError> {
         let (header, ops) = parse(input)?;
         let workspace = self
@@ -207,16 +210,23 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let held: i64 = tx.query_row("SELECT count(*) FROM ops", [], |row| row.get(0))?;
         if held > 0 {
-            return if holds_exactly(&tx, &ops, held)? {
-                Ok(Restored {
+            let missing = missing(&tx, &ops)?;
+            if missing > 0 {
+                return Err(StoreError::WorkspaceNotEmpty {
                     workspace,
-                    ops: ops.len(),
-                    already_held: true,
-                    unapplied: 0,
-                })
-            } else {
-                Err(StoreError::WorkspaceNotEmpty { workspace, held })
-            };
+                    held,
+                    missing,
+                });
+            }
+            return Ok(Restored {
+                workspace,
+                ops: ops.len(),
+                already_held: true,
+                newer: usize::try_from(held)
+                    .unwrap_or_default()
+                    .saturating_sub(ops.len()),
+                unapplied: 0,
+            });
         }
         for (line, record) in &ops {
             insert(&tx, record).map_err(|err| match err {
@@ -241,6 +251,7 @@ impl Store {
             workspace,
             ops: ops.len(),
             already_held: false,
+            newer: 0,
             unapplied,
         })
     }
@@ -447,15 +458,9 @@ fn check_op(line: usize, record: &OpRecord, seen: &mut HashSet<Uuid>) -> Result<
     Ok(())
 }
 
-/// Whether the store holds exactly `ops`, each with the same hash.
-fn holds_exactly(
-    tx: &Transaction<'_>,
-    ops: &[(usize, OpRecord)],
-    held: i64,
-) -> Result<bool, StoreError> {
-    if usize::try_from(held).ok() != Some(ops.len()) {
-        return Ok(false);
-    }
+/// How many of `ops` the store lacks, or holds with another hash.
+fn missing(tx: &Transaction<'_>, ops: &[(usize, OpRecord)]) -> Result<usize, StoreError> {
+    let mut missing = 0;
     let mut stmt = tx.prepare_cached("SELECT op_hash FROM ops WHERE op_id = ?1")?;
     for (_, record) in ops {
         let hash: Option<Vec<u8>> = stmt
@@ -466,10 +471,10 @@ fn holds_exactly(
                 err => Err(err),
             })?;
         if hash.as_deref().map(hex) != Some(record.op_hash.clone()) {
-            return Ok(false);
+            missing += 1;
         }
     }
-    Ok(true)
+    Ok(missing)
 }
 
 fn insert(tx: &Transaction<'_>, record: &OpRecord) -> Result<(), StoreError> {

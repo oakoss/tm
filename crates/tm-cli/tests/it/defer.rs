@@ -201,12 +201,21 @@ fn list_marks_a_snoozed_issue_and_ready_and_prime_count_it() {
     assert_eq!(snoozed["next"]["key"], "TM-1");
     assert_eq!(snoozed["next"]["until"], "2099-01-05T12:00:00Z");
 
+    repo.run(&["move", "TM-3", "done"]);
+    for args in [&["next"][..], &["next", "--peek"]] {
+        let text = repo.run(args);
+        assert!(text.starts_with("nothing is ready "), "{args:?}: {text}");
+        assert!(text.contains(line), "{args:?}: {text}");
+        assert_eq!(repo.json(args)["data"]["snoozed"], snoozed, "{args:?}");
+    }
+
     repo.run(&["defer", "TM-1", "--clear"]);
     let ready = repo.run(&["ready"]);
     assert!(
         ready.ends_with("\n1 snoozed (tm list is:snoozed)\n"),
         "{ready}"
     );
+    assert_eq!(repo.json(&["next", "--peek"])["data"]["key"], "TM-1");
 }
 
 #[test]
@@ -232,4 +241,6 @@ fn a_short_list_passes_over_a_snoozed_issue() {
     repo.run(&["defer", "TM-1", "--until", "1d"]);
     let shown = repo.run(&["shortlist"]);
     assert!(shown.contains("snoozed"), "{shown}");
+    let peeked = repo.run(&["next", "--peek"]);
+    assert_eq!(peeked.matches("snoozed").count(), 1, "{peeked}");
 }

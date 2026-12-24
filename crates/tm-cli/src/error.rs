@@ -421,12 +421,15 @@ impl CliError {
             )
             .with("found", found)
             .with("expected", expected),
-            StoreError::WorkspaceNotEmpty { workspace, held } => {
-                Self::new("workspace_not_empty", message)
-                    .with("workspace", workspace.to_string())
-                    .with("held", held)
-                    .fix(RECORDS_FIX)
-            }
+            StoreError::WorkspaceNotEmpty {
+                workspace,
+                held,
+                missing,
+            } => Self::new("workspace_not_empty", message)
+                .with("workspace", workspace.to_string())
+                .with("held", held)
+                .with("missing", missing)
+                .fix(RECORDS_FIX),
             StoreError::NewerOperation { line, source } => {
                 let mut err = Self::from(source).with("line", line);
                 err.message = message;
