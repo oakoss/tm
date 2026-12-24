@@ -1,5 +1,8 @@
 //! A field given to edit, create or move as its own flag, such as
-//! `--priority low`, refused with the command line rewritten to `--set`.
+//! `--priority low`, read as `--set priority=low`; one that cannot be is
+//! refused with the command line rewritten.
+
+use std::ffi::OsString;
 
 use clap::parser::ValueSource;
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -8,6 +11,12 @@ use tm_core::scheme::Scheme;
 use crate::edit;
 use crate::error::CliError;
 use crate::fields::quoted;
+
+/// The commands that take a field as a flag.
+const COMMANDS: [&str; 3] = ["edit", "create", "move"];
+
+/// The field `tm plan` records from a file.
+const PLAN: &str = "plan";
 
 /// Starts the id of each hidden flag that accepts a field.
 const PREFIX: &str = "field:";
@@ -20,6 +29,64 @@ fn settable() -> Vec<String> {
         .filter(|f| !f.derived && edit::own_flag(&f.name).is_ok())
         .map(|f| f.name)
         .collect()
+}
+
+/// `args` with each field given as its own flag to edit, create or move as the
+/// `--set` it means. Left as typed, for clap and [`refused`]: a flag the
+/// command has, one with no value, any after `--`, the Status of an Issue that
+/// exists, which `tm move` takes, and a plan, whose value reads as a file.
+pub(crate) fn as_set(cli: &Command, args: Vec<OsString>) -> Vec<OsString> {
+    let Some(at) = (1..args.len()).find(|&at| !args[at].to_string_lossy().starts_with('-')) else {
+        return args;
+    };
+    let Some(sub) = (COMMANDS.iter().find(|name| args[at] == **name))
+        .and_then(|name| cli.find_subcommand(name))
+    else {
+        return args;
+    };
+    let fields: Vec<(String, String)> = (settable().into_iter())
+        .filter(|name| name != PLAN && (name != "status" || sub.get_name() == "create"))
+        .map(|name| (format!("--{}", name.replace('_', "-")), name))
+        .filter(|(flag, _)| {
+            !sub.get_arguments()
+                .any(|arg| arg.get_long() == flag.get(2..))
+        })
+        .collect();
+    let mut read = args[..=at].to_vec();
+    let mut rest = args[at + 1..].iter().peekable();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            read.push(arg.clone());
+            break;
+        }
+        let word = arg.to_str().unwrap_or_default();
+        let (flag, joined) = word
+            .split_once('=')
+            .map_or((word, None), |(flag, value)| (flag, Some(value)));
+        let field = fields.iter().find(|(name, _)| name == flag);
+        let value = match joined {
+            Some(value) => Some(value).filter(|value| !value.is_empty()),
+            None if field.is_some() => (rest)
+                .next_if(|next| next.to_str().is_some_and(is_value))
+                .and_then(|next| next.to_str()),
+            None => None,
+        };
+        match (field, value) {
+            (Some((_, name)), Some(value)) => {
+                read.extend(["--set".into(), format!("{name}={value}").into()]);
+            }
+            _ => read.push(arg.clone()),
+        }
+    }
+    read.extend(rest.cloned());
+    read
+}
+
+/// Whether `word` after a flag is its value: `-` for stdin and a list item's
+/// `- text` are, and another flag or nothing is not.
+fn is_value(word: &str) -> bool {
+    let flag = |rest: &str| rest.starts_with(|c: char| !c.is_whitespace());
+    !word.is_empty() && !word.strip_prefix('-').is_some_and(flag)
 }
 
 /// `sub` with each settable field its own optional flag, and nothing it
@@ -79,6 +146,15 @@ struct Parsed {
     options: Vec<(String, Vec<Vec<String>>)>,
 }
 
+/// `flag` with `value`, joined by = when it starts with -, as clap needs.
+fn option(flag: &str, value: &str) -> Vec<String> {
+    if value.starts_with('-') {
+        vec![quoted(&format!("{flag}={value}"))]
+    } else {
+        vec![flag.to_owned(), quoted(value)]
+    }
+}
+
 impl Parsed {
     fn read(def: &Command, matches: &ArgMatches) -> Self {
         let mut parsed = Self {
@@ -95,12 +171,12 @@ impl Parsed {
             if let Some(name) = id.strip_prefix(PREFIX) {
                 let values = given
                     .into_iter()
-                    // `--set FIELD=-` reads stdin, so a lone `-` is no value.
+                    // No Status is read from stdin by the move it becomes.
                     .map(|values| {
                         values
                             .into_iter()
                             .next()
-                            .filter(|v| !v.is_empty() && v != "-")
+                            .filter(|v| !v.is_empty() && (v != "-" || name != "status"))
                     })
                     .collect();
                 parsed.fields.push((name.to_owned(), values));
@@ -144,20 +220,29 @@ impl Parsed {
                     if values.is_empty() {
                         return vec![flag];
                     }
-                    // clap takes a value starting with - only when joined by =.
-                    values
-                        .iter()
-                        .flat_map(|v| {
-                            if v.starts_with('-') {
-                                vec![quoted(&format!("{flag}={v}"))]
-                            } else {
-                                vec![flag.clone(), quoted(v)]
-                            }
-                        })
-                        .collect()
+                    values.iter().flat_map(|v| option(&flag, v)).collect()
                 })
             })
             .collect()
+    }
+
+    /// The `tm plan` an edit given only a plan's file becomes.
+    fn as_plan(&self) -> Option<Vec<String>> {
+        let ([issue], [(_, files)]) = (&self.positionals[..], &self.fields[..]) else {
+            return None;
+        };
+        let [Some(file)] = &files[..] else {
+            return None;
+        };
+        self.options
+            .iter()
+            .all(|(long, _)| long == "json")
+            .then(|| {
+                let mut line = vec!["plan".to_owned(), quoted(issue)];
+                line.extend(option("--from", file));
+                line.extend(self.options());
+                line
+            })
     }
 
     /// The `tm move` an edit or move given one `--status` becomes, when move
@@ -197,11 +282,8 @@ impl Parsed {
     }
 }
 
-/// A settable field given to edit, create or move as its own flag: a usage
-/// error whose fix is the line clap parses with each field accepted as a
-/// flag, rebuilt with `--set`, or for one `--status` beside options tm move
-/// takes, the move. A line even that parse refuses gets no fix, since no
-/// runnable line can be built from it. `None` leaves clap's error.
+/// A field flag [`as_set`] left as typed: a usage error whose fix, when one can
+/// be built, is the line that does what was typed. `None` leaves clap's error.
 pub(crate) fn refused(cli: Command, args: &[String], flag: &str) -> Option<CliError> {
     let field = flag.strip_prefix("--")?.replace('-', "_");
     let command = args
@@ -214,37 +296,47 @@ pub(crate) fn refused(cli: Command, args: &[String], flag: &str) -> Option<CliEr
         arg.strip_prefix(flag)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
     });
-    if !as_flag
-        || !["edit", "create", "move"].contains(&command.as_str())
-        || !settable().contains(&field)
-    {
+    if !as_flag || !COMMANDS.contains(&command.as_str()) || !settable().contains(&field) {
         return None;
     }
-    let error = |how: &str| {
-        CliError::new("usage", format!("tm {command} has no {flag} flag; {how}"))
-            .with("field", field.as_str())
+    let elsewhere = match field.as_str() {
+        PLAN => Some("a plan is a file's text, recorded with tm plan ISSUE --from FILE"),
+        "status" if command != "create" => Some("the Status changes with tm move ISSUE STATUS"),
+        _ => None,
     };
-    let set = "a field is set with --set FIELD=VALUE";
+    let message = if let Some(how) = elsewhere {
+        format!("tm {command} has no {flag} flag; {how}")
+    } else {
+        let clears = command == "edit" && ["assignee", "description"].contains(&field.as_str());
+        let clear = clears.then(|| format!("; --unset {field} clears it"));
+        format!(
+            "{flag} needs a value; one starting with - is joined to it, as {flag}=VALUE{}",
+            clear.unwrap_or_default()
+        )
+    };
+    let error = CliError::new("usage", message).with("field", field.as_str());
     let mut cli = cli.mut_subcommand(&command, accepting_fields);
     let Ok(matches) = cli.try_get_matches_from_mut(args) else {
-        return Some(error(set));
+        return Some(error);
     };
     let def = cli.find_subcommand(&command)?;
     let parsed = Parsed::read(def, matches.subcommand_matches(&command)?);
-    let moved = (command != "create")
-        .then(|| {
-            cli.find_subcommand("move")
-                .and_then(|takes| parsed.as_move(takes))
-        })
-        .flatten();
-    let (how, line) = if let Some(line) = moved {
-        ("the Status changes with tm move ISSUE STATUS", line)
+    let gives = |name: &str| parsed.fields.iter().any(|(field, _)| field == name);
+    // `--set` stores a plan file's name, and never changes a Status that exists.
+    let line = if gives(PLAN) {
+        (command == "edit").then(|| parsed.as_plan()).flatten()
+    } else if gives("status") && command != "create" {
+        cli.find_subcommand("move")
+            .and_then(|takes| parsed.as_move(takes))
     } else {
         let mut line = vec![command.clone()];
         line.extend(parsed.positionals.iter().map(|p| quoted(p)));
         line.extend(parsed.sets(None));
         line.extend(parsed.options());
-        (set, line)
+        Some(line)
     };
-    Some(error(how).fix(format!("tm {}", line.join(" "))))
+    Some(match line {
+        Some(line) => error.fix(format!("tm {}", line.join(" "))),
+        None => error,
+    })
 }

@@ -26,7 +26,7 @@ pub(crate) struct Edit {
     /// The Issue's Key or full id.
     issue: String,
     /// Set a field, such as priority=high; FIELD=- reads the value from
-    /// stdin. Repeat for more.
+    /// stdin. --priority high does the same. Repeat for more.
     #[arg(long, value_name = "FIELD=VALUE", value_parser = field_value)]
     set: Vec<(String, String)>,
     /// Add a paragraph to the end of a long text field, such as

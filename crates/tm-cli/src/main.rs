@@ -201,7 +201,7 @@ enum Command {
         #[arg(long, value_parser = fields::text_value)]
         title: Option<String>,
         /// Set a field, such as priority=high; FIELD=- reads the value from
-        /// stdin. Repeat for more.
+        /// stdin. --priority high does the same. Repeat for more.
         #[arg(long, value_name = "FIELD=VALUE", value_parser = create::field_value)]
         set: Vec<(String, String)>,
         /// Add a label; repeat for more.
@@ -732,7 +732,9 @@ fn main() -> ExitCode {
         pid = std::process::id()
     )
     .entered();
-    let parsed = list::filter_last(&mut Cli::command(), std::env::args_os().collect());
+    let mut def = Cli::command();
+    let parsed = field_flag::as_set(&def, std::env::args_os().collect());
+    let parsed = list::filter_last(&mut def, parsed);
     let cli = match cli()
         .try_get_matches_from(parsed)
         .and_then(|matches| Cli::from_arg_matches(&matches))
