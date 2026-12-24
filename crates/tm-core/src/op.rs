@@ -208,6 +208,9 @@ pub enum Change {
     SetFinding {
         set: finding::Set,
     },
+    /// Carries a source an import matched the same Finding to, so a later
+    /// import from it finds the Finding (ADR 0024).
+    FindingSource,
     /// Marks a review's Findings imported or, by an undo, not, on the record
     /// [`crate::finding::review_id`] of its Project and id (ADR 0024).
     MarkReview {
@@ -370,6 +373,7 @@ impl Change {
             Self::MemorySource => "memory_source",
             Self::AddFinding { .. } => "add_finding",
             Self::SetFinding { .. } => "set_finding",
+            Self::FindingSource => "finding_source",
             Self::MarkReview { .. } => "mark_review",
             Self::SetName { .. } => "set_name",
             Self::SetRead { .. } => "set_read",
@@ -387,7 +391,9 @@ impl Change {
             | Self::ShortlistActor { .. }
             | Self::ShortlistSource => Subject::Shortlist,
             Self::CreateMemory | Self::SetMemory { .. } | Self::MemorySource => Subject::Memory,
-            Self::AddFinding { .. } | Self::SetFinding { .. } => Subject::Finding,
+            Self::AddFinding { .. } | Self::SetFinding { .. } | Self::FindingSource => {
+                Subject::Finding
+            }
             Self::MarkReview { .. } => Subject::Review,
             Self::SetName { .. } => Subject::Person,
             Self::SetRead { .. } => Subject::Notification,
@@ -447,6 +453,7 @@ impl Change {
             | Self::ShortlistSource
             | Self::CreateMemory
             | Self::MemorySource
+            | Self::FindingSource
             | Self::AddFinding { .. }
             | Self::SetName { .. }
             | Self::PassedClaim { .. } => None,
@@ -486,6 +493,7 @@ impl Change {
             | Self::CreateMemory
             | Self::SetMemory { .. }
             | Self::MemorySource
+            | Self::FindingSource
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
             | Self::MarkReview { .. }
@@ -779,6 +787,12 @@ impl Op {
                 reason: "is needed by a memory source operation",
             });
         }
+        if matches!(change, Change::FindingSource) && self.source.is_none() {
+            return Err(OpError::InvalidName {
+                field: "source",
+                reason: "is needed by a Finding source operation",
+            });
+        }
         // A record of what happened here, which an import never brings.
         if matches!(change, Change::PassedClaim { .. }) && self.source.is_some() {
             return Err(OpError::InvalidName {
@@ -865,7 +879,12 @@ impl Op {
     }
 }
 
-fn check_name(field: &'static str, name: &str) -> Result<(), OpError> {
+/// What an operation's names hold to: not blank, and no control character.
+///
+/// # Errors
+///
+/// [`OpError::InvalidName`], naming `field`.
+pub fn check_name(field: &'static str, name: &str) -> Result<(), OpError> {
     let reason = if name.trim().is_empty() {
         "is blank"
     } else if name.chars().any(char::is_control) {
@@ -1079,6 +1098,7 @@ pub(crate) mod tests {
             Change::ShortlistSource,
             Change::CreateMemory,
             Change::MemorySource,
+            Change::FindingSource,
             Change::AddFinding {
                 finding: Box::new(finding::Finding {
                     text: "reads the file twice".into(),

@@ -8,6 +8,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tm_core::Scheme;
+use tm_core::finding::{Finding, State};
 use tm_core::scheme::WAITING_ON;
 use uuid::Uuid;
 
@@ -165,6 +166,57 @@ pub(crate) fn memories(conn: &Connection, project: &str) -> Result<Vec<MemoryRec
             body: memory.body,
         })
         .collect())
+}
+
+/// A Finding on a `project` line (ADR 0024). The Issues it names, under review
+/// or carrying it, are by the id each `issue` line's `tm:` source gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportedFinding {
+    /// `tm:<Finding id>`; an import matches by it first, then by sameness.
+    pub source: String,
+    pub finding: Finding,
+    pub state: State,
+    pub added_by: String,
+    /// The human an Agent added it for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_for: Option<String>,
+    /// RFC 3339.
+    pub added: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_by: Option<String>,
+    /// The human an Agent settled it for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_for: Option<String>,
+    /// RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
+}
+
+/// The live Findings in `project`, the oldest first, so an import adds them in
+/// the order they are listed by.
+pub(crate) fn findings(
+    conn: &Connection,
+    project: &str,
+) -> Result<Vec<ExportedFinding>, StoreError> {
+    let project = crate::apply::project_from(project)?;
+    crate::finding::live(conn, project)?
+        .into_iter()
+        .rev()
+        .map(|held| {
+            Ok(ExportedFinding {
+                source: tm_source(held.id),
+                finding: held.finding,
+                state: held.state,
+                added_by: held.added_by,
+                added_for: held.added_for,
+                added: rfc3339(held.added_ms)?,
+                settled_by: held.settled_by,
+                settled_for: held.settled_for,
+                settled: held.settled_ms.map(rfc3339).transpose()?,
+            })
+        })
+        .collect()
 }
 
 /// The source a tm export gives Short-list `id`, as it gives an Issue.

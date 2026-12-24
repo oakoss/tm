@@ -978,3 +978,65 @@ fn export_is_jsonl_in_either_mode() {
     assert_eq!(first["_type"], "header");
     assert_eq!(text(&out.stderr), "");
 }
+
+/// A records import brings a Finding with the Issue it is on, says how many
+/// it added or kept, and names a state it did not overwrite.
+#[test]
+fn records_bring_findings_and_say_what_became_of_them() {
+    let scratch = Scratch::new();
+    let (from, _) = exported(&scratch);
+    fs::create_dir_all(from.join("src")).unwrap();
+    fs::write(from.join("src/a.rs"), "one\n").unwrap();
+    let add = [
+        "finding",
+        "add",
+        "reads it twice",
+        "--at",
+        "src/a.rs",
+        "--issue",
+        "TM-2",
+    ];
+    let out = tm(&scratch, &from, &add);
+    assert!(out.status.success(), "{out:?}");
+    let out = tm(&scratch, &from, &["export"]);
+    let file = scratch.0.join("findings.jsonl");
+    fs::write(&file, &out.stdout).unwrap();
+    let file = file.to_str().unwrap();
+
+    let other = Scratch::new();
+    let (repo, _store, _) = initialized(&other);
+    let out = tm(
+        &other,
+        &repo,
+        &["--json", "import", "--records", file, "--dry-run"],
+    );
+    assert_eq!(
+        doc(&out)["data"]["findings"][0]["batches"],
+        serde_json::json!([]),
+        "a dry run's batches do not exist"
+    );
+    let out = tm(&other, &repo, &["import", "--records", file]);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("Findings: 1 added, 0 updated, 0 unchanged\n"),
+        "{said}"
+    );
+    let shown = doc(&tm(&other, &repo, &["--json", "show", "TM-2"]));
+    let finding = &shown["data"]["findings"][0];
+    assert_eq!(finding["text"], "reads it twice", "{shown}");
+
+    let id = finding["id"].as_str().unwrap();
+    assert!(said.contains(": undo with tm undo "), "{said}");
+    let out = tm(&other, &repo, &["finding", "fix", id]);
+    assert!(out.status.success(), "{out:?}");
+    let mut changed = fs::read_to_string(file).unwrap();
+    let open = r#""state":{"state":"open"}"#;
+    assert!(changed.contains(open), "{changed}");
+    changed = changed.replace(open, r#""state":{"state":"accepted","reason":"meant"}"#);
+    fs::write(file, changed).unwrap();
+    let said = text(&tm(&other, &repo, &["import", "--records", file]).stdout);
+    assert!(
+        said.contains("Findings: 0 added, 0 updated, 1 unchanged\nconflict: tm:"),
+        "{said}"
+    );
+}

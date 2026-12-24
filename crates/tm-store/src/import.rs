@@ -23,10 +23,13 @@ use uuid::Uuid;
 
 use crate::apply::{Version, issue_project, uuid_from};
 use crate::export::{FORMAT, VERSION, unreadable};
+use crate::import_exported_findings::ExportedFindingOutcome;
 use crate::import_list::{ListOutcome, place_of};
 use crate::import_memory::MemoryOutcome;
 use crate::read::{self, IssueView};
-use crate::record::{CheckRecord, CommentRecord, IssueRecord, ListRecord, MemoryRecord, TM_SOURCE};
+use crate::record::{
+    CheckRecord, CommentRecord, ExportedFinding, IssueRecord, ListRecord, MemoryRecord, TM_SOURCE,
+};
 use crate::{Draft, Provenance, Store, StoreError, WallTime, Written};
 
 /// Fields a record holds one value of, read from the Issue's own columns.
@@ -60,6 +63,8 @@ pub struct RecordsImported {
     pub shortlists: Vec<ListOutcome>,
     /// Each memory a project line holds, as the import found or created it.
     pub memories: Vec<MemoryOutcome>,
+    /// Each Finding a project line holds, as the import found or added it.
+    pub findings: Vec<ExportedFindingOutcome>,
     pub records: Vec<RecordOutcome>,
 }
 
@@ -96,7 +101,7 @@ pub struct Conflict {
 }
 
 /// A Project the file names, created when no Project holds its key, with
-/// the Short-lists it holds.
+/// the Short-lists, memories and Findings it holds.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProjectLine {
     pub(crate) key: String,
@@ -105,6 +110,8 @@ pub(crate) struct ProjectLine {
     pub(crate) shortlists: Vec<ListRecord>,
     #[serde(default)]
     pub(crate) memories: Vec<MemoryRecord>,
+    #[serde(default)]
+    pub(crate) findings: Vec<ExportedFinding>,
 }
 
 /// A file's lines, each with its line number.
@@ -237,6 +244,7 @@ impl Store {
         crate::import_list::check_lists(parsed)?;
         crate::import_memory::check_memories(parsed)?;
         let (now, _) = self.now()?;
+        crate::import_exported_findings::check_exported_findings(parsed, now)?;
         let (mut projects, mut project_batches) = (Vec::new(), Vec::new());
         for (line, project) in &parsed.projects {
             if self.project_by_key(&project.key)?.is_none() {
@@ -304,10 +312,13 @@ impl Store {
                 return Err(refused(*line, &record.source, cause, done));
             }
         }
+        let findings =
+            self.import_exported_findings(parsed, (runner, now), &mut project_batches, &records)?;
         Ok(RecordsImported {
             projects,
             shortlists,
             memories,
+            findings,
             records,
         })
     }
@@ -747,7 +758,7 @@ fn find(conn: &Connection, source: &str) -> Result<Option<Uuid>, StoreError> {
 }
 
 /// The Issue a reference names: as a source, then a Key, then an Issue id.
-fn resolve(conn: &Connection, field: &str, reference: &str) -> Result<Uuid, StoreError> {
+pub(crate) fn resolve(conn: &Connection, field: &str, reference: &str) -> Result<Uuid, StoreError> {
     if let Some(issue) = find(conn, reference)? {
         return Ok(issue);
     }

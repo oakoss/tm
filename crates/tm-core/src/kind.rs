@@ -61,6 +61,7 @@ impl Change {
             }
             | Self::ShortlistSource
             | Self::MemorySource
+            | Self::FindingSource
             | Self::PassedClaim { .. } => Undo::Leave,
             Self::Claim {
                 action:
@@ -116,6 +117,7 @@ impl Change {
             | Self::AddFinding { .. }
             | Self::SetFinding { .. }
             | Self::MarkReview { .. }
+            | Self::FindingSource
             | Self::MemorySource => None,
         }
     }
@@ -156,6 +158,7 @@ impl Change {
             | Self::SetFinding { .. }
             | Self::MarkReview { .. }
             | Self::MemorySource
+            | Self::FindingSource
             | Self::SetName { .. }
             | Self::SetRead { .. } => None,
         }
@@ -166,7 +169,7 @@ impl Change {
     #[must_use]
     pub const fn source_only(&self) -> bool {
         match self {
-            Self::ShortlistSource | Self::MemorySource => true,
+            Self::ShortlistSource | Self::MemorySource | Self::FindingSource => true,
             Self::Create
             | Self::SetField { .. }
             | Self::Add { .. }
@@ -259,6 +262,7 @@ mod tests {
         assert_eq!(comment.undo(), Undo::Restore);
         assert_eq!(comment.import_refusal(), None);
         assert!(Change::MemorySource.source_only());
+        assert!(Change::FindingSource.source_only());
         assert!(!comment.source_only());
         assert_eq!(Change::CreateMemory.undo(), Undo::Created);
     }

@@ -634,6 +634,7 @@ fn view_json(store: &Store, held: &FindingView) -> Result<Value, CliError> {
         "added_for": held.added_for,
         "added_ms": held.added_ms,
         "settled_by": held.settled_by,
+        "settled_for": held.settled_for,
         "settled_ms": held.settled_ms,
     }))
 }

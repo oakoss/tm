@@ -70,7 +70,7 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 - `tm show` lists its Issue's open Findings and counts the settled ones by state. `tm list --path FILE` gives the open Issues and Findings touching a file.
 - `tm prime` shows at most five open Findings on the files the checkout changes, and counts the rest; its other work to take next gives way so it keeps to its size. It asks git what changed only when a Finding is open or another session's Path Claim needs it.
 - A Finding's path is from the repository's root, so `tm list --path`, `tm findings --path`, `tm prime` and the commands naming one by its id read every Project the repo maps.
-- The log carries Findings through export and restore, and a records import carries them as it does Checks.
+- The log carries Findings through export and restore. For a records import, an export also carries each Finding on its Project's line, without removed ones, with who added and settled it and when. The import finds one by its source, on its own id or an earlier import's add, then as the same Finding when one is held on each side, recording the source on it so a later import finds it even removed. Where either side holds two alike, as a merge can leave, one with no known source is added, so exchanging exports both ways adds more. Only its state can differ: it is compared three ways, as an Issue's field is ([ADR 0013](0013-export-carries-the-log-and-issue-records.md)), and one removed here is not added again. Which reviews were sent is not carried, so one sent again after a records import counts as a later review.
 
 ### Left for later
 

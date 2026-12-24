@@ -64,7 +64,7 @@ design.md asks for a `tm export` that loses nothing, a `tm import` that reads a 
 - Good, because the record layer is one path for adapters, for a pre-v1 format change, and for bringing an export into a Workspace that has data.
 - Good, because re-running an import never overwrites an edit made in tm, and history can say where each imported value came from.
 - Bad, because the operation envelope grows by one field, which amends ADR 0010's "Nothing else joins the envelope"; before v1 the format changes in place.
-- Bad, because a record import keeps current state, comments and Checks but not history, op identity or a retracted comment's text; tm says so when a record import completes, and `--dry-run` says so before anything is written.
+- Bad, because a record import keeps current state, comments, Checks and Findings ([ADR 0024](0024-findings-are-records-a-reviewer-sends-when-a-review-ends.md)) but not history, op identity or a retracted comment's text; tm says so when a record import completes, and `--dry-run` says so before anything is written.
 - Bad, because undoing a whole import takes one undo per batch, newest first, since a later batch of the import can touch what an earlier one wrote; `--dry-run` is the guard against a wrong import.
 - Bad, because nothing but the warning stops a Workspace from living on two machines before sync; sync, which owns Key assignment across Replicas, is where that is prevented.
 - Neutral, because a Workspace merge that renumbers incoming Keys, which ADR 0008's placement of `assigned_key` permits, is left for later.
