@@ -1,6 +1,7 @@
 //! `tm finding` and `tm findings`: what reviews said about the code, and how
 //! each point was settled (ADR 0024).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
@@ -314,6 +315,7 @@ fn add(here: &mut Here, args: Add, by: &Identity) -> Result<Output, CliError> {
         suggestion: args.suggestion,
         reviewers: args.reviewers,
     };
+    let given = finding.clone();
     let added = (here.store).add_finding(&by.actor, project, finding, State::Open)?;
     let finding = pick(here, &added.finding.to_string())?;
     let name = short(finding.id);
@@ -321,7 +323,8 @@ fn add(here: &mut Here, args: Add, by: &Identity) -> Result<Output, CliError> {
         Some(issue) => format!(" on {}", issue_name(&here.store, issue)?),
         None => String::new(),
     };
-    let text = match (&added.held, added.ops.is_empty()) {
+    let not_kept = not_kept(&here.store, &given, &finding.finding)?;
+    let mut text = match (&added.held, added.ops.is_empty()) {
         (None, _) => format!("added Finding {name}\n"),
         (Some(_), false) => format!("Finding {name}{on} is open again\n"),
         (Some(state), true) => format!(
@@ -329,14 +332,78 @@ fn add(here: &mut Here, args: Add, by: &Identity) -> Result<Output, CliError> {
             state_line(&here.store, state)?
         ),
     };
+    if !not_kept.is_empty() {
+        let said: Vec<String> = not_kept.iter().map(|(_, said)| printable(said)).collect();
+        let said = said.join(", ");
+        let _ = writeln!(text, "  not kept, as only its state can change: {said}");
+    }
+    let mut fields: Vec<&str> = not_kept.iter().map(|(field, _)| *field).collect();
+    fields.dedup();
     let data = json!({
         "finding": view_json(&here.store, &finding)?,
         "created": added.held.is_none(),
+        "not_kept": fields,
     });
     match added.ops.first() {
         Some(op) => here.undoable(Output::new(text, data), op.op_id, &by.actor),
         None => Ok(Output::new(text, data)),
     }
+}
+
+/// What `given` says that the same Finding, `held`, does not: each field's
+/// name in JSON, and how to say it. A place without lines loses nothing to a
+/// held one in its file.
+fn not_kept(
+    store: &Store,
+    given: &Finding,
+    held: &Finding,
+) -> Result<Vec<(&'static str, String)>, CliError> {
+    let mut lost = Vec::new();
+    for place in &given.places {
+        let same = |other: &&Place| {
+            other.path == place.path && (place.lines.is_none() || other.lines == place.lines)
+        };
+        let mut same = held.places.iter().filter(same).peekable();
+        if same.peek().is_none() {
+            lost.push(("places", format!("place {}", at(place))));
+        } else if place.quoted.is_some() && !same.any(|other| other.quoted == place.quoted) {
+            lost.push(("places", format!("the text of {}", at(place))));
+        }
+    }
+    if let Some(issue) = given.issue.filter(|_| given.issue != held.issue) {
+        lost.push(("issue", format!("Issue {}", issue_name(store, issue)?)));
+    }
+    if let Some(commit) = &given.commit {
+        let held = held.commit.as_deref();
+        if !held.is_some_and(|held| same_commit(held, commit)) {
+            lost.push(("commit", format!("commit {commit}")));
+        }
+    }
+    if let Some(class) = given.class.as_ref().filter(|_| given.class != held.class) {
+        lost.push(("class", format!("class {class}")));
+    }
+    if let Some(severity) = given.severity.filter(|_| given.severity != held.severity) {
+        lost.push(("severity", format!("severity {}", severity.as_str())));
+    }
+    if given.suggestion.is_some() && given.suggestion != held.suggestion {
+        lost.push(("suggestion", "the suggested fix".into()));
+    }
+    for reviewer in &given.reviewers {
+        if !held.reviewers.contains(reviewer) {
+            lost.push(("reviewers", format!("reviewer {reviewer}")));
+        }
+    }
+    let mut said = HashSet::new();
+    lost.retain(|(_, what)| said.insert(what.clone()));
+    Ok(lost)
+}
+
+/// Whether `a` and `b` name one commit: the same text, or a hash and its short
+/// form, which git gives at least 7 digits by default.
+fn same_commit(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let hash = |text: &str| text.len() >= 7 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    a == b || (hash(short) && hash(long) && long.starts_with(short))
 }
 
 /// Fills in the text of `place`'s lines from the working tree.
@@ -771,6 +838,22 @@ pub(crate) fn path_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_hash_is_the_same_commit_by_its_short_form() {
+        for (a, b) in [("HEAD", "HEAD"), ("75b8993", "75b8993aaaa0")] {
+            assert!(same_commit(a, b) && same_commit(b, a), "{a} and {b}");
+        }
+        for (a, b) in [
+            ("HEAD", "HEAD~1"),
+            ("v1.2", "v1.2.1"),
+            ("release-1", "release-10"),
+            ("75b8993", "7"),
+            ("75b8993", "75b8994aaaa0"),
+        ] {
+            assert!(!same_commit(a, b) && !same_commit(b, a), "{a} and {b}");
+        }
+    }
 
     #[test]
     fn a_place_is_a_path_and_the_lines_after_its_last_colon() {
