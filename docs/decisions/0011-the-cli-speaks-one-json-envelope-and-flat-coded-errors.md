@@ -88,7 +88,7 @@ The mapping is an exhaustive match, so a new error cannot fall to `internal` unn
 
 ### Confirmation
 
-A missing required field returns `missing_fields` with allowed values. A usage error under `--json` is a `usage` document on stdout at exit 2, with nothing on stderr. `--json` after `--` is not read as the flag. Each command's `--json` has a snapshot test.
+A missing required field returns `missing_fields` with allowed values. A usage error under `--json` is a `usage` document on stdout at exit 2, with nothing on stderr. Its `fix` is the command that does what was meant when tm knows it, such as `tm show KEY --comments all` for `tm comments KEY`, else the `--help` of the command typed. `--json` after `--` is not read as the flag. Each command's `--json` has a snapshot test.
 
 ## More Information
 

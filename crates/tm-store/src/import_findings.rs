@@ -116,7 +116,7 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::InvalidExport`] naming the line that is no record or
-    /// holds what a Finding may not, or as [`Store::append_all`].
+    /// holds what a Finding may not, [`StoreError::ImportNamesNoIssue`], or as [`Store::append_all`].
     pub fn import_findings(
         &mut self,
         input: &mut dyn BufRead,
@@ -307,7 +307,10 @@ impl Store {
                 found => found?,
             },
         };
-        found.ok_or_else(|| invalid(line, format!("no Issue is {reference}")))
+        found.ok_or_else(|| StoreError::ImportNamesNoIssue {
+            line,
+            reference: reference.to_owned(),
+        })
     }
 }
 

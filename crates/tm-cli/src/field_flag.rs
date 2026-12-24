@@ -31,6 +31,14 @@ fn settable() -> Vec<String> {
         .collect()
 }
 
+/// The field `flag`, such as `--description-file`, would read from a file on
+/// one of [`COMMANDS`].
+pub(crate) fn from_file(flag: &str) -> Option<String> {
+    let name = flag.strip_prefix("--")?.strip_suffix("-file")?;
+    let settable = settable().into_iter().find(|field| field == name);
+    settable.filter(|name| name != PLAN && name != "status")
+}
+
 /// `args` with each field given as its own flag to edit, create or move as the
 /// `--set` it means. Left as typed, for clap and [`refused`]: a flag the
 /// command has, one with no value, any after `--`, the Status of an Issue that

@@ -507,7 +507,9 @@ fn show_prints_the_latest_comments_and_counts_the_earlier_ones() {
         shown.ends_with("\n5 earlier comments: tm show TM-1 --comments all\n\njace:\n  note 4\n"),
         "{shown}"
     );
+    let bare = tm(&scratch, &repo, &["show", "TM-1", "--comments"]);
     let out = tm(&scratch, &repo, &["show", "TM-1", "--comments", "all"]);
+    assert_eq!(bare, out, "no count shows them all");
     assert!(!text(&out.stdout).contains("earlier comment"), "{out:?}");
 
     let out = tm(

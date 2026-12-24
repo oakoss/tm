@@ -190,8 +190,9 @@ fn listed(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
 
 /// `args` with `tm list`'s filter words, by any of its names, moved after a `--`, in the order
 /// typed, so clap reads a negated term such as `-type:spike` as a filter
-/// word rather than a flag. Flags stay before it, each with the value `cli`
-/// says it takes; other commands' arguments are returned as they are.
+/// word rather than a flag. A field given as a flag, such as `--parent TM-2`,
+/// joins them as the term it means. Flags stay before it, each with the value
+/// `cli` says it takes; other commands' arguments are returned as they are.
 pub(crate) fn filter_last(cli: &mut clap::Command, args: Vec<OsString>) -> Vec<OsString> {
     let Some(at) = args
         .iter()
@@ -223,6 +224,16 @@ pub(crate) fn filter_last(cli: &mut clap::Command, args: Vec<OsString>) -> Vec<O
         word.strip_prefix('-')
             .is_some_and(|term| !term.starts_with('-') && term.contains(':'))
     };
+    let known = tm_core::filter::built_in_names();
+    let own = |flag: &str| list.get_arguments().any(|arg| arg.get_long() == Some(flag));
+    let filters = |word: &str| -> Option<String> {
+        let flag = word.strip_prefix("--").filter(|flag| !own(flag))?;
+        let name = match flag.replace('-', "_") {
+            label if label == "label" => "labels".to_owned(),
+            name => name,
+        };
+        known.contains(&name).then_some(name)
+    };
     let mut rewritten = args[..=at].to_vec();
     let mut words = Vec::new();
     let mut rest = args[at + 1..].iter().peekable();
@@ -232,6 +243,17 @@ pub(crate) fn filter_last(cli: &mut clap::Command, args: Vec<OsString>) -> Vec<O
             words.extend(rest.by_ref().cloned());
         } else if word == "-" || negated(&word) || !word.starts_with('-') {
             words.push(arg.clone());
+        } else if let Some((flag, value)) = arg.to_str().and_then(|word| word.split_once('='))
+            && let Some(term) = filters(flag).and_then(|name| term(&name, value))
+        {
+            words.push(term.into());
+        } else if let Some(name) = filters(&word)
+            && let Some(value) = rest.peek().and_then(|next| next.to_str())
+            && starts_a_value(value)
+            && let Some(term) = term(&name, value)
+        {
+            rest.next();
+            words.push(term.into());
         } else {
             rewritten.push(arg.clone());
             if takes_value(&word) {
@@ -243,6 +265,24 @@ pub(crate) fn filter_last(cli: &mut clap::Command, args: Vec<OsString>) -> Vec<O
     rewritten.push("--".into());
     rewritten.extend(words);
     rewritten
+}
+
+/// Whether `word` after a filter's flag is its value: not another flag, or a
+/// term of its own.
+fn starts_a_value(word: &str) -> bool {
+    !word.starts_with('-') && !word.contains(':')
+}
+
+/// The filter term `name:value`, quoted when a space would end it; none for
+/// no value, or one holding a quote, which would end the term early.
+fn term(name: &str, value: &str) -> Option<String> {
+    if value.is_empty() || value.contains('"') {
+        None
+    } else if value.contains(char::is_whitespace) {
+        Some(format!("{name}:\"{value}\""))
+    } else {
+        Some(format!("{name}:{value}"))
+    }
 }
 
 /// The matching ids. `@me` is the human, also when an Agent runs the
@@ -624,6 +664,45 @@ mod tests {
             "tm list --limit -- -type:task",
             "a flag's missing value is not taken from the filter"
         );
+        assert_eq!(
+            rewrite("tm list --parent TM-2 --status=todo,done --label bug --limit 2"),
+            "tm list --limit 2 -- parent:TM-2 status:todo,done labels:bug",
+            "a field given as a flag is the term it means"
+        );
+        assert_eq!(
+            rewrite("tm list --blocked-by TM-2 login --priority"),
+            "tm list --priority -- blocked_by:TM-2 login",
+            "one with no value stays a flag for clap to refuse"
+        );
+        assert_eq!(
+            rewrite("tm list --status -type:task --assignee= --title a:b"),
+            "tm list --status --assignee= --title -- -type:task a:b",
+            "another term is not a value"
+        );
+        assert_eq!(
+            rewrite("tm list -- --parent TM-2"),
+            "tm list -- --parent TM-2"
+        );
+        assert_eq!(
+            rewrite("tm list --status --all --sort updated --no parent"),
+            "tm list --status --all -- sort:updated no:parent"
+        );
+        assert_eq!(
+            rewrite("tm list --title say\"hi\" --type=\"x\""),
+            "tm list --title --type=\"x\" -- say\"hi\"",
+            "a value holding a quote is left for clap to refuse"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let odd = OsString::from_vec(b"--title=caf\xe9".to_vec());
+            let args = ["tm", "list"].map(OsString::from).into_iter();
+            let args: Vec<OsString> = args.chain([odd.clone()]).collect();
+            let rewritten = filter_last(&mut crate::Cli::command(), args);
+            assert_eq!(rewritten[2], odd, "tm would search for other text");
+        }
+        assert_eq!(term("title", "a b").as_deref(), Some("title:\"a b\""));
+        assert_eq!(term("title", "a \"b\" c"), None);
         assert_eq!(rewrite("tm list a:b - c:d"), "tm list -- a:b - c:d");
         assert_eq!(rewrite("tm show -type:task"), "tm show -type:task");
         assert_eq!(rewrite("tm --json"), "tm --json");

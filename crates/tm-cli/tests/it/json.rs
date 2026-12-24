@@ -77,10 +77,30 @@ fn the_version_without_json_is_text() {
 }
 
 #[test]
-fn a_usage_error_carries_clap_s_tip_but_no_fix() {
+fn a_usage_error_carries_clap_s_tip_and_the_help_that_applies() {
     let doc = document(&tm(&["list", "--limt", "3", "--json"], &[]));
     assert_eq!(doc["tip"], "a similar argument exists: '--limit'");
-    assert_eq!(doc["fix"], Value::Null, "{doc}");
+    assert_eq!(doc["fix"], "tm list --help");
+}
+
+#[test]
+fn a_usage_error_in_text_ends_with_what_to_run() {
+    let output = tm(&["close", "TM-1"], &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "error: unrecognized subcommand 'close'\n\nUsage: tm [OPTIONS] [COMMAND]\n\n  fix: tm move TM-1 done\n"
+    );
+}
+
+#[test]
+fn a_command_group_given_nothing_prints_its_help_alone() {
+    let output = tm(&["finding"], &[]);
+    assert_eq!(output.status.code(), Some(2));
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("Usage: tm finding"), "{said}");
+    assert!(!said.contains("fix:"), "{said}");
 }
 
 #[test]
