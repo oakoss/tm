@@ -419,3 +419,78 @@ fn project_takes_a_projects_key_and_names_one_that_does_not_exist() {
     assert_eq!(doc["kind"], "project", "{doc}");
     assert_eq!(doc["value"], "nope", "{doc}");
 }
+
+#[test]
+fn a_key_or_an_id_from_before_an_import_finds_its_issue() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let records = [
+        json!({"_type": "issue", "source": "beads:ui-9re.5", "project": "TM", "type": "task",
+               "title": "number field", "status": "done"}),
+        json!({"_type": "issue", "source": "beads:ui-xvc", "project": "TM", "type": "task",
+               "title": "on blur", "status": "todo", "description": "Split from ui-9re.5."}),
+        json!({"_type": "issue", "source": "status:todo", "project": "TM", "type": "task",
+               "title": "odd source", "status": "done"}),
+    ];
+    let file = scratch.0.join("records.jsonl");
+    std::fs::write(&file, records.map(|record| record.to_string()).join("\n")).unwrap();
+    let made = tm(
+        &scratch,
+        &repo,
+        &["import", "--records", file.to_str().unwrap()],
+    );
+    assert!(made.status.success(), "{made:?}");
+
+    let claimed = crate::support::jace(&scratch, &repo, &["claim", "TM-2", "--paths", "src"])
+        .env("TM_AGENT", "claude")
+        .output()
+        .unwrap();
+    assert!(claimed.status.success(), "{claimed:?}");
+    let many = ["w"; 600].join(",") + ",ui-xvc,tm-1";
+
+    let cases: [(&[&str], &[&str]); 21] = [
+        // The Issue itself, though finished, then what mentions it.
+        (&["ui-9re.5"], &["TM-1", "TM-2"]),
+        (&["UI-9RE.5"], &["TM-1", "TM-2"]),
+        (&["beads:ui-9re.5"], &["TM-1"]),
+        (&["tm-1"], &["TM-1"]),
+        (&["ui-xvc"], &["TM-2"]),
+        (&["--all", "ui-9re.5"], &["TM-1", "TM-2"]),
+        (&["ui-9re.5", "status:done"], &["TM-1"]),
+        (&["\"beads:ui-9re.5\"", "status:done"], &["TM-1"]),
+        (&["TM-1", "status:done"], &["TM-1"]),
+        (&["-text:ui-xvc", "status:todo,done"], &["TM-1", "TM-3"]),
+        (&["ui-9re.5", "on"], &["TM-2"]),
+        (&["ui-9re"], &["TM-2"]),
+        (&["TM-9"], &[]),
+        (&["status:todo"], &["TM-2"]),
+        (&["-text:tm-1", "status:done"], &["TM-3"]),
+        (
+            &[&many, "status:todo,done", "sort:title"],
+            &["TM-1", "TM-2"],
+        ),
+        (&["--path", "src", "beads:ui-xvc"], &["TM-2"]),
+        (&["--path", "docs", "ui-xvc"], &[]),
+        (&["\"ui-9re.5\""], &["TM-1", "TM-2"]),
+        (&["\"beads:ui-9re.5\""], &["TM-1"]),
+        (&["\"status:todo\""], &["TM-3"]),
+    ];
+    for (args, found) in cases {
+        let (ok, doc) = list(&scratch, &repo, args);
+        assert!(ok, "{args:?}: {doc}");
+        assert_eq!(keys(&doc), found, "{args:?}");
+        assert_eq!(doc["data"]["total"], found.len(), "{args:?}");
+    }
+    store
+        .rename_project(&Actor::human("jace"), project, Some("KERN"), None)
+        .unwrap();
+    for word in ["TM-1", "kern-1"] {
+        let (_, doc) = list(&scratch, &repo, &[word, "status:done"]);
+        assert_eq!(keys(&doc), ["TM-1"], "{word}");
+    }
+    let shown = tm(&scratch, &repo, &["show", "beads:ui-9re.5"]);
+    assert!(
+        text(&shown.stdout).starts_with("TM-1  number field"),
+        "{shown:?}"
+    );
+}

@@ -1236,19 +1236,48 @@ impl Store {
     }
 
     /// The Issues an id at an import's source names, matched without case:
-    /// `TREK-114` for the Issue imported as `trekker:TREK-114`.
+    /// `TREK-114`, or the whole source, for the Issue imported as
+    /// `trekker:TREK-114`.
     ///
     /// # Errors
     ///
     /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
     pub fn issues_by_import_id(&self, id: &str) -> Result<Vec<Uuid>, StoreError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT issue_id FROM ops
-             WHERE kind = 'create' AND source IS NOT NULL
-               AND lower(substr(source, instr(source, ':') + 1)) = lower(?1)",
-        )?;
-        let rows = stmt.query_map([id], |row| row.get::<_, Vec<u8>>(0))?;
-        rows.map(|issue| uuid_from(&issue?)).collect()
+        let (sql, params) = query::by_import_id(id);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |row| {
+            row.get::<_, Vec<u8>>(0)
+        })?;
+        let mut found = Vec::new();
+        for issue in rows {
+            let id = uuid_from(&issue?)?;
+            if !found.contains(&id) {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The Issues `word` names outright, by Key or by an id they were
+    /// imported from.
+    ///
+    /// # Errors
+    ///
+    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row.
+    pub fn issues_named(&self, word: &str) -> Result<Vec<Uuid>, StoreError> {
+        let mut named = match self.issue_by_key(word) {
+            Ok(found) => Vec::from_iter(found),
+            Err(StoreError::Invalid { .. }) => Vec::new(),
+            Err(err) => return Err(err),
+        };
+        for id in self.issues_by_import_id(word)? {
+            if !named.contains(&id) {
+                named.push(id);
+            }
+        }
+        // An operation this tm could not apply names an Issue it cannot show.
+        let shown = self.issues(&named)?;
+        Ok(shown.into_iter().map(|view| view.id).collect())
     }
 
     /// The Issues imported from an id written exactly so: `cpl-482` for the

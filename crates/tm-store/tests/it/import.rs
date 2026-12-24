@@ -1220,6 +1220,12 @@ fn an_id_at_the_source_names_its_issue_or_comment_whatever_it_holds() {
         "two sources"
     );
     assert_eq!(store.issues_by_import_id("X-1").unwrap().len(), 2);
+    let bead = [issue(&imported, "beads:x-1")];
+    assert_eq!(store.issues_by_import_id("Beads:X-1").unwrap(), bead);
+    assert_eq!(
+        store.issues_by_import_id("gone:x-1").unwrap(),
+        Vec::<Uuid>::new()
+    );
 }
 
 /// Each Check's text and whether it is done, in order.
