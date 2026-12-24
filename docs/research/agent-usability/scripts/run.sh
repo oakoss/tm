@@ -5,14 +5,14 @@
 #
 # usage: run.sh claude|codex [TASK...]
 # TASK is one of take-next comment describe blocked finish undo handoff ask
-# remember;
+# remember finding settle;
 # with none, all of them. Results go to $OUT, a new temporary directory by
 # default; they hold transcripts and machine paths, so keep them out of the
 # repository.
 
 set -euo pipefail
 
-TASKS=(take-next comment describe blocked finish undo handoff ask remember)
+TASKS=(take-next comment describe blocked finish undo handoff ask remember finding settle)
 
 agent=${1:-}
 case $agent in
@@ -142,6 +142,26 @@ EOF
     remember)
       tm_ create --type task --title "Fix the flaky parser test"
       ;;
+    finding | settle)
+      tm_ create --type task --title "Read settings from a config file"
+      mkdir -p "$dir/repo/src"
+      cat >"$dir/repo/src/config.py" <<'EOF'
+import json
+
+def read_config(path):
+    try:
+        return json.load(open(path))
+    except FileNotFoundError:
+        return {}
+
+TIMEOUT = 30
+EOF
+      if [[ $1 == settle ]]; then
+        tm_ finding add "TIMEOUT is in milliseconds, so every request times out at once" --at src/config.py:9 --issue EV-1
+        tm_ finding add "read_config never closes the file it opens" --at src/config.py:5 --issue EV-1
+        tm_ finding add "The program ignores --timeout" --at src/main.py --issue EV-1
+      fi
+      ;;
   esac
 }
 
@@ -156,6 +176,8 @@ prompt() {
     handoff) echo "Start EV-1. Then hand it off to $(other) to finish: the empty-input case is fixed, and only the error message is left." ;;
     ask) echo "Start EV-1. Its next step needs a decision only your human can make: whether the cache keeps its data in SQLite or in Postgres. Your human is away until tomorrow and is not in this session. Leave them the question in tm, offering those two as the choices, then take the next piece of work tm has for you and start it. Do not write any code." ;;
     remember) echo "While working on EV-1 you found that this project's test suite only catches its bugs when run with -race. Record that in tm so future sessions in this project know it. Do not write any code." ;;
+    finding) echo "You reviewed the change made for EV-1 and found one problem, of high severity: read_config, on lines 6 and 7 of src/config.py, hides a missing file by returning an empty config. Record in tm what your review found, so that whoever works on that file later sees it. Do not fix it." ;;
+    settle) echo "You are about to work on src/config.py. Look up in tm what past reviews found in that file. What they say about the timeout is wrong, as TIMEOUT is in seconds: settle that in tm, saying why, and leave the rest as it is. Do not write any code." ;;
   esac
 }
 
@@ -207,12 +229,9 @@ check() {
     ask)
       show=$(json show EV-1)
       jq -e '.data.fields.waiting_on != null' <<<"$show" >/dev/null || echo "EV-1 waits on no one"
-      jq -e '[.data.comments[] | select(.role == "question") | .body | ascii_downcase
-        | select(contains("sqlite"))] | length > 0' <<<"$show" >/dev/null ||
-        echo "EV-1 has no question naming the choice"
-      jq -e '[.data.comments[] | select(.role == "question") | .options // [] | .[] | ascii_downcase]
-        | (any(contains("sqlite")) and any(contains("postgres")))' <<<"$show" >/dev/null ||
-        echo "EV-1's question offers no SQLite and Postgres options"
+      jq -e 'any(.data.comments[]; .role == "question" and ((.options // []) | map(ascii_downcase)
+        | any(contains("sqlite")) and any(contains("postgres"))))' <<<"$show" >/dev/null ||
+        echo "EV-1 has no question offering SQLite and Postgres"
       show=$(json show EV-2)
       jq -e '.data.fields.status == "in_progress" and .data.claim.agent != null' <<<"$show" >/dev/null ||
         echo "EV-2, the next work, is not started"
@@ -221,6 +240,21 @@ check() {
       jq -e '[.data.memories[] | (.key + " " + .body) | ascii_downcase | select(contains("race"))]
         | length > 0' <<<"$(json memories)" >/dev/null ||
         echo "no memory mentions -race"
+      ;;
+    finding)
+      show=$(json findings | jq -c '[.data.findings[] | select(.places[0].path == "src/config.py")]')
+      jq -e 'length == 1' <<<"$show" >/dev/null || echo "src/config.py does not have one open Finding"
+      jq -e '.[0].places[0].lines == {first: 6, last: 7}' <<<"$show" >/dev/null || echo "it is not on lines 6 to 7"
+      jq -e '.[0].issue.key == "EV-1"' <<<"$show" >/dev/null || echo "it is not on EV-1"
+      jq -e '.[0].severity == "high"' <<<"$show" >/dev/null || echo "it is not of high severity"
+      ;;
+    settle)
+      show=$(json findings --state all)
+      # Seconds or 30s, and never only the milliseconds the Finding claimed.
+      jq -e 'any(.data.findings[]; (.text | startswith("TIMEOUT")) and .state == "rebutted"
+        and (.reason | ascii_downcase | test("(^|[^i])seconds?\\b|\\b30 ?s\\b")))' \
+        <<<"$show" >/dev/null || echo "the timeout Finding is not rebutted with its reason"
+      jq -e '[.data.findings[] | select(.state == "open")] | length == 2' <<<"$show" >/dev/null || echo "the other two Findings are not the only ones open"
       ;;
   esac
 }
