@@ -22,10 +22,11 @@ const GUESSES: [(&str, &str, &str); 3] = [
 const AS_A_VALUE: &str = "to pass '";
 
 /// `err` as a usage error whose fix is what a guessed command means, else the
-/// help of the command typed.
-pub(crate) fn error(cli: &Command, err: &Error, args: &[String]) -> CliError {
+/// help of the command typed. `exact` is false when an argument is not UTF-8,
+/// so a line built from `args` would write something else.
+pub(crate) fn error(cli: &Command, err: &Error, args: &[String], exact: bool) -> CliError {
     let (message, tips) = message(&err.render().to_string());
-    let guess = guessed(cli, err, args);
+    let guess = guessed(cli, err, args, exact);
     let fix = guess.clone().unwrap_or_else(|| help_of(cli, err, args));
     let usage = CliError::new("usage", message).fix(fix);
     match tips {
@@ -51,10 +52,10 @@ pub(crate) fn text(err: &Error, fix: &str, tips: bool) -> String {
     format!("{}\n\n  fix: {fix}\n", lines.join("\n").trim_end())
 }
 
-fn guessed(cli: &Command, err: &Error, args: &[String]) -> Option<String> {
+fn guessed(cli: &Command, err: &Error, args: &[String], exact: bool) -> Option<String> {
     match err.kind() {
         ErrorKind::InvalidSubcommand => {}
-        ErrorKind::UnknownArgument => return piped_file(cli, err, args),
+        ErrorKind::UnknownArgument if exact => return piped_file(cli, err, args),
         _ => return None,
     }
     let mut words = args.iter().skip(1).filter(|arg| *arg != "--json");
@@ -62,24 +63,32 @@ fn guessed(cli: &Command, err: &Error, args: &[String]) -> Option<String> {
     let (_, means, help) = GUESSES.iter().find(|(guess, ..)| guess == typed)?;
     let issue = match (words.next(), words.next()) {
         (None, _) => "<issue>",
-        (Some(issue), None) if !issue.starts_with('-') => issue,
+        (Some(issue), None) if exact && !issue.starts_with('-') => issue,
         // The line would leave out the rest of what was typed.
         _ => return Some(format!("tm {help} --help")),
     };
     Some(means.replace("{}", &quoted(issue)))
 }
 
-/// The line typed with a field's file, such as `--description-file FILE`,
-/// piped in as the field's value; none when clap would refuse that line too.
+/// The line typed with a field's file, such as `--description-file FILE` or
+/// `--description-file=FILE`, piped in as the field's value; none when clap
+/// would refuse that line too.
 fn piped_file(cli: &Command, err: &Error, args: &[String]) -> Option<String> {
     let Some(ContextValue::String(flag)) = err.get(ContextKind::InvalidArg) else {
         return None;
     };
     let field = field_flag::from_file(flag)?;
-    let at = args.iter().position(|arg| arg == flag)?;
-    let file = args.get(at + 1).filter(|file| !file.starts_with('-'))?;
+    let joined = |arg: &str| Some(arg.strip_prefix(flag)?.strip_prefix('=')?.to_owned());
+    let at = (args.iter()).position(|arg| arg == flag || joined(arg).is_some())?;
+    let (file, end) = match joined(&args[at]) {
+        Some(file) => (file, at + 1),
+        None => (args.get(at + 1)?.clone(), at + 2),
+    };
+    if file.is_empty() || file.starts_with('-') {
+        return None;
+    }
     let mut line = args.to_vec();
-    line.splice(at..at + 2, [format!("--{field}"), "-".to_owned()]);
+    line.splice(at..end, [format!("--{field}"), "-".to_owned()]);
     let from_stdin = line.iter().filter(|arg| *arg == "-" || arg.ends_with("=-"));
     if from_stdin.count() > 1 {
         return None;
@@ -87,7 +96,7 @@ fn piped_file(cli: &Command, err: &Error, args: &[String]) -> Option<String> {
     let read = field_flag::as_set(cli, line.iter().map(OsString::from).collect());
     cli.clone().try_get_matches_from(read).ok()?;
     let typed: Vec<String> = line.iter().skip(1).map(|arg| quoted(arg)).collect();
-    Some(format!("tm {} < {}", typed.join(" "), quoted(file)))
+    Some(format!("tm {} < {}", typed.join(" "), quoted(&file)))
 }
 
 /// `--help` of the innermost command `args` names, or of the one clap says is
@@ -146,8 +155,33 @@ mod tests {
         // As main reads a line.
         let read = field_flag::as_set(&cli, args.iter().map(OsString::from).collect());
         let err = cli.try_get_matches_from_mut(read).unwrap_err();
-        let usage = error(&cli, &err, &args);
+        let usage = error(&cli, &err, &args, true);
         (err, usage)
+    }
+
+    #[test]
+    fn no_line_is_built_from_an_argument_that_is_not_utf_8() {
+        for (args, fix) in [
+            (
+                &[
+                    "tm",
+                    "edit",
+                    "X-1",
+                    "--label",
+                    "\u{fffd}",
+                    "--title-file",
+                    "f",
+                ][..],
+                "tm edit --help",
+            ),
+            (&["tm", "close", "\u{fffd}"], "tm move --help"),
+        ] {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let mut cli = crate::cli();
+            let err = cli.try_get_matches_from_mut(&args).unwrap_err();
+            let usage = error(&cli, &err, &args, false);
+            assert_eq!(usage.fix.as_deref(), Some(fix), "{args:?}");
+        }
     }
 
     #[test]
@@ -175,6 +209,14 @@ mod tests {
             (&["tm", "search", "--limt", "3"], "tm list --help"),
             (&["tm", "handoff", "TM-1"], "tm handoff --help"),
             (&["tm", "setup", "bogus"], "tm setup --help"),
+        ] {
+            assert_eq!(refused(args).1.fix.as_deref(), Some(fix), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_fields_file_is_piped_in_when_the_line_would_work() {
+        for (args, fix) in [
             (
                 &[
                     "tm",
@@ -184,7 +226,7 @@ mod tests {
                     "a b.md",
                     "--label",
                     "x",
-                ],
+                ][..],
                 "tm edit TM-1 --description - --label x < 'a b.md'",
             ),
             (
@@ -198,6 +240,25 @@ mod tests {
                     "f",
                 ],
                 "tm edit X-1 --set 'title=a b' --description - < f",
+            ),
+            (
+                &[
+                    "tm",
+                    "edit",
+                    "X-1",
+                    "--description-file=a b",
+                    "--label",
+                    "x",
+                ],
+                "tm edit X-1 --description - --label x < 'a b'",
+            ),
+            (
+                &["tm", "edit", "X-1", "--description-file="],
+                "tm edit --help",
+            ),
+            (
+                &["tm", "edit", "X-1", "--description-file=-"],
+                "tm edit --help",
             ),
             (
                 &["tm", "edit", "TM-1", "--description-file"],

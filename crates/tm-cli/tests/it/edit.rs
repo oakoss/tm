@@ -597,6 +597,21 @@ fn a_flag_tm_cannot_point_at_set_keeps_clap_error() {
         assert_eq!(out.status.code(), Some(2));
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["fix"], "tm edit --help", "{doc}");
+
+        let args = [
+            "--json",
+            "edit",
+            "TM-2",
+            "--description-file",
+            "f",
+            "--label",
+        ];
+        let out = jace(&scratch, &repo, &args)
+            .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+            .output()
+            .unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["fix"], "tm edit --help", "{doc}");
     }
 }
 

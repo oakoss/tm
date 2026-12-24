@@ -948,7 +948,7 @@ fn parse_failed(
             &[],
         );
     }
-    let usage = usage::error(&Cli::command(), err, args);
+    let usage = usage::error(&Cli::command(), err, args, exact.is_some());
     if json {
         return output::finish(true, Err(usage), &[]);
     }

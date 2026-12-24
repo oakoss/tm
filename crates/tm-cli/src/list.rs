@@ -243,7 +243,7 @@ pub(crate) fn filter_last(cli: &mut clap::Command, args: Vec<OsString>) -> Vec<O
             words.extend(rest.by_ref().cloned());
         } else if word == "-" || negated(&word) || !word.starts_with('-') {
             words.push(arg.clone());
-        } else if let Some((flag, value)) = word.split_once('=')
+        } else if let Some((flag, value)) = arg.to_str().and_then(|word| word.split_once('='))
             && let Some(term) = filters(flag).and_then(|name| term(&name, value))
         {
             words.push(term.into());
@@ -692,6 +692,15 @@ mod tests {
             "tm list --title --type=\"x\" -- say\"hi\"",
             "a value holding a quote is left for clap to refuse"
         );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let odd = OsString::from_vec(b"--title=caf\xe9".to_vec());
+            let args = ["tm", "list"].map(OsString::from).into_iter();
+            let args: Vec<OsString> = args.chain([odd.clone()]).collect();
+            let rewritten = filter_last(&mut crate::Cli::command(), args);
+            assert_eq!(rewritten[2], odd, "tm would search for other text");
+        }
         assert_eq!(term("title", "a b").as_deref(), Some("title:\"a b\""));
         assert_eq!(term("title", "a \"b\" c"), None);
         assert_eq!(rewrite("tm list a:b - c:d"), "tm list -- a:b - c:d");
