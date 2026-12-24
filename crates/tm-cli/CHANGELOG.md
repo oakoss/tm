@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.8.0 (2026-12-24)
+
+### Added
+
+`tm scheme check FILE` judges a repair while a Scheme file cannot be used, where it used to stop at the broken file's error. It shows that error, then what the repair does compared with the Scheme without the broken file, or the built-in Scheme when the other file needs it; `--json` gives the error as `broken` and the comparison as `compared_with`, `without_it` or `built_in`. A repair with a fault of its own is refused with that fault. When both files are broken the Workspace's is repaired first, judged without the repo's, which is named as next (`repair_next`), and a change to the other file is judged only when it mends the broken one. `--against REF` compares with a commit whose file was broken the same way. The error a broken Scheme file gives now names `tm scheme check` as its fix.
+
+`tm scheme check` and `tm scheme edit` tell which Issues a Link holds back, and which cycles one closes, by the Statuses the change leaves finished. They went by the Scheme before it, or by the built-in Statuses while a file was broken, so a cycle could go unnamed. A Workspace change that breaks the repo's file is named in the error.
+
+`tm doctor` exits 1 when a logged operation did not apply, the store cannot read its Issues or a Scheme file cannot be used, where it always exited 0, so a script or CI can gate on it. `tm doctor --strict` also exits 1 when an Issue breaks its Scheme, or when no Issue could be checked. The report prints either way, and `--json` still gives it as `data`, where the new `healthy` says whether it passed. Lost Claims never count.
+
+`tm create`, `tm edit` and `tm move` take a field as its own flag: `--priority low` means `--set priority=low`. An Issue's Status still changes with `tm move`, which `tm edit --status` names.
+
+`tm list` and `tm search` find an Issue by its Key or by the id it was imported from: `tm list ui-9re.5` lists the Issue that came from that bead first, finished or not. The id is matched as a word in any filter, and `tm list` and `tm show` take it with its system too, such as `beads:ui-9re.5`.
+
+Findings show where the work is. `tm list --path FILE` lists the open Issues whose file-path field or Claim names a file or directory, and the open Findings on it, or the settled ones too with `--all`. `tm prime` shows up to five open Findings on files the checkout changes. `tm show` lists the Findings deferred to an Issue and names the command for its settled ones, and `tm findings` gives each one's reason.
+
+`tm import --records` brings a tm export's Findings with it: each with the Issue it is on, how it was settled, and who added and settled it and when. Importing again writes nothing, and a Finding settled in tm since keeps its state.
+
+`tm import --findings FILE` adds a whole review's Findings at once, from JSONL any reviewer can write (`docs/specs/review-record.schema.json`). It is one batch, which `tm undo` with the batch it prints takes back, and the same review sent again writes nothing. A later review reopens a fixed Finding it raises again, and only a fix changes one rebutted, accepted or deferred. A records import stopped by something in the store no longer says to fix the file.
+
+An Issue under a parent whose type its own type does not list, as a Scheme change, an import or `tm undo` can leave, now breaks a rule of its own. `tm doctor`, `tm show`, `tm list` and the other lists of Issues report it, `tm scheme check` and the Presets `tm init` offers count the Issues a change would leave so, and `violations` in JSON gains the rule `parent_type`, with the `type` and `parent_type` that do not go together. `tm fix` asks for another parent, for a type that fits under the parent it has, or for `-` to clear the parent; an Agent gets the command for each, with the types it may take. The Issue stays editable, and no write is refused that was not before. Where a Scheme file already lists parent types, `tm doctor` may list Issues it did not before upgrading.
+
+`tm fix` no longer counts as skipped a Violation that a later answer mended.
+
+`tm finding` records what a review found about the code, on its Issue and by file, and how each point was settled: fixed, rebutted, accepted with a reason, or deferred to an Issue. `tm findings` lists the open ones and searches the rest, and `tm show` lists an Issue's.
+
+Messages that misled or left something out:
+
+- `tm export` records how many operations and Issues it holds, and `tm import` refuses a file holding another number, which was cut short. A file from an older tm has no counts, so importing it warns that tm cannot tell. To import part of an export with `--records`, remove its header line.
+- `tm import` of an older export of the same Workspace says how many newer operations the Workspace holds and exits 0, where it was refused. A refusal now gives how many of the export's operations are `missing`.
+- An open Issue under a finished parent is offered `tm edit KEY --no-parent` beside reopening the parent, in `data.next` too.
+- `tm next` says how many Issues are snoozed when it finds nothing to take, as `tm ready` does.
+- `tm import --records` says that it leaves Gates out.
+- `tm setup codex` says that its file is shared once committed, and no longer says to commit it where git ignores it.
+- A write whose hint about its parent cannot be worked out reports the write and a warning, where it reported a failure.
+
+A command line tm cannot read now says what to run instead. `tm comments KEY`, `tm children KEY` and `tm close KEY` name the command that does it, `--description-file FILE` names the line that pipes the file in, and any other mistake names the command's `--help`. `tm list --status todo` filters as `status:todo` does, `tm show KEY --comments` shows every comment, and a Link name tm lacks is refused with the valid ones and the one it begins as. `tm import --findings --json` gives an unknown Issue as `reference`.
+
+### Fixed
+
+A `tm create` missing both a field every Issue needs, such as its title, and one its starting Status requires names them all in one refusal, with one fix that gives them all. It named only the first group, so following the fix was refused again for the rest.
+
+`tm finding add` names what it did not keep when tm already holds the Finding, such as a new Issue or severity, and `--json` lists the fields as `not_kept`. What a Finding holds is fixed when it is added; only its state changes.
+
+A Workspace or an export holding something a newer `tm` wrote now answers `upgrade_required` and says to upgrade, where it used to stop with a parse error that read as damage. Releases up to 0.7.0 keep the old error, which they give on a Workspace holding a Finding.
+
 ## 0.7.0 (2026-12-23)
 
 ### Added
