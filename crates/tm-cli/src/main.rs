@@ -521,7 +521,8 @@ enum Command {
     /// also warn before an edit to a file another session's Claim covers. Shows the
     /// diff and writes only on a person's yes; an Agent is only shown it. Claude
     /// Code's go in .claude/settings.local.json, yours alone, unless you choose
-    /// the shared .claude/settings.json.
+    /// the shared .claude/settings.json. Codex's go in .codex/hooks.json, shared
+    /// once committed; .gitignore keeps it yours.
     Setup(setup::Setup),
     /// Inspect the Scheme.
     ///

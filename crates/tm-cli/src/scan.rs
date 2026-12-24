@@ -374,9 +374,9 @@ fn landed(here: &Here, actor: &Actor, (id, name): (Uuid, &str), batch: Uuid, rep
         }
     }
     match follow::next(&here.store, id, &mut report.warnings) {
-        Ok(Some((message, command))) => {
+        Ok(Some((message, commands))) => {
             let _ = writeln!(report.text, "{message}");
-            report.next.push(command);
+            report.next.extend(commands);
         }
         Ok(None) => {}
         Err(err) => {

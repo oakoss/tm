@@ -184,9 +184,13 @@ pub enum StoreError {
     #[error("this store belongs to Workspace {stored}, not {given}")]
     WorkspaceMismatch { stored: Uuid, given: Uuid },
     #[error(
-        "Workspace {workspace} already holds {held} operations that are not this export's; an export restores only into a Workspace with none"
+        "Workspace {workspace} already holds operations ({held}) but lacks {missing} of this export's; an export restores only into a Workspace with none"
     )]
-    WorkspaceNotEmpty { workspace: Uuid, held: i64 },
+    WorkspaceNotEmpty {
+        workspace: Uuid,
+        held: i64,
+        missing: usize,
+    },
     #[error("line {line} of the file: {reason}")]
     InvalidExport { line: usize, reason: String },
     /// review-cycle 0.53.0 matches these words, to send a review again without

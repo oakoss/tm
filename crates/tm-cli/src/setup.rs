@@ -236,14 +236,25 @@ impl Plan {
 fn finished(setup: &Setup, root: &Path, plan: &Plan) -> Output {
     let file = plan.file;
     let emptied = plan.after.is_none();
+    let git_ignores = ignored(root, file);
+    let commits = match (file, git_ignores) {
+        (CLAUDE_LOCAL, _) | (CODEX, Some(true)) => Commits::Never,
+        (CODEX, Some(false)) if !setup.undo && !tracked(root, file) => Commits::IfShared,
+        _ => Commits::Always,
+    };
     let mut output = written(
         setup.harness,
-        file,
+        (file, commits),
         setup.undo,
         emptied,
         &plan.changed,
         &plan.shown,
     );
+    if file == CODEX && git_ignores.is_none() {
+        output.warnings.push(format!(
+            "cannot tell whether git ignores {file}; commit it only if it is meant to be shared"
+        ));
+    }
     // The write is done, so a failed check is reported, not returned.
     match also_held(setup, root, file) {
         Ok(warning) => output.warnings.extend(warning),
@@ -255,7 +266,7 @@ fn finished(setup: &Setup, root: &Path, plan: &Plan) -> Output {
     if !setup.undo {
         output.warnings.extend(inline_hooks(root, setup.harness));
         if file == CLAUDE_LOCAL {
-            output.warnings.extend(match ignored(root, file) {
+            output.warnings.extend(match git_ignores {
                 Some(true) => None,
                 Some(false) => Some(format!(
                     "git does not ignore {file}, so it could be committed; add it to .gitignore"
@@ -329,6 +340,12 @@ fn also_held(setup: &Setup, root: &Path, file: &str) -> Result<Option<String>, C
              and tm setup claude --undo removes them from both"
         )
     }))
+}
+
+/// `.gitignore` has no effect on a tracked file; true where git cannot say.
+fn tracked(root: &Path, file: &str) -> bool {
+    let listed = crate::git::output(root, &["ls-files", "--error-unmatch", "--", file]);
+    listed.map_or(true, |out| out.status.code() != Some(1))
 }
 
 /// Whether git ignores `file` in the repo at `root`, or `None` where git
@@ -530,9 +547,17 @@ fn unchanged(undo: bool, file: &str) -> Output {
     )
 }
 
+#[derive(Clone, Copy)]
+enum Commits {
+    Never,
+    Always,
+    /// Untracked, so `.gitignore` would still keep it out.
+    IfShared,
+}
+
 fn written(
     harness: Harness,
-    file: &str,
+    (file, commits): (&str, Commits),
     undo: bool,
     deleted: bool,
     changed: &[String],
@@ -559,15 +584,20 @@ fn written(
         (true, false) => format!("Removed tm's hooks from {file}\n"),
         (false, _) => format!("Added tm's hooks to {file}: {hooks}. {runs}\n"),
     };
-    let (commit, commit_line): (Vec<&str>, String) = if file == CLAUDE_LOCAL {
-        let line = if undo {
-            String::new()
-        } else {
-            format!("{file} stays on this machine; it is not committed\n")
-        };
-        (Vec::new(), line)
-    } else {
-        (vec![file], format!("Commit {file}\n"))
+    let (commit, commit_line): (Vec<&str>, String) = match commits {
+        Commits::Never if undo => (Vec::new(), String::new()),
+        Commits::Never => (
+            Vec::new(),
+            format!("{file} stays on this machine; it is not committed\n"),
+        ),
+        Commits::Always => (vec![file], format!("Commit {file}\n")),
+        Commits::IfShared => (
+            vec![file],
+            format!(
+                "Commit {file} to give everyone who clones the repo these hooks, or add it to \
+                 .gitignore to keep them yours\n"
+            ),
+        ),
     };
     Output::new(
         format!("{text}{commit_line}"),
@@ -997,7 +1027,10 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Held, Json, Setup, Where, add, decide, handlers, holds, remove, render};
+    use super::{
+        CODEX, Held, Json, Plan, Setup, Where, add, decide, finished, handlers, holds, remove,
+        render,
+    };
     use crate::hook::Harness;
 
     const FILE: &str = ".claude/settings.json";
@@ -1016,6 +1049,32 @@ mod tests {
         let mut settings = parse(text);
         let removed = remove(&mut settings, &handlers(Harness::Claude), FILE).unwrap();
         (render(&settings, Some(text)), removed)
+    }
+
+    #[test]
+    fn codex_setup_warns_where_git_cannot_say_whether_it_ignores_the_file() {
+        let nowhere = std::path::Path::new("/nonexistent");
+        let setup = Setup {
+            harness: Harness::Codex,
+            undo: false,
+            yes: true,
+            shared: false,
+        };
+        let plan = Plan {
+            file: CODEX,
+            path: nowhere.join(CODEX),
+            before: None,
+            after: Some(String::new()),
+            changed: Vec::new(),
+            shown: String::new(),
+        };
+        let output = finished(&setup, nowhere, &plan);
+        let warned = output.warnings.join("\n");
+        assert!(
+            warned.contains("cannot tell whether git ignores"),
+            "{warned}"
+        );
+        assert!(!output.text.contains(".gitignore"), "{}", output.text);
     }
 
     #[test]

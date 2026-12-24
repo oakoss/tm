@@ -126,7 +126,6 @@ fn setup_codex_writes_codex_hooks_and_takes_them_out() {
     assert!(made.status.success(), "{made:?}");
     let shown = text(&made.stdout);
     assert!(shown.contains("approve each hook in /hooks"), "{shown}");
-    assert!(shown.ends_with("Commit .codex/hooks.json\n"), "{shown}");
     let written: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
     let hooks = &written["hooks"];
     assert_eq!(

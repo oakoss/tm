@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::scheme::Category;
 use tm_core::{Actor, ProjectId};
-use tm_store::{Member, PassedOver, Shortlist, Store, StoreError};
+use tm_store::{IssueView, Member, PassedOver, Shortlist, Store, StoreError};
 use uuid::Uuid;
 
 use crate::claim::Lasts;
@@ -15,6 +15,7 @@ use crate::error::CliError;
 use crate::fields::quoted;
 use crate::here::{self, Here};
 use crate::output::{Output, printable};
+use crate::ready::Snoozes;
 use crate::shortlist::reason;
 use crate::show;
 use crate::start::{self, Started};
@@ -574,18 +575,13 @@ fn nothing(here: &Here, actor: &Actor, from: &Source) -> Result<Output, CliError
         let _ = writeln!(text, "you already hold {key}; tm show {key}");
     }
     for issue in stuck {
-        let key = issue.shown_key();
-        let short = start::no_way_in(here.store.schemes().of(issue.project), issue, &key).err();
-        if let Some(fix) = short.and_then(|err| err.fix) {
-            let _ = writeln!(text, "{key} cannot start until its fields are given: {fix}");
-            continue;
-        }
-        let status = issue.fields.get("status").and_then(Value::as_str);
-        let _ = writeln!(
-            text,
-            "{key} cannot start: its Workflow allows no active Status from {}; tm show {key} lists its moves",
-            printable(status.unwrap_or_default())
-        );
+        let _ = writeln!(text, "{}", cannot_start(here, issue));
+    }
+    let queue = here.store.queue_in(Some(here.project()?))?;
+    let snoozed = Snoozes::of(&here.store, queue.snoozed)?;
+    // A list counts its own snoozed members.
+    if let (Source::Ready { .. }, Some(line)) = (from, snoozed.line()) {
+        let _ = writeln!(text, "{line}");
     }
     text.push_str(match from {
         Source::Lists(_) => "tm ready lists other work\n",
@@ -600,8 +596,23 @@ fn nothing(here: &Here, actor: &Actor, from: &Source) -> Result<Output, CliError
         "from": from.kind(),
         "passed_over": passed,
         "held": held,
+        "snoozed": snoozed.json(),
     });
     Ok(Output::new(text, data))
+}
+
+/// Why `issue` has no active Status to enter, and what gives it one.
+fn cannot_start(here: &Here, issue: &IssueView) -> String {
+    let key = issue.shown_key();
+    let short = start::no_way_in(here.store.schemes().of(issue.project), issue, &key).err();
+    if let Some(fix) = short.and_then(|err| err.fix) {
+        return format!("{key} cannot start until its fields are given: {fix}");
+    }
+    let status = issue.fields.get("status").and_then(Value::as_str);
+    format!(
+        "{key} cannot start: its Workflow allows no active Status from {}; tm show {key} lists its moves",
+        printable(status.unwrap_or_default())
+    )
 }
 
 /// Whether this session holds `member`'s Claim.

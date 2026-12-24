@@ -349,14 +349,89 @@ fn restoring_what_a_store_holds_writes_nothing() {
 
     let again = copy.restore(&mut file.as_slice()).unwrap();
     assert!(again.already_held);
+    assert_eq!(again.newer, 0);
     assert_eq!(export(&copy), file);
 
     new_issue(&mut copy);
+    let since = export(&copy);
+    let more = op_count(&since) - op_count(&file);
+    let again = copy.restore(&mut file.as_slice()).unwrap();
+    assert!(again.already_held);
+    assert_eq!(again.newer, more);
+    assert_eq!(export(&copy), since);
+
+    let err = store.restore(&mut since.as_slice()).unwrap_err();
+    assert!(
+        matches!(err, StoreError::WorkspaceNotEmpty { missing, .. } if missing == more),
+        "{err}"
+    );
+
+    rusqlite::Connection::open(other.db())
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER ops_immutable;
+             UPDATE ops SET op_hash = zeroblob(32) WHERE seq = 1;",
+        )
+        .unwrap();
     let err = copy.restore(&mut file.as_slice()).unwrap_err();
     assert!(
-        matches!(err, StoreError::WorkspaceNotEmpty { .. }),
-        "a store that wrote since holds more than the file: {err}"
+        matches!(err, StoreError::WorkspaceNotEmpty { missing: 1, .. }),
+        "an operation held with another hash is not the file's: {err}"
     );
+}
+
+#[test]
+fn a_file_cut_short_is_refused_and_one_without_a_count_says_so() {
+    let (dir, other) = (TempDir::new(), TempDir::new());
+    let clock = ManualClock::at(1_000);
+    let mut store = source(&dir, &clock);
+    new_issue(&mut store);
+    let whole = lines(&export(&store));
+    let mut copy = empty(&other.db(), &clock, WORKSPACE);
+    // Into the store it came from, and one holding nothing.
+    for kept in [1, whole.len() - 2] {
+        let cut = to_bytes(&whole[..kept]);
+        for store in [&mut store, &mut copy] {
+            let err = store.restore(&mut cut.as_slice()).unwrap_err();
+            assert!(
+                matches!(&err, StoreError::InvalidExport { reason, .. } if reason.contains("cut short")),
+                "{kept} lines: {err}"
+            );
+        }
+    }
+
+    // Without its last Issue the log is whole, but the records are not.
+    let cut = &whole[..whole.len() - 1];
+    let records = |lines: &[Value]| {
+        let dir = TempDir::new();
+        let mut store = source(&dir, &clock);
+        store.import_records(&mut to_bytes(lines).as_slice(), &jace())
+    };
+    let err = records(cut).unwrap_err();
+    assert!(err.to_string().contains("cut short"), "{err}");
+    // A Workspace with no Issue yet, cut to its header.
+    let bare = lines(&export(&source(&TempDir::new(), &clock)));
+    assert!(records(&bare[..1]).is_err());
+    let imported = records(&whole).unwrap();
+    assert!(imported.counted && imported.records.len() == 1);
+    assert_eq!(records(&cut[1..]).unwrap().records.len(), 0);
+
+    let mut uncounted = whole.clone();
+    for count in ["ops", "issues"] {
+        uncounted[0].as_object_mut().unwrap().remove(count).unwrap();
+    }
+    assert!(!records(&uncounted).unwrap().counted);
+    let restored = copy.restore(&mut to_bytes(&uncounted).as_slice()).unwrap();
+    assert!(!restored.counted && !restored.already_held);
+    let again = copy.restore(&mut to_bytes(&whole).as_slice()).unwrap();
+    assert!(again.counted && again.already_held);
+}
+
+fn op_count(export: &[u8]) -> usize {
+    let text = std::str::from_utf8(export).unwrap();
+    text.lines()
+        .filter(|line| line.starts_with(r#"{"_type":"op","#))
+        .count()
 }
 
 #[test]
@@ -568,6 +643,7 @@ fn an_operation_at_the_clocks_limit_is_refused_and_one_before_it_can_be_edited()
         line["field"] = json!("title");
         let mut late = records.clone();
         late.insert(last + 1, line);
+        late[0]["ops"] = json!(op_count(&to_bytes(&late)));
         copy.restore(&mut to_bytes(&late).as_slice())
     };
     let err = restore(MAX_MS).unwrap_err();

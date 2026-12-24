@@ -130,7 +130,7 @@ fn write(here: &mut Here, mut create: Create) -> Result<(Output, Vec<String>), C
     };
     let issue = created.issue;
     let shown = show::render(here, issue)?;
-    let shown = follow::report(&here.store, shown, created.starts, issue)?;
+    let shown = follow::report(&here.store, shown, created.starts, issue);
     let output = here.undoable(shown, ops[0].op_id, &identity.actor)?;
     Ok((output, warnings))
 }
