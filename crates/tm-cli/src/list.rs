@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::filter::{Context, FilterError, open_unless_named};
 use tm_core::gate::Gate;
-use tm_core::scheme::Category;
+use tm_core::scheme::{Category, FieldType};
 use tm_core::violation::Violation;
 use tm_store::{IssueView, Store, StoreError};
 use uuid::Uuid;
@@ -20,14 +20,32 @@ use crate::here::{self, Here};
 use crate::identity;
 use crate::output::{Output, gate_wait, printable, snooze_end};
 
-pub(crate) fn run(
-    filter: &[String],
-    limit: Option<usize>,
-    all: bool,
-    json: bool,
-) -> Result<Output, CliError> {
+#[derive(clap::Args)]
+pub(crate) struct List {
+    /// A filter such as `status:todo priority:high -labels:bug`,
+    /// `is:blocked`, `no:parent`, or words to search for (`login timeout`).
+    pub(crate) filter: Vec<String>,
+    /// Show at most this many.
+    #[arg(long)]
+    pub(crate) limit: Option<usize>,
+    /// Every Status, done and cancelled included, rather than only the
+    /// open work.
+    #[arg(long)]
+    pub(crate) all: bool,
+    /// Only the Issues that touch this file, or one under this directory,
+    /// by a file-path field or their Claim's paths, and the Findings on
+    /// it, the settled ones too with --all.
+    #[arg(long)]
+    pub(crate) path: Option<String>,
+    /// List again each time another process writes or a held Claim
+    /// lapses, until interrupted.
+    #[arg(long)]
+    pub(crate) watch: bool,
+}
+
+pub(crate) fn run(asked: &List, json: bool) -> Result<Output, CliError> {
     let here = here::read()?;
-    match list(&here, filter, limit, all, json) {
+    match list(&here, asked, json) {
         Ok(mut output) => {
             output.warnings = here.warnings;
             Ok(output)
@@ -36,17 +54,53 @@ pub(crate) fn run(
     }
 }
 
-fn list(
-    here: &Here,
-    filter: &[String],
-    limit: Option<usize>,
-    all: bool,
-    json: bool,
-) -> Result<Output, CliError> {
-    let filter = open_unless_named(&filter.join(" "), all);
+/// Of `ids`, the Issues that touch `path`, a directory when `dir`: a file-path
+/// field or a live Claim of theirs names it, or something under it.
+fn touching(store: &Store, ids: &[Uuid], (path, dir): (&str, bool)) -> Result<Vec<Uuid>, CliError> {
+    let covered = |pattern: &str| {
+        // One gone from disk is still known by the names under it.
+        tm_core::paths::covers(pattern, path)
+            || crate::finding::within(pattern, path)
+            || (dir && tm_core::paths::reaches(pattern, path))
+    };
+    let claims = store.claims()?.held;
+    let claimed: HashSet<Uuid> = (claims.iter())
+        .filter(|claim| claim.paths.iter().any(|pattern| covered(pattern)))
+        .map(|claim| claim.issue)
+        .collect();
+    let named = |view: &IssueView| {
+        let scheme = store.schemes().of(view.project);
+        view.sets.iter().any(|(field, elems)| {
+            let paths = (scheme.field(field)).is_some_and(|f| f.field_type == FieldType::FilePaths);
+            paths && elems.keys().any(|elem| covered(elem))
+        })
+    };
+    Ok((store.issues(ids)?.iter())
+        .filter(|view| claimed.contains(&view.id) || named(view))
+        .map(|view| view.id)
+        .collect())
+}
+
+fn list(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
+    let (limit, all) = (asked.limit, asked.all);
+    let path = asked
+        .path
+        .as_deref()
+        .map(crate::finding::path_given)
+        .transpose()?;
+    let findings = match &path {
+        Some(path) => Some(crate::finding::on_path(here, path, all)?),
+        None => None,
+    };
+    let filter = open_unless_named(&asked.filter.join(" "), all);
     let now_ms = here.store.utc_ms()?;
     let (total, views, projects, (blockers, gates)) = here.store.read(|store| {
-        let ids = find(here, &filter)?;
+        let mut ids = find(here, &filter)?;
+        if let Some(path) = &path {
+            let root = tm_store::workspace::repo_root(&here.found.dir)?;
+            let root = root.as_deref().unwrap_or(&here.found.dir);
+            ids = touching(store, &ids, (path, root.join(path).is_dir()))?;
+        }
         let shown = &ids[..limit.map_or(ids.len(), |limit| limit.min(ids.len()))];
         let views = store.issues(shown)?;
         let projects = project_keys(store, &views)?;
@@ -69,7 +123,11 @@ fn list(
             })
             .collect();
         let shortlists = None;
+        let findings = (findings.as_deref())
+            .map(|found| crate::finding::all_json(&here.store, found))
+            .transpose()?;
         return Listed {
+            findings,
             issues,
             shortlists,
             snoozed: None,
@@ -107,6 +165,9 @@ fn list(
         text.push_str("no Issues match\n");
     } else if views.len() < total {
         let _ = writeln!(text, "({} of {total} shown)", views.len());
+    }
+    if let (Some(path), Some(found)) = (&path, &findings) {
+        crate::finding::path_section(&here.store, path, found, &mut text)?;
     }
     Ok(Output::new(text, Value::Null))
 }
@@ -385,6 +446,9 @@ fn without_rank<S: Serializer>(
 /// A list's JSON data, its keys in sorted order as for [`IssueJson`].
 #[derive(Serialize)]
 pub(crate) struct Listed<'a> {
+    /// Only `tm list --path` gives the Findings on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) findings: Option<Value>,
     pub(crate) issues: Vec<IssueJson<'a>>,
     /// Only `tm ready` leads with the session's Short-lists.
     #[serde(skip_serializing_if = "Option::is_none")]

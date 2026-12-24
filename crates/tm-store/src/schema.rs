@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 32;
+pub(crate) const PROJECTION_VERSION: i64 = 33;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -509,6 +509,8 @@ CREATE TABLE findings (
 
 CREATE INDEX findings_by_project ON findings (project, created_hlc);
 CREATE INDEX findings_by_issue ON findings (issue_id, created_hlc);
+-- `state` names the Issue a deferred Finding is carried by.
+CREATE INDEX findings_by_state ON findings (state, created_hlc);
 
 -- Reviews whose Findings were imported (ADR 0024), the latest mark by clock
 -- winning, as for `people`.

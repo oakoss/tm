@@ -68,7 +68,8 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 
 - `tm finding add`, `fix`, `rebut`, `accept`, `defer` and `reopen` write one. `tm findings` lists the open ones, narrowed by Issue, path, state, severity or words.
 - `tm show` lists its Issue's open Findings and counts the settled ones by state. `tm list --path FILE` gives the open Issues and Findings touching a file.
-- `tm prime` shows at most five open Findings on files changed in the working tree, and counts the rest, only if that keeps it within its cold-start budget.
+- `tm prime` shows at most five open Findings on the files the checkout changes, and counts the rest; its other work to take next gives way so it keeps to its size. It asks git what changed only when a Finding is open or another session's Path Claim needs it.
+- A Finding's path is from the repository's root, so `tm list --path`, `tm findings --path`, `tm prime` and the commands naming one by its id read every Project the repo maps.
 - The log carries Findings through export and restore, and a records import carries them as it does Checks.
 
 ### Left for later

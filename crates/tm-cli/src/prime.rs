@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use tm_core::filter::Context;
 use tm_core::{Actor, ProjectId, Scheme};
 use tm_store::{
-    AgentClaims, Claim, CommentRole, CommentView, IssueView, Member, Settled, Shortlist, Store,
+    AgentClaims, Claim, CommentRole, CommentView, FindingView, IssueView, Member, Settled,
+    Shortlist, Store,
 };
 use uuid::Uuid;
 
@@ -58,27 +59,51 @@ pub(crate) const CLAIMS_SHOWN: usize = 10;
 /// budget; `tm show` gives the whole title.
 pub(crate) const TITLE_BYTES: usize = 64;
 
+/// How much the sections that can give way show, by what else there is.
+struct Shares {
+    active: usize,
+    ready: usize,
+    lists: next::Room,
+}
+
+impl Shares {
+    /// Beside open Findings on the checkout's changes work has begun, so what
+    /// to take next gives way to them.
+    const fn of(lists: bool, findings: bool) -> Self {
+        let ready = match (lists, findings) {
+            (true, _) => READY_SHOWN_WITH_LISTS,
+            (false, true) => READY_SHOWN / 2,
+            (false, false) => READY_SHOWN,
+        };
+        let (active, bytes) = if findings {
+            (ACTIVE_SHOWN / 2, LISTS_ROOM.bytes / 2)
+        } else {
+            (ACTIVE_SHOWN, LISTS_ROOM.bytes)
+        };
+        let lists = next::Room {
+            title_bytes: LISTS_ROOM.title_bytes,
+            bytes,
+        };
+        Self {
+            active,
+            ready,
+            lists,
+        }
+    }
+}
+
 /// A read: prime prints what it can, so a hook never fails a session start
 /// over a missing identity or Project.
 pub(crate) fn run(json: bool) -> Result<Output, CliError> {
     let (here, identity) = opened()?;
     let (actor, mapped, mut warnings) = context(&here, identity);
     let lists = lists(&here, actor.as_ref(), mapped.as_ref(), &mut warnings);
-    let memories = match &mapped {
-        Some((project, _)) => here.store.memories(*project).unwrap_or_else(|err| {
-            warnings.push(format!("this Project's memories: {err}"));
-            Vec::new()
-        }),
-        None => Vec::new(),
-    };
     let mapped_id = mapped.as_ref().map(|(project, _)| *project);
+    let memories = mapped_id.map_or_else(Vec::new, |id| memories(&here, id, &mut warnings));
     let project = mapped.map(|(_, key)| key);
-    let ready_shown = if lists.is_empty() {
-        READY_SHOWN
-    } else {
-        READY_SHOWN_WITH_LISTS
-    };
-    let ready_of = (mapped_id, ready_shown);
+    let (touching, found) = on_changes(&here, actor.as_ref(), &mut warnings);
+    let room = Shares::of(!lists.is_empty(), !found.is_empty());
+    let ready_of = (mapped_id, room.active, room.ready);
     let read = here
         .store
         .read(|store| gather(store, actor.as_ref(), ready_of, &mut warnings));
@@ -95,7 +120,6 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
     let resumes = resumes(&here.store, &waiting, &mut warnings);
     let names = asked_names(&here.store, &waiting, &notes)?;
     let scheme = here.store.schemes().here();
-    let touching = path_claims(&here, actor.as_ref(), &mut warnings);
     let unread = notifications(&here.store, actor.as_ref(), &mut warnings);
 
     let mut text = String::new();
@@ -125,7 +149,8 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
         now_ms,
     );
     let path_claims = path_claims_section(&mut text, &here, &touching, now_ms);
-    let shortlists = next::lists_section(&mut text, &lists, LISTS_ROOM);
+    let findings = crate::finding::prime_section(&here.store, &found, &mut text)?;
+    let shortlists = next::lists_section(&mut text, &lists, room.lists);
     let queued = (&ready[..], passed, total);
     queues(&mut text, (&active, active_total), queued, &snoozed);
     let notifications = notifications_section(&mut text, unread);
@@ -145,6 +170,7 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
         "other_session_claims": claim_sections.others,
         "lapsed_claims": claim_sections.lapsed,
         "path_claims": path_claims,
+        "findings": findings,
         "shortlists": shortlists,
         "in_progress": {
             "issues": active.iter().map(|view| issue_json(view, &projects)).collect::<Vec<_>>(),
@@ -164,6 +190,17 @@ pub(crate) fn run(json: bool) -> Result<Output, CliError> {
         output.warnings = warnings;
     }
     Ok(output)
+}
+
+fn memories(
+    here: &here::Here,
+    project: ProjectId,
+    warnings: &mut Vec<String>,
+) -> Vec<tm_store::Memory> {
+    here.store.memories(project).unwrap_or_else(|err| {
+        warnings.push(format!("this Project's memories: {err}"));
+        Vec::new()
+    })
 }
 
 fn memories_section(text: &mut String, memories: &[tm_store::Memory], now_ms: i64) -> Value {
@@ -199,7 +236,7 @@ struct Read {
 fn gather(
     store: &Store,
     actor: Option<&Actor>,
-    (project, ready_shown): (Option<ProjectId>, usize),
+    (project, active_shown, ready_shown): (Option<ProjectId>, usize, usize),
     warnings: &mut Vec<String>,
 ) -> Result<Read, CliError> {
     let waiting = waiting(store, actor, warnings)?;
@@ -212,7 +249,7 @@ fn gather(
     claims.held.retain(|claim| !asked.contains(&claim.issue));
     let mut active = store.find("category:active", Context { me: None })?;
     let active_total = active.len();
-    active.truncate(ACTIVE_SHOWN);
+    active.truncate(active_shown);
     let queue = store.queue_in(project)?;
     let (ready, total, passed) = ready_shown_of(store, queue.ready, ready_shown)?;
     let ids: Vec<Uuid> = claims
@@ -505,34 +542,44 @@ struct SessionClaims {
     lapsed: Vec<Claim>,
 }
 
-/// The files this checkout changes that other sessions' live Claims cover;
-/// git runs only when such a Claim names paths or a branch.
-fn path_claims(
+/// The files this checkout changes that other sessions' live Claims cover, and
+/// the open Findings of this repo's Projects on them; git runs only when such a Claim
+/// names paths or a branch, or a Finding is open.
+fn on_changes(
     here: &here::Here,
     me: Option<&Actor>,
     warnings: &mut Vec<String>,
-) -> Vec<covering::Overlap> {
-    let claims = match here.store.claims() {
-        Ok(claims) => claims,
+) -> (Vec<covering::Overlap>, Vec<FindingView>) {
+    let others = match here.store.claims() {
+        Ok(claims) => covering::others(&claims, me),
         Err(err) => {
             warnings.push(format!("Path Claims: {err}"));
-            return Vec::new();
+            Vec::new()
         }
     };
-    let others = covering::others(&claims, me);
-    if others.is_empty() {
-        return Vec::new();
-    }
+    let open = crate::finding::of_repo(here, true);
+    let mut open = open.unwrap_or_else(|err| {
+        warnings.push(format!("open Findings: {err}"));
+        Vec::new()
+    });
+    let what = match (others.is_empty(), open.is_empty()) {
+        (true, true) => return (Vec::new(), Vec::new()),
+        (false, true) => "Path Claims",
+        (true, false) => "open Findings",
+        (false, false) => "Path Claims and open Findings",
+    };
     let mut git = covering::Git::new(&here.found.dir);
     let files = git.changed();
     let check = covering::overlaps(&mut git, &others, &files);
-    warnings.extend(
-        check
-            .unchecked
-            .into_iter()
-            .map(|why| format!("Path Claims: {why}")),
-    );
-    check.found
+    let unchecked = check.unchecked.into_iter();
+    warnings.extend(unchecked.map(|why| format!("{what}: {why}")));
+    let changed: HashSet<&str> = files.iter().map(String::as_str).collect();
+    let on = |held: &FindingView| {
+        let mut places = held.finding.places.iter();
+        places.any(|place| changed.contains(place.path.as_str()))
+    };
+    open.retain(on);
+    (check.found, open)
 }
 
 /// `Path Claims on your changes`, one line per Claim with the files it

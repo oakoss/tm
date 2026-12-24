@@ -89,7 +89,7 @@ fn a_finding_is_added_listed_shown_and_settled() {
     );
     assert_eq!(
         text(&run(&["findings", "--issue", "TM-1"]).stdout),
-        "no Findings match, of 2; --state all includes the settled ones\n"
+        "no Findings match, of 1; --state all includes the settled ones\n"
     );
     // Its reason is searched too.
     let found = data(&run(&["--json", "findings", "--state", "all", "PUBLIC"]));
@@ -410,9 +410,30 @@ fn a_finding_stays_in_its_project_and_an_undone_one_leaves_its_issue() {
     assert_eq!(added["finding"]["places"][0]["quoted"], "one");
 
     let id = short(&added["finding"]);
+    // tm show prints it from the repo's other Project, so it is settled there
+    // too; a repo that does not map its Project cannot name it.
+    ok(tm(&scratch, &at, &["finding", "fix", &id]));
+    let listed = text(
+        &tm(
+            &scratch,
+            &at,
+            &["findings", "--issue", "TUI-1", "--state", "all"],
+        )
+        .stdout,
+    );
+    assert!(listed.starts_with(&id), "{listed}");
+    ok(tm(&scratch, &at, &["finding", "reopen", &id]));
+    let map = at.join(".config/tm.toml");
+    let both = fs::read_to_string(&map).unwrap();
+    fs::write(&map, mapped).unwrap();
     let outside = tm(&scratch, &at, &["--json", "finding", "fix", &id]);
     assert_eq!(outside.status.code(), Some(1), "{outside:?}");
+    fs::write(&map, both).unwrap();
     assert!(text(&tm(&scratch, &tui, &["show", "TUI-1"]).stdout).contains("Findings (1 open)"));
-    ok(tm(&scratch, &tui, &["undo"]));
+    ok(tm(
+        &scratch,
+        &tui,
+        &["undo", added["batch"].as_str().unwrap()],
+    ));
     assert!(!text(&tm(&scratch, &tui, &["show", "TUI-1"]).stdout).contains("Findings"));
 }

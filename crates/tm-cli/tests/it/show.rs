@@ -273,6 +273,7 @@ fn show_gives_an_issues_fields_parent_labels_and_claim() {
     }, @r#"
     {
       "data": {
+        "carried_findings": [],
         "category": "todo",
         "checks": [],
         "children": {

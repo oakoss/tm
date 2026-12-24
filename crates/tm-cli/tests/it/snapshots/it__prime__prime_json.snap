@@ -40,6 +40,10 @@ expression: doc
         "sets": {}
       }
     ],
+    "findings": {
+      "findings": [],
+      "total": 0
+    },
     "habits": [
       "tm start KEY when work starts",
       "after a merge: git fetch, then tm git scan moves what it closed to done",

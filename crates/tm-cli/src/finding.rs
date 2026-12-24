@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::finding::{Finding, Lines, MAX_QUOTED_LINES, Place, Severity, State};
-use tm_store::{FindingView, NewIssue, Store};
+use tm_store::{FindingView, NewIssue, Store, StoreError};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -15,8 +15,24 @@ use crate::here::{self, Here};
 use crate::identity::Identity;
 use crate::output::{Output, id_by_part, id_has_part, printable, short};
 
-/// A Finding's first line as a list shows it, in bytes.
-const LINE_BYTES: usize = 100;
+/// How much of a Finding a line shows, in bytes: its first place, and its text
+/// and how it was settled.
+#[derive(Clone, Copy)]
+pub(crate) struct Width {
+    place: usize,
+    text: usize,
+}
+
+const LISTED: Width = Width {
+    place: usize::MAX,
+    text: 100,
+};
+
+/// `tm prime` shares one budget among its sections.
+const PRIMED: Width = Width {
+    place: 40,
+    text: 48,
+};
 
 /// The longest title a deferral makes from a Finding's text, in bytes.
 const TITLE_BYTES: usize = 80;
@@ -173,10 +189,20 @@ fn place(given: &str) -> Result<Place, String> {
     })
 }
 
-/// The Findings of the mapped Project that `which` could name.
-fn pick(store: &Store, project: ProjectId, which: &str) -> Result<FindingView, CliError> {
-    let findings = store.findings(project)?;
-    let id = id_by_part(which, ("Finding", "in this Project"), |digits| {
+/// The Findings of every Project this repo maps, or only the open ones: a
+/// Finding's path is from the repository's root, whichever directory a Project
+/// has.
+pub(crate) fn of_repo(here: &Here, only_open: bool) -> Result<Vec<FindingView>, StoreError> {
+    let mapped = here.repo_projects()?;
+    let projects: Vec<ProjectId> = mapped.into_iter().map(|(id, _)| id).collect();
+    here.store.findings_in(&projects, only_open)
+}
+
+/// The Finding `which` names among those of every Project this repo maps, as
+/// `tm show` prints them wherever it runs.
+fn pick(here: &Here, which: &str) -> Result<FindingView, CliError> {
+    let findings = of_repo(here, false)?;
+    let id = id_by_part(which, ("Finding", "in this repo's Projects"), |digits| {
         let ids = findings.iter().map(|finding| finding.id);
         Ok(ids.filter(|id| id_has_part(*id, digits)).collect())
     })?;
@@ -187,7 +213,7 @@ fn pick(store: &Store, project: ProjectId, which: &str) -> Result<FindingView, C
 pub(crate) fn run(command: FindingCommand) -> Result<Output, CliError> {
     if let FindingCommand::Show { id } = &command {
         return reading(|here| {
-            let finding = pick(&here.store, here.project()?, id)?;
+            let finding = pick(here, id)?;
             shown(&here.store, &finding)
         });
     }
@@ -214,17 +240,16 @@ fn reading(read: impl FnOnce(&Here) -> Result<Output, CliError>) -> Result<Outpu
 }
 
 fn write(here: &mut Here, command: FindingCommand, by: &Identity) -> Result<Output, CliError> {
-    let project = here.project()?;
     let (id, state) = match command {
-        FindingCommand::Add(args) => return add(here, args, project, by),
-        FindingCommand::Defer(args) => return defer(here, &args, project, by),
+        FindingCommand::Add(args) => return add(here, args, by),
+        FindingCommand::Defer(args) => return defer(here, &args, by),
         FindingCommand::Fix { id, commit } => (id, State::Fixed { commit }),
         FindingCommand::Rebut { id, reason } => (id, State::Rebutted { reason }),
         FindingCommand::Accept { id, reason } => (id, State::Accepted { reason }),
         FindingCommand::Reopen { id } => (id, State::Open),
         FindingCommand::Show { .. } => unreachable!("show writes nothing"),
     };
-    let held = pick(&here.store, project, &id)?;
+    let held = pick(here, &id)?;
     settle(here, &held, state, by)
 }
 
@@ -235,7 +260,7 @@ fn settle(
     by: &Identity,
 ) -> Result<Output, CliError> {
     let ops = here.store.settle_finding(&by.actor, held.id, state)?;
-    let finding = pick(&here.store, held.project, &held.id.to_string())?;
+    let finding = pick(here, &held.id.to_string())?;
     let verb = if ops.is_empty() { "is already" } else { "is" };
     let state = state_line(&here.store, &finding.state)?;
     let text = format!("Finding {} {verb} {state}\n", short(finding.id));
@@ -249,7 +274,8 @@ fn settle(
     }
 }
 
-fn add(here: &mut Here, args: Add, project: ProjectId, by: &Identity) -> Result<Output, CliError> {
+fn add(here: &mut Here, args: Add, by: &Identity) -> Result<Output, CliError> {
+    let project = here.project()?;
     let issue = (args.issue.as_deref())
         .map(|reference| here.issue(reference))
         .transpose()?;
@@ -276,7 +302,7 @@ fn add(here: &mut Here, args: Add, project: ProjectId, by: &Identity) -> Result<
         reviewers: args.reviewers,
     };
     let added = (here.store).add_finding(&by.actor, project, finding, State::Open)?;
-    let finding = pick(&here.store, project, &added.finding.to_string())?;
+    let finding = pick(here, &added.finding.to_string())?;
     let name = short(finding.id);
     let on = match finding.finding.issue {
         Some(issue) => format!(" on {}", issue_name(&here.store, issue)?),
@@ -334,13 +360,8 @@ fn quote(here: &Here, place: &mut Place) -> Result<(), CliError> {
     Ok(())
 }
 
-fn defer(
-    here: &mut Here,
-    args: &Defer,
-    project: ProjectId,
-    by: &Identity,
-) -> Result<Output, CliError> {
-    let held = pick(&here.store, project, &args.id)?;
+fn defer(here: &mut Here, args: &Defer, by: &Identity) -> Result<Output, CliError> {
+    let held = pick(here, &args.id)?;
     if let Some(reference) = &args.issue {
         let issue = here.issue(reference)?;
         return settle(here, &held, State::Deferred { issue }, by);
@@ -353,7 +374,7 @@ fn defer(
         ..NewIssue::default()
     };
     let (issue, ops) = here.store.defer_finding(&by.actor, held.id, &new)?;
-    let finding = pick(&here.store, project, &held.id.to_string())?;
+    let finding = pick(here, &held.id.to_string())?;
     let state = state_line(&here.store, &finding.state)?;
     let text = format!("Finding {} is {state}\n", short(finding.id));
     let data = json!({
@@ -402,25 +423,22 @@ fn issue_name(store: &Store, issue: Uuid) -> Result<String, CliError> {
 }
 
 fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
-    let project = here.project()?;
     let issue = (args.issue.as_deref())
         .map(|reference| here.issue(reference))
         .transpose()?;
-    let path = (args.path.as_deref())
-        .map(tm_core::paths::normalize)
-        .transpose()
-        .map_err(|reason| {
-            CliError::new("invalid_value", format!("the path {reason}"))
-                .with("field", "path")
-                .with("reason", reason)
-        })?;
+    let path = args.path.as_deref().map(path_given).transpose()?;
     let words: Vec<String> = args.words.iter().map(|word| word.to_lowercase()).collect();
-    let all = here.store.findings(project)?;
+    // An Issue's own, whichever Project it is in, as `tm show` counts them.
+    let all = match issue {
+        Some(issue) => here.store.issue_findings(issue)?,
+        // As tm list --path and tm prime count a file's.
+        None if path.is_some() => of_repo(here, false)?,
+        None => here.store.findings(here.project()?)?,
+    };
     let total = all.len();
     let found: Vec<FindingView> = all
         .into_iter()
         .filter(|held| args.state == "all" || held.state.as_str() == args.state)
-        .filter(|held| issue.is_none() || held.finding.issue == issue)
         .filter(|held| args.severity.is_none() || held.finding.severity == args.severity)
         .filter(|held| (path.as_deref()).is_none_or(|path| touches(&held.finding, path)))
         .filter(|held| {
@@ -430,10 +448,11 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
         .collect();
     let mut text = String::new();
     for finding in &found {
-        text.push_str(&line(&here.store, finding)?);
+        text.push_str(&line(&here.store, finding, LISTED)?);
     }
     if found.is_empty() {
         text = match total {
+            0 if issue.is_some() => "no Findings on that Issue\n".to_owned(),
             0 => "no Findings in this Project\n".to_owned(),
             n => format!("no Findings match, of {n}; --state all includes the settled ones\n"),
         };
@@ -448,9 +467,21 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
 }
 
 /// Whether `finding` is in the file `path`, or in one under it.
-fn touches(finding: &Finding, path: &str) -> bool {
-    finding.places.iter().any(|place| {
-        (place.path.strip_prefix(path)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+pub(crate) fn touches(finding: &Finding, path: &str) -> bool {
+    finding.places.iter().any(|place| within(&place.path, path))
+}
+
+/// Whether `file` is `path`, or lies under it.
+pub(crate) fn within(file: &str, path: &str) -> bool {
+    (file.strip_prefix(path)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `given` as a path from the repository root.
+pub(crate) fn path_given(given: &str) -> Result<String, CliError> {
+    tm_core::paths::normalize(given).map_err(|reason| {
+        CliError::new("invalid_value", format!("the path {reason}"))
+            .with("field", "path")
+            .with("reason", reason)
     })
 }
 
@@ -468,8 +499,9 @@ fn searched(held: &FindingView) -> String {
     parts.join(" ")
 }
 
-/// `3acd1d51e3fe  high  src/a.rs:12  reads the file twice  (TM-7, fixed)`.
-fn line(store: &Store, held: &FindingView) -> Result<String, CliError> {
+/// `3acd1d51e3fe  high  src/a.rs:12  reads the file twice  (TM-7, accepted: on
+/// purpose)`, the text and how it was settled each cut to `width`.
+pub(crate) fn line(store: &Store, held: &FindingView, width: Width) -> Result<String, CliError> {
     let finding = &held.finding;
     let severity = finding.severity.map_or("-", Severity::as_str);
     let mut places = finding.places.iter().map(at);
@@ -484,10 +516,10 @@ fn line(store: &Store, held: &FindingView) -> Result<String, CliError> {
         notes.push(issue_name(store, issue)?);
     }
     if held.state != State::Open {
-        notes.push(match &held.state {
-            State::Deferred { .. } => state_line(store, &held.state)?,
-            state => state.as_str().to_owned(),
-        });
+        notes.push(crate::list::cut(
+            &state_line(store, &held.state)?,
+            width.text,
+        ));
     }
     let notes = if notes.is_empty() {
         String::new()
@@ -497,9 +529,20 @@ fn line(store: &Store, held: &FindingView) -> Result<String, CliError> {
     Ok(format!(
         "{}  {severity}  {}{more}  {}{notes}\n",
         short(held.id),
-        printable(&place),
-        crate::list::cut(&printable(first), LINE_BYTES)
+        cut_start(&printable(&place), width.place),
+        crate::list::cut(&printable(first), width.text)
     ))
+}
+
+/// `text` cut to `bytes` from its start, as a path's end tells the most.
+fn cut_start(text: &str, bytes: usize) -> String {
+    if text.len() <= bytes {
+        return text.to_owned();
+    }
+    let room = bytes.saturating_sub('…'.len_utf8());
+    let mut starts = text.char_indices().map(|(at, _)| at);
+    let start = starts.find(|at| text.len() - at <= room);
+    format!("…{}", &text[start.unwrap_or(text.len())..])
 }
 
 fn shown(store: &Store, held: &FindingView) -> Result<Output, CliError> {
@@ -580,10 +623,58 @@ fn view_json(store: &Store, held: &FindingView) -> Result<Value, CliError> {
     }))
 }
 
-/// An Issue's Findings for `tm show`: the open ones, and how many are settled
-/// each way.
-pub(crate) fn section(
+/// `findings` as JSON lists them.
+pub(crate) fn all_json(store: &Store, findings: &[FindingView]) -> Result<Value, CliError> {
+    let views = findings.iter().map(|held| view_json(store, held));
+    Ok(Value::Array(views.collect::<Result<_, _>>()?))
+}
+
+/// An Issue's Findings: those on it, and those deferred to it.
+pub(crate) struct OfIssue {
+    on: Vec<FindingView>,
+    carried: Vec<FindingView>,
+}
+
+pub(crate) fn of_issue(store: &Store, issue: Uuid) -> Result<OfIssue, StoreError> {
+    Ok(OfIssue {
+        on: store.issue_findings(issue)?,
+        carried: store.carried_findings(issue)?,
+    })
+}
+
+/// What `tm show` says of the Findings of the Issue `name`.
+pub(crate) fn sections(
     store: &Store,
+    name: &str,
+    found: &OfIssue,
+    (data, text): (&mut Value, &mut String),
+) -> Result<(), CliError> {
+    data["findings"] = section(store, name, &found.on, text)?;
+    data["carried_findings"] = carried_section(store, &found.carried, text)?;
+    Ok(())
+}
+
+/// The Findings deferred to the Issue `tm show` prints, so whoever picks it up
+/// sees them.
+fn carried_section(
+    store: &Store,
+    findings: &[FindingView],
+    text: &mut String,
+) -> Result<Value, CliError> {
+    if !findings.is_empty() {
+        let _ = writeln!(text, "Findings deferred here ({}):", findings.len());
+        for held in findings {
+            let _ = write!(text, "  {}", line(store, held, LISTED)?);
+        }
+    }
+    all_json(store, findings)
+}
+
+/// The Findings of the Issue `name` for `tm show`: the open ones, and how many
+/// are settled each way, with the command that lists those.
+fn section(
+    store: &Store,
+    name: &str,
     findings: &[FindingView],
     text: &mut String,
 ) -> Result<Value, CliError> {
@@ -598,11 +689,67 @@ pub(crate) fn section(
             .collect();
         let _ = writeln!(text, "Findings ({}):", counts.join(", "));
         for held in findings.iter().filter(|held| held.state == State::Open) {
-            let _ = write!(text, "  {}", line(store, held)?);
+            let _ = write!(text, "  {}", line(store, held, LISTED)?);
+        }
+        if findings.iter().any(|held| held.state != State::Open) {
+            let _ = writeln!(
+                text,
+                "  the settled: tm findings --issue {name} --state all"
+            );
         }
     }
-    let views = findings.iter().map(|held| view_json(store, held));
-    Ok(Value::Array(views.collect::<Result<_, _>>()?))
+    all_json(store, findings)
+}
+
+/// The Findings `tm prime` shows; the rest are counted.
+const PRIME_SHOWN: usize = 5;
+
+/// `Open Findings on your changes`, the newest few of `findings`.
+pub(crate) fn prime_section(
+    store: &Store,
+    findings: &[FindingView],
+    text: &mut String,
+) -> Result<Value, CliError> {
+    let shown = &findings[..findings.len().min(PRIME_SHOWN)];
+    if !shown.is_empty() {
+        let _ = writeln!(text, "Open Findings on your changes ({}):", findings.len());
+        for held in shown {
+            let _ = write!(text, "  {}", line(store, held, PRIMED)?);
+        }
+        if findings.len() > shown.len() {
+            let more = findings.len() - shown.len();
+            let _ = writeln!(text, "  and {more} more: tm findings --path FILE");
+        }
+    }
+    Ok(json!({ "findings": all_json(store, shown)?, "total": findings.len() }))
+}
+
+/// The Findings on `path`: the open ones, or with `all` the settled ones too.
+pub(crate) fn on_path(here: &Here, path: &str, all: bool) -> Result<Vec<FindingView>, CliError> {
+    let mut findings = of_repo(here, !all)?;
+    findings.retain(|held| touches(&held.finding, path));
+    Ok(findings)
+}
+
+/// `Findings on PATH`, below the Issues `tm list --path` lists.
+pub(crate) fn path_section(
+    store: &Store,
+    path: &str,
+    findings: &[FindingView],
+    text: &mut String,
+) -> Result<(), CliError> {
+    if !findings.is_empty() {
+        let _ = writeln!(
+            text,
+            "Findings on {} ({}):",
+            printable(path),
+            findings.len()
+        );
+        for held in findings {
+            let _ = write!(text, "  {}", line(store, held, LISTED)?);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
