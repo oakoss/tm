@@ -14,7 +14,8 @@ Find work
   tm list no:parent          open Issues under no parent; has:FIELD for
                              those that hold a value, no:FIELD for none
   tm list login timeout      open Issues whose title, description or
-                             comments hold every word
+                             comments hold every word; an id from
+                             before an import finds its Issue
   tm list is:blocked         the open Issues an open Issue or a Gate holds
                              back, each with what holds it;
                              blocked-by:KEY, what KEY blocks

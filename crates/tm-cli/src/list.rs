@@ -23,7 +23,8 @@ use crate::output::{Output, gate_wait, printable, snooze_end};
 #[derive(clap::Args)]
 pub(crate) struct List {
     /// A filter such as `status:todo priority:high -labels:bug`,
-    /// `is:blocked`, `no:parent`, or words to search for (`login timeout`).
+    /// `is:blocked`, `no:parent`, or words to search for (`login timeout`);
+    /// a Key, or an id from before an import, finds its Issue.
     pub(crate) filter: Vec<String>,
     /// Show at most this many.
     #[arg(long)]
@@ -96,6 +97,29 @@ fn list(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
     Ok(output)
 }
 
+/// The Issues the filter matches. A filter of one word that names an Issue by
+/// Key or import id gives that one first, whatever its Status.
+fn matching(here: &Here, asked: &List) -> Result<Vec<Uuid>, CliError> {
+    let filter = asked.filter.join(" ");
+    let mut ids = here.store.issues_named(filter.trim())?;
+    match find(here, &open_unless_named(&filter, asked.all)) {
+        // A term that is also some Issue's whole source stays a term.
+        Ok(found) if filter.contains(':') => Ok(found),
+        Ok(found) => {
+            let named = ids.len();
+            for id in found {
+                if !ids[..named].contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Ok(ids)
+        }
+        // A whole source such as `beads:ui-9re.5` is no term.
+        Err(err) if err.code == "unknown_field" && !ids.is_empty() => Ok(ids),
+        Err(err) => Err(err),
+    }
+}
+
 fn listed(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
     let (limit, all) = (asked.limit, asked.all);
     let path = asked
@@ -107,10 +131,9 @@ fn listed(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
         Some(path) => Some(crate::finding::on_path(here, path, all)?),
         None => None,
     };
-    let filter = open_unless_named(&asked.filter.join(" "), all);
     let now_ms = here.store.utc_ms()?;
     let (total, views, projects, (blockers, gates)) = here.store.read(|store| {
-        let mut ids = find(here, &filter)?;
+        let mut ids = matching(here, asked)?;
         if let Some(path) = &path {
             let root = tm_store::workspace::repo_root(&here.found.dir)?;
             let root = root.as_deref().unwrap_or(&here.found.dir);

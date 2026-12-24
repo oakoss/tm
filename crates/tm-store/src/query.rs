@@ -527,9 +527,51 @@ fn member_of(
     b.push(")");
 }
 
+/// Pushes a `SELECT` of the Issues whose import source is one of `words`, or
+/// ends in it after `system:`, matched without case. The index is named, as
+/// a Snapshot's statistics may not lead SQLite to it.
+fn imported_as(b: &mut Builder, words: &[&str]) {
+    let tails = words.iter().flat_map(|word| {
+        let after = word.split_once(':').map(|(_, tail)| tail);
+        std::iter::once(*word)
+            .chain(after)
+            .map(|tail| [tail, *word])
+    });
+    b.push("SELECT o.issue_id FROM (");
+    rows(
+        b,
+        tails.map(|row| row.map(|text| Sql::Text(text.to_owned()))),
+    );
+    b.push(
+        ") w CROSS JOIN ops o INDEXED BY ops_by_import_id
+         ON o.kind = 'create' AND o.source IS NOT NULL
+           AND lower(substr(o.source, instr(o.source, ':') + 1)) = lower(w.column1)
+           AND (w.column1 = w.column2 OR lower(o.source) = lower(w.column2))",
+    );
+}
+
+/// [`imported_as`] alone, for one `word`.
+pub(crate) fn by_import_id(word: &str) -> (String, Vec<Sql>) {
+    let mut b = Builder::default();
+    imported_as(&mut b, &[word]);
+    (b.sql, b.params)
+}
+
+/// `VALUES (?, ?), …`, which SQLite does not limit as it does `UNION` arms.
+fn rows(b: &mut Builder, rows: impl Iterator<Item = [Sql; 2]>) {
+    for (n, [first, second]) in rows.enumerate() {
+        b.push(if n == 0 { "VALUES (" } else { ", (" });
+        b.param(first);
+        b.push(", ");
+        b.param(second);
+        b.push(")");
+    }
+}
+
 /// `id [NOT] IN` the Issues whose title, description or a comment not
-/// retracted holds any of `values`, each a word or phrase. Both index tables
-/// hold a non-NULL Issue id, which `NOT IN` needs.
+/// retracted holds any of `values`, each a word or phrase, or that one names
+/// by Key or import id. Every part gives a non-NULL Issue id, which `NOT IN`
+/// needs.
 fn with_text(b: &mut Builder, values: &[Literal], negated: bool) {
     let query = any_of(values);
     b.push(&format!(
@@ -542,7 +584,32 @@ fn with_text(b: &mut Builder, values: &[Literal], negated: bool) {
          WHERE comment_text MATCH ",
     );
     b.param(Sql::Text(query));
-    b.push(" AND c.retracted = 0)");
+    b.push(" AND c.retracted = 0");
+    let words: Vec<&str> = values
+        .iter()
+        .filter_map(|value| match value {
+            Literal::Text(word) => Some(word.as_str()),
+            _ => None,
+        })
+        .collect();
+    let upper: Vec<String> = words.iter().map(|word| word.to_ascii_uppercase()).collect();
+    let mut keys = (upper.iter())
+        .filter_map(|word| tm_core::project::parse_issue_key(word))
+        .map(|(key, number)| [Sql::Text(key.to_owned()), Sql::Integer(number)])
+        .peekable();
+    if keys.peek().is_some() {
+        b.push(" UNION SELECT k.issue_id FROM (");
+        rows(b, keys);
+        b.push(
+            ") w CROSS JOIN project_keys p ON p.key = w.column1
+             CROSS JOIN keys k ON k.project = p.project AND k.number = w.column2",
+        );
+    }
+    if !words.is_empty() {
+        b.push(" UNION ");
+        imported_as(b, &words);
+    }
+    b.push(")");
 }
 
 /// An FTS5 query matching any of `values`, each a string to FTS5, so its
