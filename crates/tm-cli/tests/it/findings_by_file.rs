@@ -7,8 +7,8 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 use tm_core::Actor;
-use tm_store::Store;
 use tm_store::workspace::{RepoFile, Workspace};
+use tm_store::{Store, Taking};
 
 use crate::support::{Scratch, agent, data, doc, git, initialized, ok, text, tm, workspace_dir};
 
@@ -58,6 +58,10 @@ impl Repo {
 #[test]
 fn list_by_path_gives_the_issues_and_findings_that_touch_it() {
     let repo = Repo::new();
+    assert_eq!(
+        repo.say(&["findings", "--path", "src"]),
+        "no Findings in this repo's Projects\n"
+    );
     let claim = |issue: &str, paths: &str| {
         let args = ["claim", issue, "--paths", paths];
         ok(agent(&repo.scratch, &repo.dir, "claude", &args)
@@ -264,6 +268,20 @@ fn findings_are_found_in_every_project_the_repo_maps_and_no_other() {
     fs::write(&map, with("TUI")).unwrap();
     repo.add("TM", "src/a.rs", &[]);
     fs::write(repo.dir.join("src/a.rs"), "two\n").unwrap();
+    // A Claim on src/** in a Project mapped here, and in one of another repo.
+    let mut store = Store::open(&at).unwrap();
+    for key in ["TUI", "WEB"] {
+        let project = store.project_by_key(key).unwrap().unwrap();
+        let (issue, _) = store.create_issue(&jace, project, "task", key).unwrap();
+        let paths = Taking {
+            paths: vec!["src/**".into()],
+            ..Taking::default()
+        };
+        store
+            .take(&Actor::agent("codex", "jace"), issue, paths)
+            .unwrap();
+    }
+    drop(store);
 
     let texts = |found: &Value| {
         let found = found.as_array().unwrap().iter();
@@ -283,6 +301,8 @@ fn findings_are_found_in_every_project_the_repo_maps_and_no_other() {
             "{}",
             dir.display()
         );
+        assert_eq!(listed["total"], 1, "{listed}");
+        assert_eq!(listed["issues"][0]["key"], "TUI-1");
         let primed = data(&tm(&repo.scratch, dir, &["--json", "prime"]));
         assert_eq!(texts(&primed["findings"]["findings"]), ["TM", "TUI"]);
         let args = ["--json", "findings", "--path", "src/a.rs"];
@@ -330,4 +350,36 @@ fn a_long_reason_is_cut_in_a_list_and_whole_when_shown() {
     let listed = repo.say(&["findings", "--state", "accepted"]);
     assert!(listed.ends_with("…)\n") && listed.len() < 160, "{listed}");
     assert!(repo.say(&["finding", "show", &id]).contains(reason.trim()));
+}
+
+#[test]
+fn a_search_by_path_warns_when_no_project_the_repo_maps_is_held() {
+    let repo = Repo::new();
+    repo.add("open", "src/a.rs", &[]);
+    let searches = [["list", "--path", "src"], ["findings", "--path", "src"]];
+    let warned = |args: &[&str]| {
+        let answer = doc(&ok(repo.run(&[&["--json"], args].concat())));
+        let warnings = answer["warnings"].as_array().unwrap().iter();
+        warnings
+            .filter(|w| w.as_str().unwrap().contains("NOPE"))
+            .count()
+    };
+    for search in &searches {
+        assert_eq!(warned(search), 0, "{search:?}");
+    }
+    let map = repo.dir.join(".config/tm.toml");
+    let mapped = fs::read_to_string(&map).unwrap();
+    fs::write(
+        &map,
+        mapped.replace("project = \"TM\"", "project = \"NOPE\""),
+    )
+    .unwrap();
+    for search in &searches {
+        assert_eq!(warned(search), 1, "{search:?}");
+    }
+    assert_eq!(
+        warned(&["list"]),
+        0,
+        "without a path it reads the Workspace"
+    );
 }

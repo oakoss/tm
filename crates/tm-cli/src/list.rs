@@ -47,16 +47,22 @@ pub(crate) fn run(asked: &List, json: bool) -> Result<Output, CliError> {
     let here = here::read()?;
     match list(&here, asked, json) {
         Ok(mut output) => {
-            output.warnings = here.warnings;
+            let own = std::mem::replace(&mut output.warnings, here.warnings);
+            output.warnings.extend(own);
             Ok(output)
         }
         Err(err) => Err(err.warned(here.warnings)),
     }
 }
 
-/// Of `ids`, the Issues that touch `path`, a directory when `dir`: a file-path
-/// field or a live Claim of theirs names it, or something under it.
-fn touching(store: &Store, ids: &[Uuid], (path, dir): (&str, bool)) -> Result<Vec<Uuid>, CliError> {
+/// Of `ids`, the Issues in `projects` that touch `path`, a directory when
+/// `dir`: a file-path field or a live Claim of theirs names it, or something
+/// under it. Another repo's Issues name paths from a root of their own.
+fn touching(
+    store: &Store,
+    (ids, projects): (&[Uuid], &[ProjectId]),
+    (path, dir): (&str, bool),
+) -> Result<Vec<Uuid>, CliError> {
     let covered = |pattern: &str| {
         // One gone from disk is still known by the names under it.
         tm_core::paths::covers(pattern, path)
@@ -76,12 +82,21 @@ fn touching(store: &Store, ids: &[Uuid], (path, dir): (&str, bool)) -> Result<Ve
         })
     };
     Ok((store.issues(ids)?.iter())
+        .filter(|view| projects.contains(&view.project))
         .filter(|view| claimed.contains(&view.id) || named(view))
         .map(|view| view.id)
         .collect())
 }
 
 fn list(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
+    let mut output = listed(here, asked, json)?;
+    if asked.path.is_some() {
+        output.warnings.extend(crate::finding::unmapped(here)?);
+    }
+    Ok(output)
+}
+
+fn listed(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
     let (limit, all) = (asked.limit, asked.all);
     let path = asked
         .path
@@ -99,7 +114,8 @@ fn list(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
         if let Some(path) = &path {
             let root = tm_store::workspace::repo_root(&here.found.dir)?;
             let root = root.as_deref().unwrap_or(&here.found.dir);
-            ids = touching(store, &ids, (path, root.join(path).is_dir()))?;
+            let projects = crate::finding::mapped(here)?;
+            ids = touching(store, (&ids, &projects), (path, root.join(path).is_dir()))?;
         }
         let shown = &ids[..limit.map_or(ids.len(), |limit| limit.min(ids.len()))];
         let views = store.issues(shown)?;

@@ -193,9 +193,22 @@ fn place(given: &str) -> Result<Place, String> {
 /// Finding's path is from the repository's root, whichever directory a Project
 /// has.
 pub(crate) fn of_repo(here: &Here, only_open: bool) -> Result<Vec<FindingView>, StoreError> {
+    here.store.findings_in(&mapped(here)?, only_open)
+}
+
+/// Why a search by path finds nothing, when the Workspace holds no Project
+/// this repo maps.
+pub(crate) fn unmapped(here: &Here) -> Result<Option<String>, StoreError> {
+    if !mapped(here)?.is_empty() {
+        return Ok(None);
+    }
+    Ok(here.project().err().map(|err| err.message))
+}
+
+/// The Projects this repo maps.
+pub(crate) fn mapped(here: &Here) -> Result<Vec<ProjectId>, StoreError> {
     let mapped = here.repo_projects()?;
-    let projects: Vec<ProjectId> = mapped.into_iter().map(|(id, _)| id).collect();
-    here.store.findings_in(&projects, only_open)
+    Ok(mapped.into_iter().map(|(id, _)| id).collect())
 }
 
 /// The Finding `which` names among those of every Project this repo maps, as
@@ -453,6 +466,7 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
     if found.is_empty() {
         text = match total {
             0 if issue.is_some() => "no Findings on that Issue\n".to_owned(),
+            0 if path.is_some() => "no Findings in this repo's Projects\n".to_owned(),
             0 => "no Findings in this Project\n".to_owned(),
             n => format!("no Findings match, of {n}; --state all includes the settled ones\n"),
         };
@@ -460,10 +474,11 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
     let views: Vec<Value> = (found.iter())
         .map(|finding| view_json(&here.store, finding))
         .collect::<Result<_, _>>()?;
-    Ok(Output::new(
-        text,
-        json!({ "findings": views, "total": total }),
-    ))
+    let mut output = Output::new(text, json!({ "findings": views, "total": total }));
+    if path.is_some() {
+        output.warnings.extend(unmapped(here)?);
+    }
+    Ok(output)
 }
 
 /// Whether `finding` is in the file `path`, or in one under it.
