@@ -115,9 +115,10 @@ Keep it current
     tm comment KEY - <<'EOF'
     ...
     EOF
-  Any --set FIELD=- on create, edit or move reads stdin, one field per
-  command. Other fields, labels and the parent change with tm edit; the
-  Status changes only with tm move.
+  On create, edit and move, a built-in field can be its own flag:
+  --priority high is --set priority=high. Any --set FIELD=- there reads
+  stdin, one field per command. Other fields, labels and the parent
+  change with tm edit; the Status changes only with tm move.
   When you rewrite text you read earlier, pass the version tm show
   printed, --if-version N, so a change made since is refused, not lost.
 

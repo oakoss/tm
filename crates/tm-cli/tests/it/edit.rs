@@ -306,83 +306,153 @@ fn an_edit_refuses_what_another_command_or_the_store_owns() {
 }
 
 #[test]
-fn a_field_given_as_a_flag_is_pointed_at_set() {
+fn a_field_given_as_a_flag_is_set() {
+    let scratch = Scratch::new();
+    let (repo, _store) = two_issues(&scratch);
+    let field = |key: &str, name: &str| {
+        let shown = tm(&scratch, &repo, &["--json", "show", key]);
+        let doc: Value = serde_json::from_slice(&shown.stdout).unwrap();
+        doc["data"]["fields"][name].clone()
+    };
+    let done = |args: &[&str]| {
+        let out = tm(&scratch, &repo, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+
+    let created = [
+        "create",
+        "--priority",
+        "high",
+        "--type=bug",
+        "--status",
+        "in_progress",
+        "--title=--priority is refused",
+        "--description",
+        "- one\n- two",
+        "--label",
+        "x",
+    ];
+    done(&created);
+    for (name, value) in [
+        ("priority", "high"),
+        ("type", "bug"),
+        ("status", "in_progress"),
+        ("title", "--priority is refused"),
+        ("description", "- one\n- two"),
+    ] {
+        assert_eq!(field("TM-3", name), value, "{name}");
+    }
+
+    done(&["--json", "edit", "--title=a=b", "TM-3", "--type", "task"]);
+    assert_eq!(field("TM-3", "title"), "a=b");
+    assert_eq!(field("TM-3", "type"), "task");
+    done(&["move", "TM-3", "--assignee", "jace", "done"]);
+    assert_eq!(field("TM-3", "assignee"), "jace");
+    assert_eq!(field("TM-3", "status"), "done");
+
+    let edit = ["edit", "TM-3", "--description", "-"];
+    let out = tm_piped(&scratch, &repo, &edit, "from stdin\n");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(field("TM-3", "description"), "from stdin");
+
+    // Refused as the same --set is.
+    for args in [
+        &["edit", "TM-3", "--priority", "soon"][..],
+        &["edit", "TM-3", "--priority", "low", "--priority", "high"],
+        &[
+            "edit",
+            "TM-3",
+            "--priority",
+            "low",
+            "--set",
+            "priority=high",
+        ],
+        &["edit", "TM-3", "--priority", "<value>"],
+    ] {
+        let set: Vec<String> = (args.iter())
+            .map(|arg| arg.replace("--priority", "--set"))
+            .scan(false, |after, arg| {
+                let value = std::mem::replace(after, arg == "--set") && !arg.contains('=');
+                Some(if value {
+                    format!("priority={arg}")
+                } else {
+                    arg
+                })
+            })
+            .collect();
+        let set: Vec<&str> = set.iter().map(String::as_str).collect();
+        let (flag, same) = (tm(&scratch, &repo, args), tm(&scratch, &repo, &set));
+        assert!(!flag.status.success(), "{args:?}");
+        assert_eq!(flag, same, "{args:?} and {set:?}");
+    }
+}
+
+#[test]
+fn a_field_flag_that_sets_nothing_is_pointed_at_what_does() {
     let scratch = Scratch::new();
     let (repo, store) = two_issues(&scratch);
     let before = ops(&store);
 
-    for (args, fix) in [
+    for (args, field, fix) in [
         (
-            &["edit", "TM-2", "--priority", "low", "--label", "x"][..],
-            "tm edit TM-2 --set priority=low --label x --json",
-        ),
-        (
-            &["edit", "TM-2", "--description=two words"],
-            "tm edit TM-2 --set 'description=two words' --json",
-        ),
-        (
-            &["edit", "TM-2", "--priority", "low", "--priority", "high"],
-            "tm edit TM-2 --set priority=low --set priority=high --json",
-        ),
-        (
-            &["edit", "TM-2", "--assignee", "--label", "x"],
+            &["edit", "TM-2", "--assignee", "--label", "x"][..],
+            "assignee",
             "tm edit TM-2 --set 'assignee=<value>' --label x --json",
         ),
         (
+            &["edit", "TM-2", "--assignee", "--label=-x"],
+            "assignee",
+            "tm edit TM-2 --set 'assignee=<value>' --label=-x --json",
+        ),
+        (
             &["edit", "TM-2", "--priority="],
+            "priority",
             "tm edit TM-2 --set 'priority=<value>' --json",
         ),
         (
             &["edit", "TM-2", "--priority", ""],
+            "priority",
             "tm edit TM-2 --set 'priority=<value>' --json",
         ),
         (
-            &["create", "--title", "x", "--status", "done"],
-            "tm create --set status=done --title x --json",
-        ),
-        (
-            &["move", "TM-2", "done", "--assignee", "jace"],
-            "tm move TM-2 done --set assignee=jace --json",
-        ),
-        (
             &["edit", "TM-2", "--status", "done", "--if-version", "3"],
+            "status",
             "tm move TM-2 --if-version 3 --json done",
         ),
         (
             &["edit", "TM-2", "--status", "done", "--if-version=3"],
+            "status",
             "tm move TM-2 --if-version 3 --json done",
         ),
         (
             &["move", "--status", "done", "TM-2"],
+            "status",
             "tm move TM-2 --json done",
         ),
         (
             &["move", "TM-2", "todo", "--status"],
+            "status",
             "tm move TM-2 todo --json",
         ),
         (
             &["edit", "TM-2", "--status"],
+            "status",
             "tm move TM-2 --json '<status>'",
         ),
         (
-            &["edit", "TM-2", "--status", "todo", "--status", "done"],
-            "tm edit TM-2 --set status=todo --set status=done --json",
-        ),
-        (
-            &["edit", "TM-2", "--status", "done", "--label", "x"],
-            "tm edit TM-2 --set status=done --label x --json",
-        ),
-        (
-            &["edit", "TM-2", "--status", "done", "--priority", "high"],
+            &["edit", "TM-2", "--priority", "high", "--status", "done"],
+            "status",
             "tm move TM-2 --set priority=high --json done",
         ),
         (
-            &["edit", "TM-2", "--priority", "low", "--label=-x"],
-            "tm edit TM-2 --set priority=low --label=-x --json",
+            &["edit", "TM-2", "--status", "done", "--description", "-"],
+            "status",
+            "tm move TM-2 --set description=- --json done",
         ),
         (
-            &["edit", "TM-2", "--priority", "-"],
-            "tm edit TM-2 --set 'priority=<value>' --json",
+            &["edit", "TM-2", "--status", "-"],
+            "status",
+            "tm move TM-2 --json '<status>'",
         ),
     ] {
         let out = tm(&scratch, &repo, &[&["--json"], args].concat());
@@ -390,46 +460,99 @@ fn a_field_given_as_a_flag_is_pointed_at_set() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["error"], "usage", "{doc}");
         assert_eq!(doc["fix"], fix, "{args:?}");
-        let flag = args
-            .iter()
-            .find(|a| a.starts_with("--") && !["--title", "--label", "--"].contains(a))
-            .unwrap();
-        let field = flag.trim_start_matches("--").split('=').next().unwrap();
         assert_eq!(doc["field"], field, "{args:?}");
     }
 
-    let out = tm(&scratch, &repo, &["edit", "TM-2", "--priority", "low"]);
+    // More than tm move can do in one line, or two Statuses.
+    for args in [
+        &["edit", "TM-2", "--status", "done", "--label", "x"][..],
+        &["edit", "TM-2", "--status", "todo", "--status", "done"],
+        &["move", "TM-2", "done", "--status", "todo"],
+        &["edit", "TM-2", "--status", "done", "--plan", "p.md"],
+    ] {
+        let (code, doc) = tm_json(&scratch, &repo, args);
+        assert_eq!(code, Some(2), "{args:?}: {doc}");
+        let message = doc["message"].as_str().unwrap();
+        assert!(
+            message.ends_with("the Status changes with tm move ISSUE STATUS"),
+            "{args:?}: {doc}"
+        );
+        assert_eq!(doc["fix"], Value::Null, "{args:?}");
+    }
+
+    // Only what can be cleared is said to clear.
+    for (field, clears) in [("assignee", true), ("priority", false), ("title", false)] {
+        let (_, doc) = run(&scratch, &repo, &["TM-2", &format!("--{field}=")]);
+        let message = doc["message"].as_str().unwrap();
+        assert_eq!(message.contains("--unset"), clears, "{field}: {doc}");
+    }
+
+    let out = tm(&scratch, &repo, &["edit", "TM-2", "--status", "done"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         text(&out.stderr),
-        "tm: tm edit has no --priority flag; a field is set with --set FIELD=VALUE\n  \
-         fix: tm edit TM-2 --set priority=low\n"
+        "tm: tm edit has no --status flag; the Status changes with tm move ISSUE STATUS\n  \
+         fix: tm move TM-2 done\n"
     );
     assert_eq!(ops(&store), before, "nothing wrote");
 }
 
 #[test]
-fn a_line_clap_cannot_parse_with_the_field_points_at_set_without_a_fix() {
+fn a_plan_flag_never_stores_the_name_of_its_file() {
+    let scratch = Scratch::new();
+    let (repo, store) = two_issues(&scratch);
+    let before = ops(&store);
+    let recorded = "a plan is a file's text, recorded with tm plan ISSUE --from FILE";
+
+    for (args, fix) in [
+        (
+            &["edit", "TM-2", "--plan", "my plan.md"][..],
+            json!("tm plan TM-2 --from 'my plan.md' --json"),
+        ),
+        (
+            &["edit", "TM-2", "--plan=-p.md"],
+            json!("tm plan TM-2 --from=-p.md --json"),
+        ),
+        (
+            &["edit", "TM-2", "--plan=p.md", "--priority", "low"],
+            Value::Null,
+        ),
+        (&["edit", "TM-2", "--plan"], Value::Null),
+        (
+            &["create", "--type", "task", "--title", "x", "--plan", "p.md"],
+            Value::Null,
+        ),
+    ] {
+        let (code, doc) = tm_json(&scratch, &repo, args);
+        assert_eq!(code, Some(2), "{args:?}: {doc}");
+        let message = doc["message"].as_str().unwrap();
+        assert!(message.ends_with(recorded), "{args:?}: {doc}");
+        assert_eq!(doc["fix"], fix, "{args:?}");
+    }
+    let (_, doc) = run(
+        &scratch,
+        &repo,
+        &["TM-2", "--status", "done", "--plan", "p.md"],
+    );
+    assert_eq!(doc["fix"], Value::Null, "{doc}");
+    assert_eq!(ops(&store), before, "nothing wrote");
+}
+
+#[test]
+fn a_value_starting_with_a_dash_is_joined_to_its_flag() {
     let scratch = Scratch::new();
     let (repo, _store) = two_issues(&scratch);
 
-    for args in [
-        &["edit", "TM-2", "--description", "-text"][..],
-        &["edit", "--assignee", "TM-2"],
-    ] {
-        let out = tm(&scratch, &repo, &[&["--json"], args].concat());
-        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["error"], "usage", "{doc}");
-        assert!(
-            doc["message"]
-                .as_str()
-                .unwrap()
-                .contains("a field is set with --set FIELD=VALUE"),
-            "{doc}"
-        );
-        assert_eq!(doc["fix"], Value::Null, "{args:?}");
-    }
+    let (code, doc) = run(&scratch, &repo, &["TM-2", "--description", "-text"]);
+    assert_eq!(code, Some(2), "{doc}");
+    assert_eq!(doc["error"], "usage", "{doc}");
+    assert_eq!(
+        doc["message"],
+        "--description needs a value; one starting with - is joined to it, as --description=VALUE; --unset description clears it"
+    );
+    assert_eq!(doc["fix"], Value::Null, "{doc}");
+    let (_, doc) = run(&scratch, &repo, &["TM-2", "--description=-text"]);
+    assert_eq!(doc["data"]["changed"][0]["after"], "-text", "{doc}");
 }
 
 #[test]
@@ -456,7 +579,7 @@ fn a_flag_tm_cannot_point_at_set_keeps_clap_error() {
             "to pass '--priority' as a value",
         ),
         (
-            &["create", "--title", "x", "--", "--priority"],
+            &["create", "--title", "x", "--", "--priority", "low"],
             "unexpected argument '--priority'",
         ),
     ] {

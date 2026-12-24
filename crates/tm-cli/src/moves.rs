@@ -37,7 +37,7 @@ pub(crate) struct Move {
     /// Review"; `tm show ISSUE` lists those it can move to.
     status: String,
     /// Set a field in the same write, such as assignee=jace; FIELD=- reads
-    /// the value from stdin.
+    /// the value from stdin. --assignee jace does the same.
     #[arg(long, value_name = "FIELD=VALUE", value_parser = field_value)]
     set: Vec<(String, String)>,
     /// Finish an Issue another Agent session holds a live Claim on, ending
