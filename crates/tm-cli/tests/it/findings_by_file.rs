@@ -323,7 +323,9 @@ fn findings_are_found_in_every_project_the_repo_maps_and_no_other() {
         &["finding", "add", "newest", "--at", "src/a.rs"],
     ));
     let primed = data(&repo.run(&["--json", "prime"]));
-    assert_eq!(primed["findings"]["findings"][0]["text"], "newest");
+    let shown = &primed["findings"]["findings"];
+    assert_eq!(shown[0]["text"], "newest");
+    assert_eq!(shown[1]["text"], "older 4", "not its Project's others");
 }
 
 #[test]

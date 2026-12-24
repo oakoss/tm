@@ -179,6 +179,120 @@ fn deferring_creates_an_issue_derived_from_the_one_reviewed() {
 }
 
 #[test]
+fn adding_a_held_finding_names_what_it_did_not_keep() {
+    let scratch = Scratch::new();
+    let run = repo(&scratch);
+    let add = |extra: &[&str]| {
+        let mut args = vec!["--json", "finding", "add", "reads it twice", "--at"];
+        args.extend(extra);
+        data(&run(&args))
+    };
+    let first = [
+        "src/a.rs:2",
+        "--quote",
+        "--severity",
+        "low",
+        "--reviewer",
+        "codex",
+        "--commit",
+        "def4567890",
+    ];
+    let made = add(&first);
+    assert_eq!(made["not_kept"], json!([]));
+    let id = short(&made["finding"]);
+    assert_eq!(add(&first)["not_kept"], json!([]), "nothing new was said");
+    for less in [&["src/a.rs"][..], &["src/a.rs", "--commit", "def4567"]] {
+        assert_eq!(add(less)["not_kept"], json!([]), "{less:?} says less");
+    }
+
+    let more = [
+        "finding",
+        "add",
+        "reads it twice",
+        "--at",
+        "src/a.rs:3",
+        "--at",
+        "src/b.rs",
+        "--issue",
+        "TM-1",
+        "--commit",
+        "abc123",
+        "--class",
+        "waste",
+        "--severity",
+        "high",
+        "--suggestion",
+        "read it once",
+        "--reviewer",
+        "codex",
+        "--reviewer",
+        "claude",
+        "--reviewer",
+        "claude",
+    ];
+    let lost = "  not kept, as only its state can change: place src/a.rs:3, place src/b.rs, Issue TM-1, commit abc123, class waste, severity high, the suggested fix, reviewer claude\n";
+    assert_eq!(
+        text(&run(&more).stdout),
+        format!("Finding {id} already says that, and is open\n{lost}")
+    );
+    ok(run(&["finding", "fix", &id]));
+    let again = text(&run(&more).stdout);
+    assert!(
+        again.starts_with(&format!("Finding {id} is open again\n{lost}")),
+        "{again}"
+    );
+    assert_eq!(
+        add(&more[4..])["not_kept"],
+        json!([
+            "places",
+            "issue",
+            "commit",
+            "class",
+            "severity",
+            "suggestion",
+            "reviewers"
+        ])
+    );
+
+    // The lines are the same, but what they hold has changed since.
+    fs::write(scratch.0.join("repo/src/a.rs"), "one\nTWO\nthree\n").unwrap();
+    let quoted = [
+        "finding",
+        "add",
+        "reads it twice",
+        "--at",
+        "src/a.rs:2",
+        "--quote",
+    ];
+    let said = text(&run(&quoted).stdout);
+    assert!(said.ends_with(": the text of src/a.rs:2\n"), "{said}");
+}
+
+/// A review can name one place twice, quoting it only once.
+#[test]
+fn a_quote_held_at_either_of_two_like_places_is_kept() {
+    let scratch = Scratch::new();
+    let run = repo(&scratch);
+    let review = concat!(
+        r#"{"_type":"review","id":"r"}"#,
+        "\n",
+        r#"{"_type":"finding","text":"q","places":[{"path":"src/a.rs","lines":{"first":2,"last":2}},{"path":"src/a.rs","lines":{"first":2,"last":2},"quoted":"two"}]}"#,
+    );
+    let args = ["import", "--findings", "-"];
+    ok(tm_piped(&scratch, &scratch.0.join("repo"), &args, review));
+    let args = [
+        "--json",
+        "finding",
+        "add",
+        "q",
+        "--at",
+        "src/a.rs:2",
+        "--quote",
+    ];
+    assert_eq!(data(&run(&args))["not_kept"], json!([]));
+}
+
+#[test]
 fn the_same_finding_is_not_added_twice_and_a_fixed_one_opens_again() {
     let scratch = Scratch::new();
     let run = repo(&scratch);
