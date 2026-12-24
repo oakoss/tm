@@ -551,6 +551,9 @@ pub(crate) fn records_output(
     if let Some(dropped) = dropped {
         not_kept(&mut output, dropped);
     }
+    if !imported.counted {
+        output.warnings.push(UNCOUNTED.into());
+    }
     output.warnings.push(
         "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks, Gates or which reviews were sent".into(),
     );
@@ -889,6 +892,9 @@ fn read(file: &str) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 
+/// Said of an export whose header does not count what it holds.
+const UNCOUNTED: &str = "this export was made by a tm that did not record how much it holds, so tm cannot tell whether the file was cut short";
+
 fn output(restored: &Restored, created: bool, dry_run: bool) -> Output {
     let Restored { workspace, ops, .. } = *restored;
     let ops_word = if ops == 1 { "operation" } else { "operations" };
@@ -921,6 +927,15 @@ fn output(restored: &Restored, created: bool, dry_run: bool) -> Output {
         "dry_run": dry_run,
     });
     let mut output = Output::new(text, data);
+    if newer > 0 {
+        output.warnings.push(
+            "the Workspace was not taken back to this export; tm import never removes newer operations".into(),
+        );
+    }
+    // One holding all the store does cannot be missing any.
+    if !restored.counted && (newer > 0 || !restored.already_held) {
+        output.warnings.push(UNCOUNTED.into());
+    }
     if !restored.already_held && !dry_run {
         output.warnings.push(format!(
             "Workspace {workspace} now lives on this machine too; until sync, stop using tm for it on the machine this export came from, or both will give out the same next Keys"
@@ -937,6 +952,7 @@ mod tests {
     fn a_records_import_names_every_batch_it_wrote() {
         let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
         let imported = RecordsImported {
+            counted: true,
             projects: Vec::new(),
             shortlists: Vec::new(),
             memories: Vec::new(),
@@ -1018,6 +1034,7 @@ mod tests {
             memories: Vec::new(),
             findings: Vec::new(),
             records: Vec::new(),
+            counted: true,
         };
         let text = records_output(&imported, None, false, &BTreeMap::new(), "jace").text;
         for line in [

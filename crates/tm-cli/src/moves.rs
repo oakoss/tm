@@ -210,7 +210,7 @@ pub(crate) fn write(here: &mut Here, args: &Move) -> Result<(Output, Vec<String>
     };
     let mut shown = show::render(here, id)?;
     shown.text = lines(&here.store, &view, &ops)?;
-    let shown = follow::report(&here.store, shown, starts, id)?;
+    let shown = follow::report(&here.store, shown, starts, id);
     let output = here.undoable(shown, ops[0].op_id, &identity.actor)?;
     Ok((output, identity.warnings))
 }

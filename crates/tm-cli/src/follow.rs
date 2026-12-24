@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use tm_core::scheme::{Category, MoveGap, Scheme};
+use tm_core::violation;
 use tm_store::{IssueView, ParentOutcome, ParentStart, Store, StoreError};
 use uuid::Uuid;
 
@@ -15,13 +16,14 @@ use crate::output::{Output, printable};
 
 /// `output` with the parents `starts` moved or left, and the move `child`'s
 /// parent may want now: closing it when `child` finished its last open child,
-/// or reopening it when `child` is open under a finished parent.
+/// or reopening it when `child` is open under a finished parent. The write has
+/// landed, so a read that fails here only warns.
 pub(crate) fn report(
     store: &Store,
     mut output: Output,
     starts: Vec<ParentStart>,
     child: Uuid,
-) -> Result<Output, StoreError> {
+) -> Output {
     let mut started = Vec::new();
     for start in starts {
         let name = tm_store::shown_key(start.key.as_deref(), start.id);
@@ -49,33 +51,41 @@ pub(crate) fn report(
                 to,
                 fields,
                 unfilled,
-            } => {
-                let scheme = store.scheme_of(start.id)?;
-                let short = crate::fields::Lacking::with(&scheme, &fields, unfilled);
-                let fix = ["tm", "edit", name.as_str()]
-                    .map(crate::fields::quoted)
-                    .into_iter()
-                    .chain(short.placeholders());
-                format!(
-                    "{} requires {}; {}",
-                    printable(&to),
-                    short.named(),
-                    fix.collect::<Vec<_>>().join(" ")
-                )
-            }
+            } => match store.scheme_of(start.id) {
+                Ok(scheme) => {
+                    let short = crate::fields::Lacking::with(&scheme, &fields, unfilled);
+                    let fix = ["tm", "edit", name.as_str()]
+                        .map(crate::fields::quoted)
+                        .into_iter()
+                        .chain(short.placeholders());
+                    format!(
+                        "{} requires {}; {}",
+                        printable(&to),
+                        short.named(),
+                        fix.collect::<Vec<_>>().join(" ")
+                    )
+                }
+                Err(err) => format!("{} requires fields it lacks ({err})", printable(&to)),
+            },
         };
         output
             .warnings
             .push(format!("{name} was not started: {why}"));
     }
     let mut commands = Vec::new();
-    if let Some((message, next)) = next(store, child, &mut output.warnings)? {
-        let _ = writeln!(output.text, "{message}");
-        commands = next;
+    match next(store, child, &mut output.warnings) {
+        Ok(Some((message, next))) => {
+            let _ = writeln!(output.text, "{message}");
+            commands = next;
+        }
+        Ok(None) => {}
+        Err(err) => output.warnings.push(format!(
+            "this was written, but whether its parent should move is unknown: {err}"
+        )),
     }
     output.data["started"] = json!(started);
     output.data["next"] = json!(commands);
-    Ok(output)
+    output
 }
 
 /// The suggested move and its command, followed by the one that takes `child`
@@ -136,7 +146,11 @@ pub(crate) fn next(
     let mut commands = vec![command];
     // Not offered where the Scheme requires a parent.
     let scheme = store.schemes().of(child.project);
-    if child.judged(scheme, Some("parent")).len() <= child.judged(scheme, None).len() {
+    let (before, after) = (
+        child.judged(scheme, None),
+        child.judged(scheme, Some("parent")),
+    );
+    if violation::added(&before, after).is_empty() {
         let leave = format!("tm edit {name} --no-parent");
         let _ = write!(message, "\n  or take {name} out of it with: {leave}");
         commands.push(leave);

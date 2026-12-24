@@ -37,6 +37,12 @@ struct Header {
     op_format: u16,
     workspace: Uuid,
     exported_ms: i64,
+    /// How many operations and Issue records follow, so a file cut short is
+    /// refused; `None` from a tm that did not count them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ops: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issues: Option<usize>,
 }
 
 /// For a reader and a record import; restore takes Projects from their
@@ -127,6 +133,9 @@ pub struct Restored {
     pub already_held: bool,
     /// Operations the store holds beyond an export it already held.
     pub newer: usize,
+    /// Whether the file says how many operations it should hold; one that
+    /// does not may have been cut short.
+    pub counted: bool,
     pub unapplied: usize,
 }
 
@@ -142,12 +151,18 @@ impl Store {
             let workspace = store
                 .workspace_id()?
                 .ok_or_else(|| StoreError::Corrupt("the store records no Workspace".into()))?;
+            let ops: i64 =
+                (store.conn).query_row("SELECT count(*) FROM ops", [], |row| row.get(0))?;
+            let issues = issue_records(&store.conn, &store.schemes)?;
+            let count = issues.len();
             let header = Record::Header(Header {
                 format: FORMAT.into(),
                 version: VERSION,
                 op_format: CURRENT_VERSION,
                 workspace,
                 exported_ms,
+                ops: usize::try_from(ops).ok(),
+                issues: Some(count),
             });
             write_line(out, &header)?;
             let projects = projects(&store.conn)?;
@@ -167,8 +182,6 @@ impl Store {
                 write_line(out, &Record::Op(Box::new(op_record(row)?)))?;
                 ops += 1;
             }
-            let issues = issue_records(&store.conn, &store.schemes)?;
-            let count = issues.len();
             for issue in issues {
                 write_line(out, &Record::Issue(Box::new(issue)))?;
             }
@@ -187,14 +200,16 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::InvalidExport`] for a file that is not a tm export or an
-    /// operation whose hash does not match, [`StoreError::ExportFormat`] for
+    /// [`StoreError::InvalidExport`] for a file that is not a tm export or was
+    /// cut short, or an operation whose hash does not match,
+    /// [`StoreError::ExportFormat`] for
     /// one of another operation format, [`StoreError::WorkspaceMismatch`] when
     /// it holds another Workspace, [`StoreError::WorkspaceNotEmpty`] when this
     /// store holds operations but lacks some of these, or as
     /// [`Store::rebuild`].
     pub fn restore(&mut self, input: &mut dyn BufRead) -> Result<Restored, StoreError> {
         let (header, ops) = parse(input)?;
+        let counted = header.ops.is_some();
         let workspace = self
             .workspace_id()?
             .ok_or_else(|| StoreError::Corrupt("the store records no Workspace".into()))?;
@@ -225,6 +240,7 @@ impl Store {
                 newer: usize::try_from(held)
                     .unwrap_or_default()
                     .saturating_sub(ops.len()),
+                counted,
                 unapplied: 0,
             });
         }
@@ -252,6 +268,7 @@ impl Store {
             ops: ops.len(),
             already_held: false,
             newer: 0,
+            counted,
             unapplied,
         })
     }
@@ -394,6 +411,13 @@ fn parse(input: &mut dyn BufRead) -> Result<(Header, Vec<(usize, OpRecord)>), St
         }
     }
     let header = header.ok_or_else(|| invalid(0, "the file is empty".into()))?;
+    if let Some(said) = header.ops.filter(|said| *said != ops.len()) {
+        let held = ops.len();
+        let reason = format!(
+            "the header says {said} operations and the file holds {held}; it was cut short or edited"
+        );
+        return Err(invalid(1, reason));
+    }
     Ok((header, ops))
 }
 

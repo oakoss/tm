@@ -398,6 +398,12 @@ fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
     );
     let undone = setup(&["--undo"]);
     assert!(!undone.contains("Commit"), "{undone}");
+
+    // Tracked, the file is committed whatever .gitignore says.
+    fs::create_dir_all(repo.join(".codex")).unwrap();
+    fs::write(repo.join(".codex/hooks.json"), "{}\n").unwrap();
+    crate::support::git(&scratch, &repo, &["add", "--force", ".codex/hooks.json"]);
+    assert!(setup(&[]).ends_with("Commit .codex/hooks.json\n"));
 }
 
 #[test]

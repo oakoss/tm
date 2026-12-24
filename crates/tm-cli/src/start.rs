@@ -217,7 +217,7 @@ pub(crate) fn report(
     shown.data["branch"] = json!(branch);
     shown.warnings.extend(begun.warnings);
     shown.warnings.extend(guess_failed);
-    let shown = follow::report(&here.store, shown, begun.starts, id)?;
+    let shown = follow::report(&here.store, shown, begun.starts, id);
     match ops.first() {
         Some(op) => here.undoable(shown, op.op_id, actor),
         None => Ok(shown),

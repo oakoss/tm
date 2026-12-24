@@ -66,6 +66,9 @@ pub struct RecordsImported {
     /// Each Finding a project line holds, as the import found or added it.
     pub findings: Vec<ExportedFindingOutcome>,
     pub records: Vec<RecordOutcome>,
+    /// False for a tm export whose header does not count what it holds, which
+    /// may have been cut short.
+    pub counted: bool,
 }
 
 /// What an import did with one record.
@@ -118,6 +121,8 @@ pub(crate) struct ProjectLine {
 pub(crate) struct Parsed {
     pub(crate) projects: Vec<(usize, ProjectLine)>,
     pub(crate) issues: Vec<(usize, IssueRecord)>,
+    /// As [`RecordsImported::counted`].
+    pub(crate) counted: bool,
 }
 
 impl Parsed {
@@ -125,6 +130,7 @@ impl Parsed {
         Self {
             projects: Vec::new(),
             issues,
+            counted: true,
         }
     }
 }
@@ -320,6 +326,7 @@ impl Store {
             memories,
             findings,
             records,
+            counted: parsed.counted,
         })
     }
 
@@ -551,8 +558,11 @@ fn parse(input: &mut dyn BufRead) -> Result<Parsed, StoreError> {
     let mut parsed = Parsed {
         projects: Vec::new(),
         issues: Vec::new(),
+        counted: true,
     };
     let mut sources: HashMap<String, usize> = HashMap::new();
+    let mut ops: u64 = 0;
+    let mut counted = None;
     for (index, text) in input.lines().enumerate() {
         let line = index + 1;
         let text = text.map_err(StoreError::Io)?;
@@ -576,10 +586,12 @@ fn parse(input: &mut dyn BufRead) -> Result<Parsed, StoreError> {
                         format!("this is not a {FORMAT} version {VERSION} file"),
                     ));
                 }
+                counted = (value["ops"].as_u64()).zip(value["issues"].as_u64());
+                parsed.counted = counted.is_some();
             }
             "header" => return Err(invalid(line, "a header after the first line".into())),
             // Another operation format's lines need not parse as this one's.
-            "op" => {}
+            "op" => ops += 1,
             "project" => {
                 let project: ProjectLine = serde_json::from_value(value).map_err(unfit)?;
                 parsed.projects.push((line, project));
@@ -615,6 +627,14 @@ fn parse(input: &mut dyn BufRead) -> Result<Parsed, StoreError> {
             }
             other => return Err(invalid(line, format!("{other:?} is not a record type"))),
         }
+    }
+    let held = (ops, u64::try_from(parsed.issues.len()).unwrap_or(u64::MAX));
+    if let Some(said) = counted.filter(|said| *said != held) {
+        let reason = format!(
+            "the header says {} operations and {} Issues, and the file holds {} and {}; it was cut short or edited, and without its header line it imports as it is",
+            said.0, said.1, held.0, held.1
+        );
+        return Err(invalid(1, reason));
     }
     Ok(parsed)
 }
