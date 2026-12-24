@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::json;
 use tm_core::finding::{Finding, Set, State};
+use tm_core::op::check_name;
 use tm_core::{Actor, Change, ProjectId};
 use uuid::Uuid;
 
@@ -115,8 +116,8 @@ impl Store {
 }
 
 /// Refuses a project line's Finding that cannot be imported, before anything
-/// is written: a source that is no `tm:` id or is named twice, a field a
-/// Finding may not hold, or a time that is none.
+/// is written: a source that is no `tm:` id or is named twice, a name or
+/// field a Finding may not hold, or a time that is none.
 pub(crate) fn check_exported_findings(parsed: &Parsed, now: WallTime) -> Result<(), StoreError> {
     let mut sources = BTreeSet::new();
     for (line, project) in &parsed.projects {
@@ -133,8 +134,14 @@ pub(crate) fn check_exported_findings(parsed: &Parsed, now: WallTime) -> Result<
             if !sources.insert(id) {
                 return Err(invalid("is named twice".into()));
             }
-            if record.added_by.trim().is_empty() {
-                return Err(invalid("names nobody as adding it".into()));
+            for (field, name) in [
+                ("added_by", Some(&record.added_by)),
+                ("added_for", record.added_for.as_ref()),
+                ("settled_by", record.settled_by.as_ref()),
+                ("settled_for", record.settled_for.as_ref()),
+            ] {
+                let Some(name) = name else { continue };
+                check_name(field, name).map_err(|err| invalid(err.to_string()))?;
             }
             (record.finding.check())
                 .and_then(|()| record.state.check())

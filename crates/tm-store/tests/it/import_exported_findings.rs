@@ -357,7 +357,7 @@ fn a_finding_no_store_can_hold_is_refused_before_anything_is_written() {
     let out = exported(&store);
     let mut here = open(&other.db(), &clock);
     let before = ops(&here);
-    let cases: [(&str, Edit); 8] = [
+    let cases: [(&str, Edit); 11] = [
         ("names no tm id", |held| held[0]["source"] = json!("x:1")),
         ("is named twice", |held| held.push(held[0].clone())),
         ("is named twice", |held| {
@@ -366,7 +366,10 @@ fn a_finding_no_store_can_hold_is_refused_before_anything_is_written() {
             again["source"] = json!(format!("tm:{id}"));
             held.push(again);
         }),
-        ("names nobody", |held| held[0]["added_by"] = json!(" ")),
+        ("added_by", |held| held[0]["added_by"] = json!(" ")),
+        ("added_for", |held| held[0]["added_for"] = json!("a\u{7}")),
+        ("settled_by", |held| held[0]["settled_by"] = json!("a\u{7}")),
+        ("settled_for", |held| held[0]["settled_for"] = json!("")),
         ("path", |held| {
             held[0]["finding"]["places"][0]["path"] = json!("../a.rs");
         }),

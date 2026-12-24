@@ -879,7 +879,12 @@ impl Op {
     }
 }
 
-fn check_name(field: &'static str, name: &str) -> Result<(), OpError> {
+/// What an operation's names hold to: not blank, and no control character.
+///
+/// # Errors
+///
+/// [`OpError::InvalidName`], naming `field`.
+pub fn check_name(field: &'static str, name: &str) -> Result<(), OpError> {
     let reason = if name.trim().is_empty() {
         "is blank"
     } else if name.chars().any(char::is_control) {
