@@ -14,6 +14,7 @@ mod family;
 mod finding;
 mod history;
 mod import;
+mod import_exported_findings;
 mod import_findings;
 mod import_list;
 mod import_memory;
@@ -77,6 +78,7 @@ pub use family::{Lineage, ParentOutcome, ParentStart};
 pub use finding::{Added, FindingView};
 pub use history::HistoryEntry;
 pub use import::{Conflict, RecordOutcome, RecordsImported};
+pub use import_exported_findings::ExportedFindingOutcome;
 pub use import_findings::{
     FindingOutcome, FindingRecord, ImportedFinding, ReviewImported, ReviewRecord,
 };
@@ -92,8 +94,8 @@ pub use read::{
 };
 pub use ready::{Queue, Ready, Snoozed};
 pub use record::{
-    CheckRecord, CommentRecord, IssueRecord, LinkRecord, ListRecord, MemberRecord, MemoryRecord,
-    list_source, tm_source,
+    CheckRecord, CommentRecord, ExportedFinding, IssueRecord, LinkRecord, ListRecord, MemberRecord,
+    MemoryRecord, list_source, tm_source,
 };
 pub use schemes::Schemes;
 pub use session::{RecentSession, SessionPlace, SessionWork};

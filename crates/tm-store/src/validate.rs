@@ -171,6 +171,7 @@ pub(crate) fn check(
         | Change::MemorySource
         | Change::AddFinding { .. }
         | Change::SetFinding { .. }
+        | Change::FindingSource
         | Change::MarkReview { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {

@@ -15,7 +15,7 @@ use tm_core::{Hlc, Op, OpError, ProjectId};
 use uuid::Uuid;
 
 use crate::apply::{project_from, rust_int, sql_int, uuid_from};
-use crate::record::{IssueRecord, ListRecord, MemoryRecord, issue_records};
+use crate::record::{ExportedFinding, IssueRecord, ListRecord, MemoryRecord, issue_records};
 use crate::{Store, StoreError, rebuild_in};
 
 pub(crate) const FORMAT: &str = "tm-export";
@@ -51,6 +51,8 @@ struct ProjectRecord {
     shortlists: Vec<ListRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     memories: Vec<MemoryRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    findings: Vec<ExportedFinding>,
 }
 
 /// Every logged column but the local `seq`.
@@ -296,6 +298,7 @@ fn projects(conn: &rusqlite::Connection) -> Result<Vec<Record>, StoreError> {
                 .collect::<Result<Vec<_>, _>>()?;
             let shortlists = crate::record::lists(conn, &id)?;
             let memories = crate::record::memories(conn, &id)?;
+            let findings = crate::record::findings(conn, &id)?;
             Ok(Record::Project(ProjectRecord {
                 id: project_from(&id)?,
                 key,
@@ -303,6 +306,7 @@ fn projects(conn: &rusqlite::Connection) -> Result<Vec<Record>, StoreError> {
                 name,
                 shortlists,
                 memories,
+                findings,
             }))
         })
         .collect()

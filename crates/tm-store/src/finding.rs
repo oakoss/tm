@@ -22,8 +22,10 @@ pub struct FindingView {
     pub added_by: String,
     pub added_for: Option<String>,
     pub added_ms: i64,
-    /// Who settled it, and when; none while it is open.
+    /// Who settled it, the human an Agent settled it for, and when; none
+    /// while it is open.
     pub settled_by: Option<String>,
+    pub settled_for: Option<String>,
     pub settled_ms: Option<i64>,
 }
 
@@ -222,8 +224,8 @@ fn invalid((field, reason): Refusal) -> StoreError {
     }
 }
 
-const COLUMNS: &str =
-    "id, project, content, state, removed, added_by, added_for, added_ms, settled_by, settled_ms";
+const COLUMNS: &str = "id, project, content, state, removed, added_by, added_for, added_ms,
+     settled_by, settled_for, settled_ms";
 
 /// A `findings` row as selected in [`COLUMNS`] order, before it is parsed.
 struct Row {
@@ -233,7 +235,7 @@ struct Row {
     state: String,
     removed: bool,
     added: (String, Option<String>, i64),
-    settled: (Option<String>, Option<i64>),
+    settled: (Option<String>, Option<String>, Option<i64>),
 }
 
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
@@ -244,7 +246,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         state: row.get(3)?,
         removed: row.get(4)?,
         added: (row.get(5)?, row.get(6)?, row.get(7)?),
-        settled: (row.get(8)?, row.get(9)?),
+        settled: (row.get(8)?, row.get(9)?, row.get(10)?),
     })
 }
 
@@ -252,8 +254,8 @@ fn finish(row: Row) -> Result<FindingView, StoreError> {
     let corrupt = |err| StoreError::Corrupt(format!("a Finding: {err}"));
     let (added_by, added_for, added_ms) = row.added;
     let state = serde_json::from_str(&row.state).map_err(corrupt)?;
-    let (settled_by, settled_ms) = match state {
-        State::Open => (None, None),
+    let (settled_by, settled_for, settled_ms) = match state {
+        State::Open => (None, None, None),
         _ => row.settled,
     };
     Ok(FindingView {
@@ -266,6 +268,7 @@ fn finish(row: Row) -> Result<FindingView, StoreError> {
         added_for,
         added_ms,
         settled_by,
+        settled_for,
         settled_ms,
     })
 }
@@ -336,7 +339,8 @@ pub(crate) fn apply(
             )?;
             return Ok(());
         }
-        Change::SetFinding { set } => set,
+        Change::SetFinding { set } => Some(set),
+        Change::FindingSource => None,
         _ => unreachable!("only Finding kinds reach here"),
     };
     Versions::Finding.owned(tx, op, StoreError::UnknownFinding(op.subject), |expected| {
@@ -346,6 +350,8 @@ pub(crate) fn apply(
             found: op.project,
         }
     })?;
+    // Its source is on the operation, which every reader looks up there.
+    let Some(set) = set else { return Ok(()) };
     let field = set.field();
     if !wins_in(tx, Versions::Finding, op.subject, field, "", version)? {
         return Ok(());
@@ -360,8 +366,15 @@ pub(crate) fn apply(
     )?;
     match set {
         Set::State(state) => tx.execute(
-            "UPDATE findings SET state = ?2, settled_by = ?3, settled_ms = ?4 WHERE id = ?1",
-            params![op.subject.as_bytes(), json(state)?, op.actor, op.utc_ms],
+            "UPDATE findings SET state = ?2, settled_by = ?3, settled_for = ?4, settled_ms = ?5
+             WHERE id = ?1",
+            params![
+                op.subject.as_bytes(),
+                json(state)?,
+                op.actor,
+                op.on_behalf_of,
+                op.utc_ms
+            ],
         )?,
         Set::Removed(removed) => tx.execute(
             "UPDATE findings SET removed = ?2 WHERE id = ?1",
@@ -432,6 +445,9 @@ pub(crate) fn check(
             if Versions::Finding.project_of(tx, id)?.is_some() {
                 return Err(StoreError::DuplicateFinding(id));
             }
+        }
+        Change::FindingSource => {
+            held(tx, id)?;
         }
         Change::SetFinding {
             set: Set::Removed(_),

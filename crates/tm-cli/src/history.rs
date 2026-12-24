@@ -391,6 +391,7 @@ fn describe(
         | Change::MemorySource
         | Change::AddFinding { .. }
         | Change::SetFinding { .. }
+        | Change::FindingSource
         | Change::MarkReview { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => check_line(entry.op_id, &entry.change),

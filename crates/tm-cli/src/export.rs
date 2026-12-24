@@ -388,6 +388,9 @@ pub(crate) fn import_records(
         for memory in &mut imported.memories {
             memory.batches.clear();
         }
+        for finding in &mut imported.findings {
+            finding.batches.clear();
+        }
         ((imported, dropped), BTreeMap::new())
     } else {
         let mut here = here::open()?;
@@ -424,7 +427,8 @@ pub(crate) fn undo_states(
     let records = imported.records.iter().flat_map(|record| &record.batches);
     let lists = imported.shortlists.iter().flat_map(|list| &list.batches);
     let memories = imported.memories.iter().flat_map(|memory| &memory.batches);
-    for batch in records.chain(lists).chain(memories) {
+    let findings = imported.findings.iter().flat_map(|held| &held.batches);
+    for batch in records.chain(lists).chain(memories).chain(findings) {
         if undo.contains_key(batch) {
             continue;
         }
@@ -507,12 +511,18 @@ pub(crate) fn records_output(
             batch_line(&mut text, &memory.source, *batch, undo, runner);
         }
     }
+    for finding in &imported.findings {
+        for batch in &finding.batches {
+            batch_line(&mut text, &finding.source, *batch, undo, runner);
+        }
+    }
     let create = if dry_run { "would create" } else { "created" };
     for key in &imported.projects {
         let _ = writeln!(text, "{create} Project {}", output::printable(key));
     }
     lists_text(&mut text, imported, dry_run);
     memories_text(&mut text, imported, dry_run);
+    exported_findings_text(&mut text, imported, dry_run);
     for record in &imported.records {
         let source = output::printable(&record.source);
         for conflict in &record.conflicts {
@@ -530,6 +540,7 @@ pub(crate) fn records_output(
         "projects": imported.projects,
         "shortlists": imported.shortlists,
         "memories": imported.memories,
+        "findings": imported.findings,
         "records": imported.records,
         "created": created,
         "updated": updated,
@@ -541,7 +552,7 @@ pub(crate) fn records_output(
         not_kept(&mut output, dropped);
     }
     output.warnings.push(
-        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, Findings, retracted comments or removed Checks".into(),
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent".into(),
     );
     output
 }
@@ -642,6 +653,36 @@ fn memories_text(text: &mut String, imported: &RecordsImported, dry_run: bool) {
             let _ = writeln!(text, "{how} memory {key} ({source})");
         }
         for conflict in &memory.conflicts {
+            conflict_line(text, &source, conflict, dry_run);
+        }
+    }
+}
+
+/// How many of the project lines' Findings the import added, settled anew or
+/// left, then each state it kept over the source's.
+fn exported_findings_text(text: &mut String, imported: &RecordsImported, dry_run: bool) {
+    let findings = &imported.findings;
+    if findings.is_empty() {
+        return;
+    }
+    let added = findings.iter().filter(|held| held.created).count();
+    let removed = findings.iter().filter(|held| held.removed).count();
+    let updated = (findings.iter())
+        .filter(|held| !held.created && !held.written.is_empty())
+        .count();
+    let unchanged = findings.len() - added - updated - removed;
+    let would = if dry_run { "would be " } else { "" };
+    let _ = write!(
+        text,
+        "Findings: {added} {would}added, {updated} {would}updated, {unchanged} unchanged"
+    );
+    if removed > 0 {
+        let _ = write!(text, ", {removed} removed here and left so");
+    }
+    text.push('\n');
+    for held in findings {
+        let source = output::printable(&held.source);
+        for conflict in &held.conflicts {
             conflict_line(text, &source, conflict, dry_run);
         }
     }
@@ -889,6 +930,7 @@ mod tests {
             projects: Vec::new(),
             shortlists: Vec::new(),
             memories: Vec::new(),
+            findings: Vec::new(),
             records: vec![RecordOutcome {
                 line: 1,
                 source: "beads:a".into(),
@@ -964,6 +1006,7 @@ mod tests {
                 list("x:gone", false, true),
             ],
             memories: Vec::new(),
+            findings: Vec::new(),
             records: Vec::new(),
         };
         let text = records_output(&imported, None, false, &BTreeMap::new(), "jace").text;

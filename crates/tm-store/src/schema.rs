@@ -3,7 +3,7 @@
 
 /// Stamped into `PRAGMA user_version`; a store with a different value is
 /// rebuilt on open.
-pub(crate) const PROJECTION_VERSION: i64 = 33;
+pub(crate) const PROJECTION_VERSION: i64 = 34;
 
 /// Format of the log tables; a binary refuses a store with a higher one.
 /// Until tm v1 is released the log changes in place (ADR 0010).
@@ -504,6 +504,7 @@ CREATE TABLE findings (
   added_for TEXT,
   added_ms INTEGER NOT NULL DEFAULT 0,
   settled_by TEXT,
+  settled_for TEXT,
   settled_ms INTEGER
 ) STRICT;
 

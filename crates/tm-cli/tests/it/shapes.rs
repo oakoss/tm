@@ -569,6 +569,7 @@ fn import_records_answers_in_a_fixed_shape() {
       "data": {
         "created": 1,
         "dry_run": false,
+        "findings": [],
         "memories": [],
         "projects": [],
         "records": [
@@ -598,7 +599,7 @@ fn import_records_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, Findings, retracted comments or removed Checks"
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent"
       ]
     }
     "#);
@@ -629,6 +630,7 @@ fn import_from_beads_answers_in_a_fixed_shape() {
           "started_at": 1
         },
         "dry_run": false,
+        "findings": [],
         "memories": [],
         "projects": [],
         "records": [
@@ -657,7 +659,7 @@ fn import_from_beads_answers_in_a_fixed_shape() {
       },
       "schema_version": 1,
       "warnings": [
-        "a record import keeps each Issue's current state, comments and Checks, not its history, operation ids, Findings, retracted comments or removed Checks"
+        "a record import keeps each Issue's current state, comments, Checks and Findings, not its history, operation ids, retracted comments, removed Checks or which reviews were sent"
       ]
     }
     "#);

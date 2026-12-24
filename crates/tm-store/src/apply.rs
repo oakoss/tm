@@ -141,6 +141,7 @@ pub(crate) fn apply(
         | Change::MemorySource
         | Change::AddFinding { .. }
         | Change::SetFinding { .. }
+        | Change::FindingSource
         | Change::MarkReview { .. }
         | Change::SetName { .. }
         | Change::SetRead { .. } => {

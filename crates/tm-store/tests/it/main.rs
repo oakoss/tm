@@ -16,6 +16,7 @@ mod guards;
 mod handoffs;
 mod history;
 mod import;
+mod import_exported_findings;
 mod import_lists;
 mod links;
 mod members;
