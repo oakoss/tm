@@ -101,10 +101,12 @@ fn list(here: &Here, asked: &List, json: bool) -> Result<Output, CliError> {
 /// Key or import id gives that one first, whatever its Status.
 fn matching(here: &Here, asked: &List) -> Result<Vec<Uuid>, CliError> {
     let filter = asked.filter.join(" ");
-    let mut ids = here.store.issues_named(filter.trim())?;
+    let word = filter.trim();
+    let quoted = (word.strip_prefix('"')).and_then(|rest| rest.strip_suffix('"'));
+    let mut ids = here.store.issues_named(quoted.unwrap_or(word))?;
     match find(here, &open_unless_named(&filter, asked.all)) {
         // A term that is also some Issue's whole source stays a term.
-        Ok(found) if filter.contains(':') => Ok(found),
+        Ok(found) if quoted.is_none() && word.contains(':') => Ok(found),
         Ok(found) => {
             let named = ids.len();
             for id in found {

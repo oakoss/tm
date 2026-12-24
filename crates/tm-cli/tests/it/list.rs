@@ -448,7 +448,7 @@ fn a_key_or_an_id_from_before_an_import_finds_its_issue() {
     assert!(claimed.status.success(), "{claimed:?}");
     let many = ["w"; 600].join(",") + ",ui-xvc,tm-1";
 
-    let cases: [(&[&str], &[&str]); 18] = [
+    let cases: [(&[&str], &[&str]); 21] = [
         // The Issue itself, though finished, then what mentions it.
         (&["ui-9re.5"], &["TM-1", "TM-2"]),
         (&["UI-9RE.5"], &["TM-1", "TM-2"]),
@@ -471,6 +471,9 @@ fn a_key_or_an_id_from_before_an_import_finds_its_issue() {
         ),
         (&["--path", "src", "beads:ui-xvc"], &["TM-2"]),
         (&["--path", "docs", "ui-xvc"], &[]),
+        (&["\"ui-9re.5\""], &["TM-1", "TM-2"]),
+        (&["\"beads:ui-9re.5\""], &["TM-1"]),
+        (&["\"status:todo\""], &["TM-3"]),
     ];
     for (args, found) in cases {
         let (ok, doc) = list(&scratch, &repo, args);
