@@ -177,14 +177,34 @@ impl Store {
     ///
     /// As [`Store::findings`].
     pub fn issue_findings(&self, issue: Uuid) -> Result<Vec<FindingView>, StoreError> {
-        self.read(|store| {
-            let mut stmt = store.conn.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM findings WHERE issue_id = ?1 AND removed = 0
-                 ORDER BY created_hlc DESC, id DESC"
-            ))?;
-            let rows = stmt.query_map([issue.as_bytes()], row)?;
-            rows.map(|finding| finish(finding?)).collect()
-        })
+        self.read(|store| matching(&store.conn, "issue_id = ?1", [issue.as_bytes()]))
+    }
+
+    /// The Findings deferred to `issue`, which carries them, the newest first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::findings`].
+    pub fn carried_findings(&self, issue: Uuid) -> Result<Vec<FindingView>, StoreError> {
+        let state = json(&State::Deferred { issue })?;
+        self.read(|store| matching(&store.conn, "state = ?1", [state]))
+    }
+
+    /// The Findings in any of `projects`, or only the open ones, the newest
+    /// first whichever Project each is in.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::findings`].
+    pub fn findings_in(
+        &self,
+        projects: &[ProjectId],
+        only_open: bool,
+    ) -> Result<Vec<FindingView>, StoreError> {
+        let ids: Vec<String> = projects.iter().map(ProjectId::to_string).collect();
+        let (ids, open) = (json(&ids)?, json(&State::Open)?);
+        let which = "project IN (SELECT value FROM json_each(?1)) AND (state = ?2 OR NOT ?3)";
+        self.read(|store| matching(&store.conn, which, params![ids, open, only_open]))
     }
 }
 
@@ -269,11 +289,21 @@ fn held(conn: &Connection, id: Uuid) -> Result<FindingView, StoreError> {
 }
 
 pub(crate) fn live(conn: &Connection, project: ProjectId) -> Result<Vec<FindingView>, StoreError> {
+    matching(conn, "project = ?1", [project.to_string()])
+}
+
+/// The Findings `which`, an SQL condition over `given`, picks, less those an
+/// undo removed, the newest first.
+fn matching(
+    conn: &Connection,
+    which: &str,
+    given: impl rusqlite::Params,
+) -> Result<Vec<FindingView>, StoreError> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {COLUMNS} FROM findings WHERE project = ?1 AND removed = 0
+        "SELECT {COLUMNS} FROM findings WHERE {which} AND removed = 0
          ORDER BY created_hlc DESC, id DESC"
     ))?;
-    let rows = stmt.query_map([project.to_string()], row)?;
+    let rows = stmt.query_map(given, row)?;
     rows.map(|finding| finish(finding?)).collect()
 }
 

@@ -220,22 +220,8 @@ enum Command {
     /// A filter naming status, category or archived reaches finished ones
     /// too. `tm search` is the same command.
     #[command(alias = "search")]
-    List {
-        /// A filter such as `status:todo priority:high -labels:bug`,
-        /// `is:blocked`, `no:parent`, or words to search for (`login timeout`).
-        filter: Vec<String>,
-        /// Show at most this many.
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Every Status, done and cancelled included, rather than only the
-        /// open work.
-        #[arg(long)]
-        all: bool,
-        /// List again each time another process writes or a held Claim
-        /// lapses, until interrupted.
-        #[arg(long)]
-        watch: bool,
-    },
+    List(list::List),
+
     /// List the work that can start now, most urgent first.
     ///
     /// Unclaimed todo Issues that no open Issue blocks, no Gate holds and no
@@ -793,12 +779,7 @@ fn main() -> ExitCode {
         scheme_seen::read_by_someone();
     }
     match cli.command {
-        Some(Command::List {
-            filter,
-            limit,
-            all,
-            watch: true,
-        }) => watch::run(json, || list::run(&filter, limit, all, json)),
+        Some(Command::List(args)) if args.watch => watch::run(json, || list::run(&args, json)),
         Some(Command::Ready { limit, watch: true }) => watch::run(json, || ready::run(limit, json)),
         Some(Command::Claims { watch: true }) => watch::run(json, claim::list),
         Some(Command::Tui) => tui::run(json),
@@ -866,9 +847,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Edit(args)) => edit::run(&args),
         Some(Command::Link { words }) => link::run(&words, true),
         Some(Command::Unlink { words }) => link::run(&words, false),
-        Some(Command::List {
-            filter, limit, all, ..
-        }) => list::run(&filter, limit, all, json),
+        Some(Command::List(args)) => list::run(&args, json),
         Some(Command::Move(args)) => moves::run(&args),
         Some(Command::Prime) => prime::run(json),
         Some(Command::Guide) => Ok(guide::run()),
@@ -916,7 +895,7 @@ fn someone_reads(command: Option<&Command>) -> bool {
         Some(
             Command::Heartbeat { .. }
                 | Command::Tui
-                | Command::List { watch: true, .. }
+                | Command::List(list::List { watch: true, .. })
                 | Command::Ready { watch: true, .. }
                 | Command::Claims { watch: true }
         )

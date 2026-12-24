@@ -11,6 +11,7 @@ mod defer;
 mod edit;
 mod export;
 mod finding;
+mod findings_by_file;
 mod follow;
 mod gate;
 mod guide;

@@ -41,13 +41,35 @@ pub fn normalize(path: &str) -> Result<String, &'static str> {
 pub fn covers(pattern: &str, path: &str) -> bool {
     let pattern: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();
-    let part = |pattern: &&str, part: &&str| {
-        let pattern: Vec<char> = pattern.chars().collect();
-        let part: Vec<char> = part.chars().collect();
-        wild(&pattern, &part, |c| *c == '*', |p, c| *p == '?' || p == c)
-    };
-    wild(&pattern, &path, |part| *part == "**", part)
+    wild(&pattern, &path, |part| *part == "**", part_matches)
         || (!pattern.iter().any(|part| part.contains(['*', '?'])) && path.starts_with(&pattern))
+}
+
+/// Whether `pattern` can cover a file somewhere under the directory `dir`, or
+/// covers `dir` itself.
+#[must_use]
+pub fn reaches(pattern: &str, dir: &str) -> bool {
+    let whole: Vec<&str> = pattern.split('/').collect();
+    let dir: Vec<&str> = dir.split('/').collect();
+    // Its leading parts match the directory, and what is left, or a `**` in
+    // them, the file below.
+    (1..=whole.len()).any(|taken| {
+        let leading = whole[..taken].join("/");
+        let below = taken < whole.len() || whole[taken - 1] == "**";
+        below && covers_parts(&leading, &dir)
+    }) || covers(pattern, &dir.join("/"))
+}
+
+/// [`covers`] by the wildcards alone, part by part.
+fn covers_parts(pattern: &str, path: &[&str]) -> bool {
+    let pattern: Vec<&str> = pattern.split('/').collect();
+    wild(&pattern, path, |part| *part == "**", part_matches)
+}
+
+fn part_matches(pattern: &&str, part: &&str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let part: Vec<char> = part.chars().collect();
+    wild(&pattern, &part, |c| *c == '*', |p, c| *p == '?' || p == c)
 }
 
 /// Whether `text` matches `pattern`, where a `star` element matches any run
@@ -158,5 +180,30 @@ mod tests {
         }
         assert!(normalize(&"a".repeat(257)).is_err());
         assert!(normalize(&"a".repeat(256)).is_ok());
+    }
+
+    #[test]
+    fn a_pattern_reaches_a_directory_it_can_cover_a_file_under() {
+        for (pattern, dir) in [
+            ("**/*.rs", "src/net"),
+            ("src/*/b.rs", "src/net"),
+            ("src/*/b.rs", "src"),
+            ("src/**", "src/net"),
+            ("src/net/b.rs", "src"),
+            ("src/net", "src/net"),
+            ("src", "src/net"),
+            ("src/**/x/*.rs", "src/net/deep"),
+        ] {
+            assert!(reaches(pattern, dir), "{pattern} under {dir}");
+        }
+        for (pattern, dir) in [
+            ("src/*.rs", "src/net"),
+            ("src/*/b.rs", "src/net/deep"),
+            ("src/network.rs", "src/net"),
+            ("docs/**", "src"),
+            ("*.md", "src"),
+        ] {
+            assert!(!reaches(pattern, dir), "{pattern} under {dir}");
+        }
     }
 }

@@ -52,6 +52,7 @@ fn create_answers_in_a_fixed_shape() {
     {
       "data": {
         "batch": "[id]",
+        "carried_findings": [],
         "category": "todo",
         "checks": [],
         "children": {
@@ -146,6 +147,7 @@ fn move_answers_in_a_fixed_shape() {
     {
       "data": {
         "batch": "[id]",
+        "carried_findings": [],
         "category": "active",
         "checks": [],
         "children": {
@@ -472,6 +474,7 @@ fn undo_answers_in_a_fixed_shape() {
         "dry_run": false,
         "issues": [
           {
+            "carried_findings": [],
             "category": "todo",
             "checks": [],
             "children": {
@@ -683,6 +686,10 @@ fn prime_answers_in_a_fixed_shape() {
           "session": null
         },
         "claims": [],
+        "findings": {
+          "findings": [],
+          "total": 0
+        },
         "habits": "[habits]",
         "handed_claims": [],
         "in_progress": {

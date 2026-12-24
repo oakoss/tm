@@ -40,6 +40,7 @@ pub(crate) fn run(limit: Option<usize>, json: bool) -> Result<Output, CliError> 
             })
             .collect();
         let listed = Listed {
+            findings: None,
             issues,
             shortlists: (!lists.is_empty()).then_some(shown),
             snoozed: Some(queue.snoozed.json()),

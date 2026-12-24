@@ -281,7 +281,13 @@ impl<'a> Git<'a> {
             let status = scope.spawn(|| {
                 scan::git(
                     dir,
-                    &["status", "--porcelain", "-z", "--untracked-files=all"],
+                    &[
+                        "status",
+                        "--porcelain",
+                        "-z",
+                        "--untracked-files=all",
+                        "--no-renames",
+                    ],
                 )
             });
             let committed = self
@@ -343,19 +349,13 @@ fn said(err: &CliError) -> String {
     }
 }
 
-/// The paths `git status --porcelain -z` names, a rename's new name and not
-/// the old one that follows it.
+/// The paths `git status --porcelain -z --no-renames` names, a rename's old
+/// and new names each an entry of its own.
 fn porcelain(status: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
-    while let Some(entry) = entries.next() {
-        let (code, path) = entry.split_at(entry.len().min(3));
-        paths.push(path.to_owned());
-        if code.contains(['R', 'C']) {
-            entries.next();
-        }
-    }
-    paths
+    let entries = status.split('\0').filter(|entry| !entry.is_empty());
+    entries
+        .map(|entry| entry[entry.len().min(3)..].to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -443,10 +443,10 @@ mod tests {
 
     #[test]
     fn porcelain_names_each_changed_file_once() {
-        let status = " M src/lib.rs\0R  new.rs\0old.rs\0?? docs/a b.md\0A  added.rs\0";
+        let status = " M src/lib.rs\0D  old.rs\0?? docs/a b.md\0A  new.rs\0";
         assert_eq!(
             porcelain(status),
-            ["src/lib.rs", "new.rs", "docs/a b.md", "added.rs"]
+            ["src/lib.rs", "old.rs", "docs/a b.md", "new.rs"]
         );
         assert_eq!(porcelain(""), Vec::<String>::new());
     }

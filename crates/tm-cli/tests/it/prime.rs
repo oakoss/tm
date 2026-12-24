@@ -96,10 +96,8 @@ fn mention_claude(store: &mut Store, project: ProjectId, issue: Uuid) {
     unpassed(store.append(said).unwrap());
 }
 
-#[test]
-fn prime_for_200_issues_fits_the_budget_and_keeps_readys_order() {
-    let scratch = Scratch::new();
-    let (repo, mut store, project) = initialized(&scratch);
+/// 200 Issues, some claimed, in progress or mentioning claude.
+fn fill_issues(store: &mut Store, project: ProjectId) {
     let claude = Actor::agent("claude", "jace");
     let jace = Actor::human("jace");
     for n in 1..=200 {
@@ -115,12 +113,65 @@ fn prime_for_200_issues_fits_the_budget_and_keeps_readys_order() {
             store.take(&claude, issue, None).unwrap();
         }
         if n % 10 == 5 {
-            set(&mut store, project, issue, "status", json!("in_progress"));
+            set(store, project, issue, "status", json!("in_progress"));
         }
         if n <= 6 {
-            mention_claude(&mut store, project, issue);
+            mention_claude(store, project, issue);
         }
     }
+}
+
+#[test]
+fn prime_beside_long_findings_fits_the_budget_with_and_without_lists() {
+    for lists in [true, false] {
+        let scratch = Scratch::new();
+        let (repo, mut store, project) = initialized(&scratch);
+        fill_issues(&mut store, project);
+        if lists {
+            fill_lists(&mut store, project);
+        }
+        drop(store);
+        let deep = "a_long_directory/".repeat(6);
+        fs::create_dir_all(repo.join(&deep)).unwrap();
+        fs::write(repo.join(&deep).join("long_name.rs"), "").unwrap();
+        for n in 1..=6 {
+            let what = format!("{n} {}", "says at length what is wrong ".repeat(8));
+            let at = format!("{deep}long_name.rs:{n}000-{n}019");
+            let args = [
+                "finding",
+                "add",
+                &what,
+                "--at",
+                &at,
+                "--at",
+                "b.rs",
+                "--severity",
+                "critical",
+                "--issue",
+                "TM-200",
+            ];
+            let added = as_claude(&scratch, &repo, &args);
+            assert!(added.status.success(), "{added:?}");
+        }
+        let shown = text(&as_claude(&scratch, &repo, &["prime"]).stdout);
+        assert!(
+            shown.contains("Open Findings on your changes (6):"),
+            "{shown}"
+        );
+        assert_eq!(shown.contains("Short-lists ("), lists, "{shown}");
+        assert!(
+            shown.len() <= BUDGET_BYTES,
+            "lists {lists}: {} bytes over the budget:\n{shown}",
+            shown.len()
+        );
+    }
+}
+
+#[test]
+fn prime_for_200_issues_fits_the_budget_and_keeps_readys_order() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    fill_issues(&mut store, project);
     fill_lists(&mut store, project);
     drop(store);
 

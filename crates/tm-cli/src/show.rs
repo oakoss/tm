@@ -122,16 +122,13 @@ pub(crate) fn render_with(
         let children = count_children(store.schemes(), &store.children(id)?);
         let membership = membership(store, &view)?;
         let (version, sessions) = (store.issue_version(id)?, store.sessions(id)?);
-        let records = (
-            store.checks(id)?,
-            store.gates(id)?,
-            store.issue_findings(id)?,
-        );
+        let found = crate::finding::of_issue(store, id)?;
+        let records = (store.checks(id)?, store.gates(id)?, found);
         let rest = (children, membership, version, sessions, records);
         let found = (view, project, referred);
         Ok::<_, CliError>((found, (claim, now_ms), links, (comments, rest)))
     })?;
-    let ((comments, earlier), (children, membership, version, sessions, (checks, gates, findings))) =
+    let ((comments, earlier), (children, membership, version, sessions, (checks, gates, found))) =
         below;
     let scheme = store.schemes().of(view.project);
     let moves = moves_to(scheme, &view);
@@ -202,7 +199,7 @@ pub(crate) fn render_with(
     }
     write_checks(&mut text, &checks);
     write_gates(&mut text, &gates);
-    data["findings"] = crate::finding::section(store, &findings, &mut text)?;
+    crate::finding::sections(store, &name, &found, (&mut data, &mut text))?;
     crate::session::write_section(&mut text, &sessions, now_ms);
     write_comments(&mut text, &name, &comments, earlier);
     let (text, mentions) = by_name(store, &view, &comments[earlier..], &text)?;

@@ -13,6 +13,7 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use tm_core::finding::{Finding, Place, State};
 use tm_core::{Actor, Change};
 use tm_store::workspace::Workspace;
 use tm_store::{Draft, Store, Taking};
@@ -75,6 +76,9 @@ impl Bench {
             let made = bench.command("git").args(args).output().unwrap();
             assert!(made.status.success(), "{made:?}");
         }
+        // Changed here, so prime has a file to look Findings up by.
+        fs::create_dir(bench.repo.join("src")).unwrap();
+        fs::write(bench.repo.join("src/changed.rs"), "").unwrap();
         bench
     }
 
@@ -215,9 +219,37 @@ impl Bench {
             ..Taking::default()
         };
         store.take(&codex, first.unwrap(), paths).unwrap();
+        // Open Findings, some on the file this checkout changes.
+        for n in 0..200 {
+            let at = if n % 20 == 0 {
+                "src/changed.rs".to_owned()
+            } else {
+                format!("src/{n}.rs")
+            };
+            store
+                .add_finding(&codex, project, finding(n, at), State::Open)
+                .unwrap();
+        }
         let workspace = Workspace::at(&self.root.join("tm-home"), workspace);
         store.publish_snapshot(&workspace.snapshot_path()).unwrap();
         elapsed
+    }
+}
+
+fn finding(n: usize, path: String) -> Finding {
+    Finding {
+        text: format!("Finding {n} says what is wrong here"),
+        places: vec![Place {
+            path,
+            lines: None,
+            quoted: None,
+        }],
+        issue: None,
+        commit: None,
+        severity: None,
+        class: None,
+        suggestion: None,
+        reviewers: Vec::new(),
     }
 }
 
@@ -255,6 +287,7 @@ fn run(size: usize, budget: impl Fn(u64, u64) -> u64) -> Vec<String> {
     let primed: serde_json::Value =
         serde_json::from_slice(&bench.tm(&["--json", "prime"]).stdout).unwrap();
     assert_eq!(primed["warnings"], json!([]), "{primed}");
+    assert_eq!(primed["data"]["findings"]["total"], 10, "{primed}");
     assert_eq!(
         primed["data"]["actor"],
         json!({"name": "claude", "agent": true, "on_behalf_of": "jace@example.com", "session": null})
