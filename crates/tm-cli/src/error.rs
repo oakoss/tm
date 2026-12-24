@@ -436,6 +436,11 @@ impl CliError {
                 // The reason can quote the file.
                 Self::new("invalid_export", crate::output::printable(&message)).with("line", line)
             }
+            StoreError::ImportNamesNoIssue { line, reference } => {
+                Self::new("invalid_export", crate::output::printable(&message))
+                    .with("line", line)
+                    .with("reference", reference)
+            }
             StoreError::ExportFormat { found, supported } => {
                 Self::new("export_format_changed", message)
                     .with("found", found)
@@ -501,6 +506,7 @@ impl From<StoreError> for CliError {
             | StoreError::SnapshotVersion { .. }
             | StoreError::WorkspaceNotEmpty { .. }
             | StoreError::InvalidExport { .. }
+            | StoreError::ImportNamesNoIssue { .. }
             | StoreError::NewerOperation { .. }
             | StoreError::ExportFormat { .. }
             | StoreError::Io(_)

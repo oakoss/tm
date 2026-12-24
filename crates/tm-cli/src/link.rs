@@ -1,13 +1,55 @@
 //! `tm link` and `tm unlink`: a Link written or removed from either end.
 
 use serde_json::json;
-use tm_core::scheme::is_id;
+use tm_core::scheme::{Scheme, is_id};
 use tm_store::{Direction, StoreError};
 use uuid::Uuid;
 
 use crate::error::CliError;
+use crate::fields::quoted;
 use crate::here::{self, Here};
 use crate::output::Output;
+
+/// The one of `names` that begins with what was `typed`, such as `relates to`
+/// for `related`; none for two or more. A bare word is never read as a name
+/// that begins with `is`, since `caused` means `causes`, the opposite of
+/// `is caused by`; only `blocked` is.
+fn nearest<'a>(typed: &str, names: &[&'a str]) -> Option<&'a str> {
+    let plain = |name: &str| name.to_lowercase().replace(['_', '-'], " ");
+    let typed = plain(typed).replace("related", "relates");
+    let bare = !typed.contains(' ') && typed != "blocked";
+    let begins = |name: &str| match name.strip_prefix("is ") {
+        Some(rest) => name.starts_with(&typed) || (!bare && rest.starts_with(&typed)),
+        None => name.starts_with(typed.strip_prefix("is ").unwrap_or(&typed)),
+    };
+    let mut near = names.iter().filter(|name| begins(&plain(name)));
+    match (near.next(), near.next()) {
+        (Some(name), None) if !typed.is_empty() => Some(name),
+        _ => None,
+    }
+}
+
+/// Refuses `name`, which no Link type has, with the line typed as its fix when
+/// one Link name is close.
+fn unknown_name(scheme: &Scheme, (from, name, to): (&str, &str, &str), present: bool) -> CliError {
+    let names = scheme.link_names();
+    let message = format!(
+        "{name:?} is not a Link name; valid: {}; the Workspace's Scheme file defines more \
+         under [link_types]",
+        names.join(", ")
+    );
+    let refused = CliError::new("invalid_value", message)
+        .with("field", "link")
+        .with("allowed", names.clone());
+    let verb = if present { "link" } else { "unlink" };
+    match nearest(name, &names) {
+        Some(meant) => {
+            let [from, meant, to] = [from, meant, to].map(quoted);
+            refused.fix(format!("tm {verb} {from} {meant} {to}"))
+        }
+        None => refused,
+    }
+}
 
 pub(crate) fn run(words: &[String], present: bool) -> Result<Output, CliError> {
     here::write(|here| write(here, words, present))
@@ -62,15 +104,11 @@ fn write(
             (known.id.to_owned(), shown.to_owned(), reversed)
         }
         (None, None) => {
-            return Err(CliError::new(
-                "invalid_value",
-                format!(
-                    "{name:?} is not a Link name; the Workspace's Scheme file defines \
-                     Link types under [link_types]"
-                ),
-            )
-            .with("field", "link")
-            .with("allowed", scheme.link_names()));
+            return Err(unknown_name(
+                &scheme,
+                (typed_from, &name, typed_to),
+                present,
+            ));
         }
     };
     let (source, target) = if reversed { (to, from) } else { (from, to) };
@@ -145,4 +183,41 @@ fn not_linked(
     )
     .with("type", link_type)
     .with("held", held))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_name_nearly_typed_is_the_one_it_begins_as() {
+        let scheme = tm_core::Scheme::built_in();
+        let names = scheme.link_names();
+        for (typed, meant) in [
+            ("relate", Some("relates to")),
+            ("relates", Some("relates to")),
+            ("related", Some("relates to")),
+            ("is related to", Some("relates to")),
+            ("block", Some("blocks")),
+            ("cause", Some("causes")),
+            ("blocked", Some("is blocked by")),
+            ("is blocked", Some("is blocked by")),
+            ("Blocked-By", Some("is blocked by")),
+            ("caused by", Some("is caused by")),
+            ("is superseded", Some("is superseded by")),
+            ("derived from", Some("is derived from")),
+            ("caused", None),
+            ("superseded", None),
+            ("duplicated", None),
+            ("derived", None),
+            ("blocker", None),
+            ("blocker of", None),
+            ("duplicate of", None),
+            ("depends on", None),
+            ("is", None),
+            ("", None),
+        ] {
+            assert_eq!(nearest(typed, &names), meant, "{typed}");
+        }
+    }
 }

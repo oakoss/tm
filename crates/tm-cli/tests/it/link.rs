@@ -109,7 +109,28 @@ fn a_link_type_the_workspaces_scheme_defines_is_written_named_and_carried() {
         doc["message"].as_str().unwrap().contains("[link_types]"),
         "{doc}"
     );
+    assert_eq!(doc["fix"], serde_json::Value::Null, "{doc}");
     unlinks_a_dropped_type_by_its_id(&scratch, &repo);
+}
+
+#[test]
+fn a_link_name_nearly_right_is_refused_with_the_line_that_works() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    for title in ["a", "b"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
+    for (verb, fix) in [
+        ("link", "tm link TM-2 'relates to' TM-1"),
+        ("unlink", "tm unlink TM-2 'relates to' TM-1"),
+    ] {
+        let (code, doc) = run(&scratch, &repo, &[verb, "TM-2", "related", "TM-1"]);
+        assert_eq!((code, &doc["fix"]), (Some(1), &json!(fix)), "{doc}");
+        let message = doc["message"].as_str().unwrap();
+        assert!(message.contains("valid: blocks, is blocked by"), "{doc}");
+    }
 }
 
 /// TM-2 holds a `waits_for` Link to TM-1 that the Scheme no longer defines.

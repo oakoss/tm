@@ -465,6 +465,7 @@ fn a_line_that_is_wrong_refuses_the_whole_file_and_is_named() {
             "no Issue is TM-9",
         ),
         (with(r#""issue":"nope""#), "no Issue is nope"),
+        (with(r#""issue":"a\u001bb""#), "no Issue is a\\u{1b}b"),
         (good.replace("a.rs", "../a.rs"), "path"),
     ] {
         let refused = repo.send(&format!("{review}\n{good}\n{line}\n"));
@@ -474,6 +475,15 @@ fn a_line_that_is_wrong_refuses_the_whole_file_and_is_named() {
         assert_eq!(refused["line"], 3, "{line}: {refused}");
         let message = refused["message"].as_str().unwrap();
         assert!(message.contains(reason), "{line}: {message}");
+        let unknown = reason.starts_with("no Issue is ");
+        assert_eq!(refused["reference"] != Value::Null, unknown, "{refused}");
+        if let Some(named) = refused["reference"].as_str() {
+            let shown = named.replace('\u{1b}', "\\u{1b}");
+            assert!(
+                message.ends_with(&format!("no Issue is {shown}")),
+                "{message}"
+            );
+        }
     }
     let id = |id: &str| json!({"_type": "review", "id": id}).to_string();
     for (file, line, reason) in [

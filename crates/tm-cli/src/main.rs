@@ -56,6 +56,7 @@ mod start;
 mod trace;
 mod tui;
 mod undo;
+mod usage;
 mod views;
 mod watch;
 mod when;
@@ -240,8 +241,9 @@ enum Command {
     Show {
         /// The Issue's Key, such as CPL-42, or its full id.
         issue: String,
-        /// Show the latest N comments, or all; 5 unless given.
-        #[arg(long, value_name = "N|all", value_parser = show::comment_limit)]
+        /// Show the latest N comments, or all, as with no N; 5 unless given.
+        #[arg(long, value_name = "N|all", num_args = 0..=1, default_missing_value = "all",
+              value_parser = show::comment_limit)]
         comments: Option<show::Comments>,
     },
     /// Change an Issue's fields, labels or parent in one write.
@@ -745,7 +747,7 @@ fn main() -> ExitCode {
             let exact: Option<Vec<String>> = std::env::args_os()
                 .map(|arg| arg.into_string().ok())
                 .collect();
-            return parse_failed(json, &err, exact.as_deref());
+            return parse_failed(json, &err, (&args, exact.as_deref()));
         }
     };
     if matches!(cli.command, Some(Command::Export { dated: false })) {
@@ -906,9 +908,15 @@ fn someone_reads(command: Option<&Command>) -> bool {
 
 /// Help and the version asked for are output, not errors; anything else clap
 /// refuses, a missing subcommand included, is a usage error, exit 2.
-fn parse_failed(json: bool, err: &clap::Error, args: Option<&[String]>) -> ExitCode {
+///
+/// `exact` is `args` when all of them are UTF-8.
+fn parse_failed(
+    json: bool,
+    err: &clap::Error,
+    (args, exact): (&[String], Option<&[String]>),
+) -> ExitCode {
     if err.kind() == ErrorKind::UnknownArgument
-        && let Some(args) = args
+        && let Some(args) = exact
         && let Some(ContextValue::String(flag)) = err.get(ContextKind::InvalidArg)
         && let Some(refused) = field_flag::refused(Cli::command(), args, flag)
     {
@@ -918,7 +926,9 @@ fn parse_failed(json: bool, err: &clap::Error, args: Option<&[String]>) -> ExitC
         err.kind(),
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
     );
-    if !json {
+    // A command given nothing prints its help, which needs no fix.
+    let help = err.kind() == ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand;
+    if !json && (shown || help) {
         let _ = err.print();
         return if shown {
             ExitCode::SUCCESS
@@ -930,44 +940,24 @@ fn parse_failed(json: bool, err: &clap::Error, args: Option<&[String]>) -> ExitC
         let version = json!({ "version": env!("CARGO_PKG_VERSION") });
         return output::finish(true, Ok(Output::new(String::new(), version)), &[]);
     }
-    let rendered = err.render().to_string();
     if shown {
+        let help = err.render().to_string();
         return output::finish(
             true,
-            Ok(Output::new(String::new(), json!({ "help": rendered }))),
+            Ok(Output::new(String::new(), json!({ "help": help }))),
             &[],
         );
     }
-    let (message, tips) = usage_message(&rendered);
-    let mut err = CliError::new("usage", message);
-    if let Some(tips) = tips {
-        err = err.with("tip", tips);
+    let usage = usage::error(&Cli::command(), err, args);
+    if json {
+        return output::finish(true, Err(usage), &[]);
     }
-    output::finish(true, Err(err), &[])
-}
-
-/// Clap's rendered error as one line, and its tips, which are hints rather
-/// than a runnable fix (ADR 0011): its message,
-/// then what it names, such as missing arguments, from the indented lines
-/// after it; a blank line, then the tips.
-fn usage_message(rendered: &str) -> (String, Option<String>) {
-    let mut lines = rendered.lines();
-    let first = lines.next().unwrap_or_default();
-    let message = first.strip_prefix("error: ").unwrap_or(first);
-    let named: Vec<&str> = lines
-        .by_ref()
-        .take_while(|line| line.starts_with("  "))
-        .map(str::trim)
-        .collect();
-    let tips: Vec<&str> = lines
-        .filter_map(|line| line.trim().strip_prefix("tip: "))
-        .collect();
-    let message = if named.is_empty() {
-        message.to_owned()
-    } else {
-        format!("{message} {}", named.join(", "))
-    };
-    (message, (!tips.is_empty()).then(|| tips.join("; ")))
+    let fix = usage.fix.as_deref().unwrap_or_default();
+    eprint!(
+        "{}",
+        usage::text(err, fix, usage.details.contains_key("tip"))
+    );
+    ExitCode::from(2)
 }
 
 /// `tm scheme`, `tm scheme show [TYPE]`, `tm scheme check` and `tm scheme edit`.
@@ -1344,28 +1334,6 @@ mod tests {
         for checked in ["tm tui", "tm hook session-start", "tm list"] {
             assert!(helps.iter().any(|(path, _)| path == checked), "{checked}");
         }
-    }
-
-    #[test]
-    fn a_usage_message_names_what_clap_lists_and_keeps_its_tips() {
-        let message = |args: &[&str]| {
-            let err = cli().try_get_matches_from(args).unwrap_err();
-            super::usage_message(&err.render().to_string())
-        };
-        assert_eq!(
-            message(&["tm", "handoff", "X-1"]),
-            (
-                "the following required arguments were not provided: --to <AGENT>, <NOTE>".into(),
-                None
-            )
-        );
-        assert_eq!(
-            message(&["tm", "list", "--limt", "3"]),
-            (
-                "unexpected argument '--limt' found".into(),
-                Some("a similar argument exists: '--limit'".into())
-            )
-        );
     }
 
     #[test]

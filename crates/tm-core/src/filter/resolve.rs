@@ -236,6 +236,16 @@ fn status_ids(scheme: &Scheme) -> Vec<String> {
     statuses
 }
 
+/// The names a filter term can start with whatever the Scheme adds.
+#[must_use]
+pub fn built_in_names() -> Vec<String> {
+    let fields = filterable(&Scheme::built_in());
+    let names = fields.into_iter().map(|field| field.name);
+    names
+        .chain(["sort", "no", "has"].map(str::to_owned))
+        .collect()
+}
+
 /// Every field the filter language accepts. The error that lists valid fields
 /// and the lookup both read this, so they cannot disagree.
 fn filterable(scheme: &Scheme) -> Vec<Filterable> {

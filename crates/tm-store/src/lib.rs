@@ -189,6 +189,10 @@ pub enum StoreError {
     WorkspaceNotEmpty { workspace: Uuid, held: i64 },
     #[error("line {line} of the file: {reason}")]
     InvalidExport { line: usize, reason: String },
+    /// review-cycle 0.53.0 matches these words, to send a review again without
+    /// its Issue.
+    #[error("line {line} of the file: no Issue is {reference}")]
+    ImportNamesNoIssue { line: usize, reference: String },
     /// The operation on `line` of an export needs a newer tm.
     #[error("line {line} of the file: {source}")]
     NewerOperation {

@@ -158,6 +158,11 @@ fn filter_words_join_into_one_filter_and_limit_cuts_the_list() {
     assert_eq!(doc["data"]["issues"].as_array().unwrap().len(), 2);
     assert_eq!(doc["data"]["total"], 3);
 
+    let flags = ["--priority", "high", "--status=todo", "--limit", "2"];
+    let (_, by_flag) = list(&scratch, &repo, &flags);
+    let (_, doc) = list(&scratch, &repo, &["priority:high status:todo", "--limit=2"]);
+    assert_eq!(by_flag, doc, "a field given as a flag filters by it");
+
     let out = tm(&scratch, &repo, &["list", "priority:high", "--limit", "1"]);
     let shown = text(&out.stdout);
     assert!(shown.contains("  todo  high  "), "{shown}");

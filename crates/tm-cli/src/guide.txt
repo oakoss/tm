@@ -9,7 +9,7 @@ Find work
   tm ready                   the work that can start now, most urgent first
   tm show KEY                one Issue: its fields, Links, children by
                              Status and latest 5 comments; --comments
-                             N or all for more
+                             for all, or --comments N
   tm list parent:KEY         an Issue's open children; --all for every one
   tm list no:parent          open Issues under no parent; has:FIELD for
                              those that hold a value, no:FIELD for none

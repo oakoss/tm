@@ -568,15 +568,15 @@ fn a_flag_tm_cannot_point_at_set_keeps_clap_error() {
         ),
         (
             &["edit", "TM-2", "--shortlist", "x"],
-            "to pass '--shortlist' as a value",
+            "unexpected argument '--shortlist'",
         ),
         (
             &["edit", "TM-2", "--labels", "x"],
             "a similar argument exists: '--label'",
         ),
         (
-            &["list", "--priority", "low"],
-            "to pass '--priority' as a value",
+            &["ready", "--priority", "low"],
+            "unexpected argument '--priority'",
         ),
         (
             &["create", "--title", "x", "--", "--priority", "low"],
@@ -596,7 +596,7 @@ fn a_flag_tm_cannot_point_at_set_keeps_clap_error() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["fix"], Value::Null, "{doc}");
+        assert_eq!(doc["fix"], "tm edit --help", "{doc}");
     }
 }
 
