@@ -182,7 +182,8 @@ mod tests {
         assert_eq!(counts, (2, 2));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("busy"), "{warnings:?}");
-        let (_, warnings) = busy_twice(false);
+        let (counts, warnings) = busy_twice(false);
+        assert_eq!(counts, (2, 2));
         assert!(warnings.is_empty(), "text warns on stderr at once");
     }
 }
