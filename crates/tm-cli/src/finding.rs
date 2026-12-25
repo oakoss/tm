@@ -515,7 +515,7 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
         None if path.is_some() => of_repo(here, false)?,
         None => here.store.findings(here.project()?)?,
     };
-    let total = all.len();
+    let held = all.len();
     let found: Vec<FindingView> = all
         .into_iter()
         .filter(|held| args.state == "all" || held.state.as_str() == args.state)
@@ -531,17 +531,19 @@ fn listed(here: &Here, args: &Findings) -> Result<Output, CliError> {
         text.push_str(&line(&here.store, finding, LISTED)?);
     }
     if found.is_empty() {
-        text = match total {
+        text = match held {
             0 if issue.is_some() => "no Findings on that Issue\n".to_owned(),
             0 if path.is_some() => "no Findings in this repo's Projects\n".to_owned(),
             0 => "no Findings in this Project\n".to_owned(),
+            n if args.state == "all" => format!("no Findings match, of {n}\n"),
             n => format!("no Findings match, of {n}; --state all includes the settled ones\n"),
         };
     }
     let views: Vec<Value> = (found.iter())
         .map(|finding| view_json(&here.store, finding))
         .collect::<Result<_, _>>()?;
-    let mut output = Output::new(text, json!({ "findings": views, "total": total }));
+    let data = json!({ "findings": views, "total": found.len(), "held": held });
+    let mut output = Output::new(text, data);
     if path.is_some() {
         output.warnings.extend(unmapped(here)?);
     }

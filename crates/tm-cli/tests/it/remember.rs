@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Output, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::{Scratch, agent, data, initialized, text, tm};
 
@@ -58,6 +58,12 @@ fn a_memory_is_remembered_listed_shown_and_forgotten() {
     );
     let none = text(&tm(&scratch, &repo, &["memories", "kubernetes"]).stdout);
     assert_eq!(none, "no memory holds kubernetes\n");
+    for (query, total) in [(&[][..], 2), (&["RACE"], 1), (&["kubernetes"], 0)] {
+        let args = [&["--json", "memories"], query].concat();
+        let found: Value = serde_json::from_slice(&tm(&scratch, &repo, &args).stdout).unwrap();
+        let data = &found["data"];
+        assert_eq!((&data["total"], &data["held"]), (&json!(total), &json!(2)));
+    }
     let by_word = text(&tm(&scratch, &repo, &["memories", "staging"]).stdout);
     assert!(
         by_word.starts_with("no memory has the key staging; these hold the word:\ndeploys  "),

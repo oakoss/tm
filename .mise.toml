@@ -71,6 +71,10 @@ run = [
   # `cargo-dist-version` is what `dist generate` writes for. mise reads its own
   # pin, and awk only the [dist] table, so a moved key reads as empty.
   '''pin=$(mise current aqua:axodotdev/cargo-dist); dist=$(awk -F'"' '/^\[/ { table = $0 } table == "[dist]" && /^cargo-dist-version *=/ { print $2 }' dist-workspace.toml); [ -n "$pin" ] && [ "$pin" = "$dist" ] || { echo "cargo-dist: .mise.toml pins '$pin', dist-workspace.toml [dist] has '$dist'; make them equal"; exit 1; }''',
+  # Release runners build with rust-toolchain.toml's Rust, everything else with
+  # mise's, so a pin moved alone would ship a compiler CI never ran. Read from
+  # the file, since `mise current` resolves an inexact pin.
+  '''pin=$(awk -F'"' '/^\[/ { table = $0 } table == "[tools]" && /^rust *=/ { print $2 }' .mise.toml); msrv=$(awk -F'"' '/^\[/ { table = $0 } table == "[workspace.package]" && /^rust-version *=/ { print $2 }' Cargo.toml); channel=$(awk -F'"' '/^\[/ { table = $0 } table == "[toolchain]" && /^channel *=/ { print $2 }' rust-toolchain.toml); [ -n "$pin" ] && [ "$pin" = "$msrv" ] && [ "$pin" = "$channel" ] || { echo "rust: .mise.toml pins '$pin', Cargo.toml rust-version is '$msrv', rust-toolchain.toml channel is '$channel'; make them equal"; exit 1; }''',
   "cargo fmt --check",
   "cargo clippy --workspace --all-targets --locked -- -D warnings",
   "dprint check",

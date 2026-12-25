@@ -385,3 +385,42 @@ fn a_search_by_path_warns_when_no_project_the_repo_maps_is_held() {
         "without a path it reads the Workspace"
     );
 }
+
+#[test]
+fn findings_counts_what_matched_apart_from_what_is_held() {
+    let repo = Repo::new();
+    repo.add("leaks", "src/a.rs:1", &["--issue", "TM-1"]);
+    repo.add("slow", "src/b.rs", &[]);
+    let fixed = repo.add("typo", "docs/a.md", &[]);
+    ok(repo.run(&["finding", "fix", &fixed]));
+
+    for (args, total, held) in [
+        (&["findings"][..], 2, 3),
+        (&["findings", "--state", "fixed"], 1, 3),
+        (&["findings", "--state", "all"], 3, 3),
+        (&["findings", "--path", "src/a.rs"], 1, 3),
+        (&["findings", "nosuchword"], 0, 3),
+        (&["findings", "--issue", "TM-1"], 1, 1),
+        (&["findings", "--issue", "TM-2"], 0, 0),
+    ] {
+        let found = data(&repo.run(&[&["--json"], args].concat()));
+        assert_eq!(
+            found["findings"].as_array().unwrap().len(),
+            total,
+            "{args:?}"
+        );
+        assert_eq!(
+            (&found["total"], &found["held"]),
+            (&json!(total), &json!(held)),
+            "{args:?}"
+        );
+    }
+    assert_eq!(
+        repo.say(&["findings", "nosuchword"]),
+        "no Findings match, of 3; --state all includes the settled ones\n"
+    );
+    assert_eq!(
+        repo.say(&["findings", "nosuchword", "--state", "all"]),
+        "no Findings match, of 3\n"
+    );
+}

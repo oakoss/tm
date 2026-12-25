@@ -7,6 +7,7 @@ use tm_store::{Place, RecordsImported, Store, StoreError};
 use uuid::Uuid;
 
 use tm_core::Hlc;
+use tm_core::scheme::{Field, FieldType};
 
 use crate::support::{
     self, IMPORT_START, ManualClock, PROJECT, TempDir, draft, field, insert_acked, jace, meanwhile,
@@ -607,6 +608,36 @@ fn assert_three_way(store: &Store, second: &RecordsImported, child: Uuid) {
 fn a_reimport_writes_what_only_the_source_changed_and_keeps_tm_edits() {
     let (store, second, child) = reimport(|store, _| store);
     assert_three_way(&store, &second, child);
+}
+
+#[test]
+fn a_field_of_several_values_the_source_empties_keeps_only_what_tm_added() {
+    for emptied in [json!({"paths": null}), json!({"paths": []}), json!({})] {
+        let dir = TempDir::new();
+        let mut scheme = support::scheme();
+        let paths = Field::custom("paths", "Paths", FieldType::FilePaths, Vec::new());
+        scheme.add_field(paths).unwrap();
+        let mut store = store(&dir, &ManualClock::at(1_900_000_000_000)).with_scheme(scheme);
+        let record = |fields: &Value| {
+            json!({"_type": "issue", "source": "x:1", "project": "CPL", "type": "task",
+                   "title": "t", "status": "todo", "fields": fields})
+        };
+        let given = record(&json!({"paths": ["src/a.rs", "src/b.rs"]}));
+        let id = issue(&import(&mut store, &[given]).unwrap(), "x:1");
+        let added = Change::Add {
+            field: "paths".into(),
+            label: "Paths".into(),
+            elem: "src/tm.rs".into(),
+            elem_label: None,
+        };
+        unpassed(store.append(draft(id, added)).unwrap());
+
+        let again = import(&mut store, &[record(&emptied)]).unwrap();
+        assert_eq!(again.records[0].conflicts, [], "{emptied}");
+        let view = store.issue(id).unwrap().unwrap();
+        let held: Vec<&String> = view.sets["paths"].keys().collect();
+        assert_eq!(held, ["src/tm.rs"], "{emptied}");
+    }
 }
 
 #[test]

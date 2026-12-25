@@ -158,7 +158,7 @@ fn list(here: &Here, query: &[String]) -> Result<Output, CliError> {
     }
     let words: Vec<String> = query.iter().map(|word| word.to_lowercase()).collect();
     let all = here.store.memories(project)?;
-    let total = all.len();
+    let held = all.len();
     let found: Vec<Memory> = all
         .into_iter()
         .filter(|memory| {
@@ -183,7 +183,7 @@ fn list(here: &Here, query: &[String]) -> Result<Output, CliError> {
         let _ = writeln!(text, "{}", line(memory, now_ms));
     }
     if found.is_empty() {
-        text = if total == 0 {
+        text = if held == 0 {
             "no memories in this Project; tm remember \"...\" adds one\n".into()
         } else {
             format!("no memory holds {}\n", printable(&query.join(" ")))
@@ -191,7 +191,8 @@ fn list(here: &Here, query: &[String]) -> Result<Output, CliError> {
     }
     let data = json!({
         "memories": found.iter().map(memory_json).collect::<Vec<_>>(),
-        "total": total,
+        "total": found.len(),
+        "held": held,
     });
     Ok(Output::new(text, data))
 }
