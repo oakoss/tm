@@ -1008,7 +1008,7 @@ fn take_as_child(db: &Path, issue: Uuid, agent: &str, report: &Path) {
 }
 
 #[test]
-fn a_claim_concerns_its_agent_and_session_and_the_one_it_was_taken_from() {
+fn a_due_claim_concerns_its_agent_and_session_and_a_taken_one_whom_it_was_taken_from() {
     let dir = TempDir::new();
     let clock = ManualClock::at(1_000);
     let mut store = open(&dir.db(), &clock);
@@ -1016,20 +1016,84 @@ fn a_claim_concerns_its_agent_and_session_and_the_one_it_was_taken_from() {
     let s1 = claude().in_session(session("s1"));
     store.take(&s1, taken, Some(HOUR_MS)).unwrap();
     store
-        .take(&Actor::agent("bot", "jace"), unsessioned, None)
+        .take(&Actor::agent("bot", "jace"), unsessioned, Some(HOUR_MS))
         .unwrap();
+    let third = i64::try_from(HOUR_MS / 3).unwrap();
     let concerns = |agent, session| store.may_concern(agent, session).unwrap();
+    clock.advance(third - 1);
+    assert!(!concerns("claude", Some("s1")), "not due yet");
+    clock.advance(1);
     assert!(concerns("claude", Some("s1")));
     assert!(!concerns("claude", Some("s2")), "another session");
     assert!(!concerns("codex", Some("s1")), "another Agent");
     assert!(concerns("bot", None));
     assert!(!concerns("bot", Some("s1")));
 
-    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    clock.advance(i64::try_from(HOUR_MS).unwrap());
+    assert!(concerns("claude", Some("s1")), "lapsed, still renewable");
     let codex = Actor::agent("codex", "jace").in_session(session("s9"));
-    store.take(&codex, taken, None).unwrap();
+    store.take(&codex, taken, Some(HOUR_MS)).unwrap();
     let concerns = |agent, session| store.may_concern(agent, session).unwrap();
     assert!(concerns("claude", Some("s1")), "taken over from it");
     assert!(!concerns("claude", Some("s2")));
-    assert!(concerns("codex", Some("s9")));
+    assert!(!concerns("codex", Some("s9")), "the new Claim is not due");
+}
+
+#[test]
+fn a_claim_taken_again_concerns_its_session_only_for_another_human() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let issue = new_issue(&mut store);
+    let s1 = claude().in_session(session("s1"));
+    store.take(&s1, issue, Some(HOUR_MS)).unwrap();
+    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    store.take(&s1, issue, Some(HOUR_MS)).unwrap();
+    assert!(!store.may_concern("claude", Some("s1")).unwrap());
+
+    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    let for_ann = Actor::agent("claude", "ann").in_session(session("s1"));
+    store.take(&for_ann, issue, Some(HOUR_MS)).unwrap();
+    assert_eq!(store.taken_over_from(&s1, None).unwrap().len(), 1);
+    assert!(store.may_concern("claude", Some("s1")).unwrap());
+}
+
+#[test]
+fn a_claim_taken_over_concerns_the_session_it_was_taken_from() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let issue = new_issue(&mut store);
+    let s1 = claude().in_session(session("s1"));
+    store.take(&s1, issue, Some(HOUR_MS)).unwrap();
+    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    let s2 = claude().in_session(session("s2"));
+    store.take(&s2, issue, Some(HOUR_MS)).unwrap();
+    assert_eq!(store.taken_over_from(&s1, None).unwrap().len(), 1);
+    assert!(store.may_concern("claude", Some("s1")).unwrap());
+    assert!(!store.may_concern("claude", Some("s2")).unwrap());
+
+    clock.advance(i64::try_from(HOUR_MS).unwrap() + 1);
+    let codex = Actor::agent("codex", "jace").in_session(session("s2"));
+    store.take(&codex, issue, Some(HOUR_MS)).unwrap();
+    assert!(
+        store.may_concern("claude", Some("s2")).unwrap(),
+        "taken over by another Agent in a session of the same name"
+    );
+}
+
+#[test]
+fn a_handed_claim_does_not_concern_whom_it_waits_for() {
+    let dir = TempDir::new();
+    let clock = ManualClock::at(1_000);
+    let mut store = open(&dir.db(), &clock);
+    let issue = new_issue(&mut store);
+    let held = store.take(&claude(), issue, Some(HOUR_MS)).unwrap();
+    store
+        .hand(&claude(), &held, "codex", Some(HOUR_MS), "yours")
+        .unwrap();
+    clock.advance(i64::try_from(HOUR_MS).unwrap());
+    let codex = Actor::agent("codex", "jace");
+    assert_eq!(store.heartbeat(&codex, None).unwrap().len(), 0);
+    assert!(!store.may_concern("codex", None).unwrap());
 }
