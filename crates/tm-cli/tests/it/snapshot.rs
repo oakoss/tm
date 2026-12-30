@@ -175,7 +175,8 @@ fn reads_fall_back_to_the_snapshot_where_the_store_is_refused() {
         ];
         for read in reads {
             let out = tm(&scratch, &repo, &[&["--json"], read].concat());
-            assert!(out.status.success(), "{read:?}: {out:?}");
+            // Doctor passes no store it did not read.
+            assert_eq!(out.status.success(), read != ["doctor"], "{out:?}");
             let warning = doc(&out)["warnings"][0].as_str().unwrap().to_owned();
             assert!(
                 warning.starts_with("read from the Snapshot published "),

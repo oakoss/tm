@@ -595,6 +595,9 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
     }, @r#"
     {
       "data": {
+        "backups": null,
+        "damaged": [],
+        "file_faults": [],
         "healthy": false,
         "lost_claims": [],
         "not_checked": null,
@@ -606,6 +609,7 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
           }
         ],
         "scheme": null,
+        "store_checked": true,
         "unchecked": 0,
         "violations": []
       },

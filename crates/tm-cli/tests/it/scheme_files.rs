@@ -498,11 +498,12 @@ fn a_store_that_cannot_read_its_issues_fails_fix_as_itself_and_doctor_says_so() 
         "{fix} against {list}"
     );
     assert_eq!(fix["cause"], "corrupt", "{fix}");
+    assert_eq!(fix["fix"], "tm doctor", "{fix}");
     let doctor = tm(&scratch, &repo, &["doctor"]);
     assert_eq!(doctor.status.code(), Some(1), "{doctor:?}");
     let doctor = String::from_utf8(doctor.stdout).unwrap();
     assert!(
-        doctor.ends_with("Issues are not checked against their Scheme as the store could not read them: the store is corrupt: priority rank 99 is not a level\n"),
+        doctor.ends_with("Issues are not checked against their Scheme as the store could not read them: the store is corrupt: priority rank 99 is not a level\nthe log is sound, and tm rebuild makes every table again from it\n"),
         "{doctor}"
     );
 }
