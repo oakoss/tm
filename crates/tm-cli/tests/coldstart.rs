@@ -53,8 +53,13 @@ const SANDBOXED: [(&[&str], u64, u64); 4] = [
 
 /// The budget of an ordinary write, in milliseconds, at 200 and 10,000
 /// Issues. Each publishes the Snapshot: macOS clones the store, and
-/// elsewhere the copy grows with it.
-const WRITE: (u64, u64) = (60, if cfg!(target_os = "macos") { 75 } else { 200 });
+/// elsewhere the copy grows with it. Linux CI runners' medians ran to 116 and
+/// 439 ms over 40 runs, so there it catches only a gross slowdown.
+const WRITE: (u64, u64) = if cfg!(target_os = "macos") {
+    (60, 75)
+} else {
+    (200, 600)
+};
 
 struct Bench {
     root: PathBuf,
