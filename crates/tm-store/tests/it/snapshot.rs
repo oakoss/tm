@@ -175,6 +175,24 @@ fn a_publish_does_not_wait_out_another_writer() {
     assert_eq!(titles(&snapshot), ["first"]);
 }
 
+#[test]
+fn a_publish_whose_checkpoint_fails_has_still_published() {
+    let home = TempDir::new();
+    let (workspace, mut store) = Workspace::create(home.path(), Uuid::now_v7()).unwrap();
+    let jace = Actor::human("jace");
+    let (project, _) = store.create_project(&jace, "TM", "Core").unwrap();
+    store.create_issue(&jace, project, "task", "first").unwrap();
+    // A connection in a transaction of its own cannot checkpoint.
+    store.connection().execute_batch("BEGIN").unwrap();
+    assert_eq!(titles(&store), ["first"]);
+    let checkpoint = "PRAGMA wal_checkpoint(PASSIVE)";
+    let refused = store.connection().query_row(checkpoint, [], |_| Ok(()));
+    refused.unwrap_err();
+    store.publish_snapshot(&workspace.snapshot_path()).unwrap();
+    let snapshot = Store::open_snapshot(&workspace.snapshot_path(), workspace.id).unwrap();
+    assert_eq!(titles(&snapshot), ["first"]);
+}
+
 /// Set in child processes: the Workspace's home and id.
 const CHILD_HOME: &str = "TM_STORE_TEST_SNAPSHOT_HOME";
 const CHILD_WORKSPACE: &str = "TM_STORE_TEST_SNAPSHOT_WORKSPACE";

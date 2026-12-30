@@ -80,8 +80,8 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::Snapshot`] when the lock or the rename fails, or any SQLite
-    /// failure copying the store or, with the Snapshot already in place,
-    /// checkpointing it.
+    /// failure copying the store. A failed checkpoint is only traced: the
+    /// Snapshot is in place, and the log keeps the writes for the next one.
     pub fn publish_snapshot(&self, path: &Path) -> Result<(), StoreError> {
         self.publish_with(path, cp)
     }
@@ -117,8 +117,12 @@ impl Store {
         // log can then outgrow what one checkpoint copies, until a later one.
         // The lock outlasts it, or it would keep the next publish's own
         // checkpoint, and so its clone, from running.
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+        let checkpointed = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        if let Err(err) = checkpointed {
+            tracing::debug!(%err, "the log was not checkpointed");
+        }
         drop(lock);
         Ok(())
     }
