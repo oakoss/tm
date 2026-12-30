@@ -1,6 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use tm_store::workspace::Workspace;
 use tm_store::{Store, StoreError};
 use uuid::Uuid;
 
-use crate::support::TempDir;
+use crate::support::{TempDir, run_children};
 
 fn titles(store: &Store) -> Vec<String> {
     store
@@ -91,7 +91,7 @@ fn a_snapshot_opens_where_nothing_can_be_written_and_takes_no_writes() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
 
-    let mode = |path: &std::path::Path, mode| {
+    let mode = |path: &Path, mode| {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     };
     mode(&workspace.snapshot_path(), 0o444);
@@ -135,6 +135,67 @@ fn a_publish_waits_for_one_in_progress() {
     store.publish_snapshot(&workspace.snapshot_path()).unwrap();
     assert!(released.load(Ordering::SeqCst), "published while locked");
     release.join().unwrap();
+}
+
+#[test]
+fn a_publish_holds_the_last_write_while_a_reader_is_on_an_older_one() {
+    let home = TempDir::new();
+    let (workspace, mut store) = Workspace::create(home.path(), Uuid::now_v7()).unwrap();
+    let jace = Actor::human("jace");
+    let (project, _) = store.create_project(&jace, "TM", "Core").unwrap();
+    store.create_issue(&jace, project, "task", "first").unwrap();
+    let reader = Store::open(&workspace.store_path()).unwrap();
+    reader.connection().execute_batch("BEGIN").unwrap();
+    assert_eq!(titles(&reader), ["first"]);
+    store
+        .create_issue(&jace, project, "task", "second")
+        .unwrap();
+    store.publish_snapshot(&workspace.snapshot_path()).unwrap();
+    assert_eq!(titles(&reader), ["first"], "still on the older version");
+    let snapshot = Store::open_snapshot(&workspace.snapshot_path(), workspace.id).unwrap();
+    assert_eq!(titles(&snapshot), ["first", "second"]);
+}
+
+/// Set in child processes: the Workspace's home and id.
+const CHILD_HOME: &str = "TM_STORE_TEST_SNAPSHOT_HOME";
+const CHILD_WORKSPACE: &str = "TM_STORE_TEST_SNAPSHOT_WORKSPACE";
+
+#[test]
+fn processes_publishing_at_once_leave_a_snapshot_with_every_write() {
+    const PROCESSES: usize = 8;
+    const WRITES: usize = 10;
+    let jace = Actor::human("jace");
+    if let (Ok(home), Ok(id)) = (std::env::var(CHILD_HOME), std::env::var(CHILD_WORKSPACE)) {
+        let workspace = Workspace::at(Path::new(&home), Uuid::parse_str(&id).unwrap());
+        for n in 0..WRITES {
+            let mut store = Store::open(&workspace.store_path()).unwrap();
+            let project = store.project_by_key("TM").unwrap().unwrap();
+            let title = format!("{} {n}", std::process::id());
+            store.create_issue(&jace, project, "task", &title).unwrap();
+            store.publish_snapshot(&workspace.snapshot_path()).unwrap();
+        }
+        return;
+    }
+    let home = TempDir::new();
+    let (workspace, mut store) = Workspace::create(home.path(), Uuid::now_v7()).unwrap();
+    store.create_project(&jace, "TM", "Core").unwrap();
+    drop(store);
+    run_children(
+        "snapshot::processes_publishing_at_once_leave_a_snapshot_with_every_write",
+        PROCESSES,
+        |_, command| {
+            command
+                .env(CHILD_HOME, home.path())
+                .env(CHILD_WORKSPACE, workspace.id.to_string());
+        },
+    );
+    let snapshot = Store::open_snapshot(&workspace.snapshot_path(), workspace.id).unwrap();
+    assert_eq!(titles(&snapshot).len(), PROCESSES * WRITES);
+    let sound: String = snapshot
+        .connection()
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok");
 }
 
 #[test]

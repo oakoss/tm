@@ -49,7 +49,7 @@ The backup API, with the copy switched to a rollback journal, is the safe improv
 
 ## Open questions
 
-- A correct lock order for a checkpoint and a file copy, and how it behaves while readers hold the log.
+- A correct lock order for a checkpoint and a file copy, and how it behaves while readers hold the log. Answered on 2026-12-30 for macOS (TM-293): take the write lock on the store's connection, checkpoint `PASSIVE` on a second one, and copy only when every frame was copied into the file. No frame can then land, and another process's checkpoint has none to write. A reader on an older version keeps frames out, and the backup API makes that copy.
 - Filesystems that can clone on Linux (btrfs, XFS) were not measured.
 - Publishing off the write's latency path, or skipping a publish when another writer's is already waiting on the lock, was not considered; either keeps every write published while hiding some of the cost.
 - Seeding 100,000 Issues in one batch took 619 s, against 11 s for 10,000: the full-text index's update scans by Issue id, which TM-124 addresses.

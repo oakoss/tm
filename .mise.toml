@@ -97,7 +97,7 @@ description = "Secret scan over full history — what CI's secret-scan job runs"
 run = "gitleaks detect --no-banner --redact --source ."
 
 [tasks.coldstart]
-description = "Cold-start budget for read commands on a release build — what CI's cold-start job runs"
+description = "Cold-start budget on a release build — what CI's cold-start job runs"
 run = "cargo test --release --locked -p tm-cli --test coldstart -- --ignored --nocapture"
 
 [tasks.test]
