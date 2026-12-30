@@ -2,8 +2,8 @@
 //! time over warm-cache runs of a release build, on Workspaces of 200 and
 //! 10,000 Issues, with identity read from git as a session-start hook reads
 //! it; `list` and `prime` are also timed in a sandbox that denies every
-//! write, where they read the Snapshot. Writes are timed and printed, not
-//! held to a budget yet; on macOS CI neither are reads.
+//! write, where they read the Snapshot. Writes are held to a budget too; on
+//! macOS CI both are reported only.
 //!
 //! Run with `mise run coldstart`; plain `cargo test` skips it.
 
@@ -50,6 +50,16 @@ const SANDBOXED: [(&[&str], u64, u64); 4] = [
     (&["--json", "prime"], 40, 100),
     (&["--json", "list"], 40, 150),
 ];
+
+/// The budget of an ordinary write, in milliseconds, at 200 and 10,000
+/// Issues. Each publishes the Snapshot: macOS clones the store, and
+/// elsewhere the copy grows with it. Linux CI runners' medians ran to 116 and
+/// 439 ms over 40 runs, so there it catches only a gross slowdown.
+const WRITE: (u64, u64) = if cfg!(target_os = "macos") {
+    (60, 75)
+} else {
+    (200, 600)
+};
 
 struct Bench {
     root: PathBuf,
@@ -277,7 +287,7 @@ fn ms(time: Duration) -> f64 {
 }
 
 /// Times every read and write on a Workspace of `size` Issues; returns each
-/// read over its budget.
+/// over its budget.
 fn run(size: usize, budget: impl Fn(u64, u64) -> u64) -> Vec<String> {
     let bench = Bench::new(size);
     let seeded = bench.seed(size);
@@ -340,15 +350,29 @@ fn run(size: usize, budget: impl Fn(u64, u64) -> u64) -> Vec<String> {
         let mut times: Vec<Duration> = (0..=RUNS)
             .map(|n| {
                 let started = Instant::now();
-                bench.tm(&write(name, n));
-                started.elapsed()
+                let out = bench.tm(&write(name, n));
+                let elapsed = started.elapsed();
+                // A failed publish is only a warning, and would read as fast.
+                assert!(out.stderr.is_empty(), "tm {name}: {out:?}");
+                elapsed
             })
             .skip(1)
             .collect();
         times.sort();
+        let median = times[RUNS / 2];
+        let limit = budget(WRITE.0, WRITE.1);
+        let verdict = if median > Duration::from_millis(limit) {
+            over.push(format!(
+                "tm {name} (write) at {size} Issues: {:.1} ms, budget {limit} ms",
+                ms(median)
+            ));
+            "OVER"
+        } else {
+            "ok"
+        };
         eprintln!(
-            "{size:>6}  write    tm {name:<24} {:>7.1} ms  (not budgeted)",
-            ms(times[RUNS / 2])
+            "{size:>6}  write    tm {name:<24} {:>7.1} ms  (budget {limit} ms) {verdict}",
+            ms(median)
         );
     }
     let exported = bench.median(false, &["export", "--dated"]);
@@ -362,7 +386,7 @@ fn run(size: usize, budget: impl Fn(u64, u64) -> u64) -> Vec<String> {
 
 #[test]
 #[ignore = "times a release build; run with `mise run coldstart`"]
-fn read_commands_meet_the_cold_start_budget() {
+fn commands_meet_the_cold_start_budget() {
     assert!(
         Path::new(env!("CARGO_BIN_EXE_tm"))
             .components()
