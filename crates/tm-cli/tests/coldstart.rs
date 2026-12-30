@@ -345,8 +345,11 @@ fn run(size: usize, budget: impl Fn(u64, u64) -> u64) -> Vec<String> {
         let mut times: Vec<Duration> = (0..=RUNS)
             .map(|n| {
                 let started = Instant::now();
-                bench.tm(&write(name, n));
-                started.elapsed()
+                let out = bench.tm(&write(name, n));
+                let elapsed = started.elapsed();
+                // A failed publish is only a warning, and would read as fast.
+                assert!(out.stderr.is_empty(), "tm {name}: {out:?}");
+                elapsed
             })
             .skip(1)
             .collect();

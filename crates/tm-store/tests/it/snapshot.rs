@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tm_core::Actor;
 use tm_core::filter::Context;
@@ -154,6 +154,25 @@ fn a_publish_holds_the_last_write_while_a_reader_is_on_an_older_one() {
     assert_eq!(titles(&reader), ["first"], "still on the older version");
     let snapshot = Store::open_snapshot(&workspace.snapshot_path(), workspace.id).unwrap();
     assert_eq!(titles(&snapshot), ["first", "second"]);
+}
+
+#[test]
+fn a_publish_does_not_wait_out_another_writer() {
+    let home = TempDir::new();
+    let (workspace, mut store) = Workspace::create(home.path(), Uuid::now_v7()).unwrap();
+    let jace = Actor::human("jace");
+    let (project, _) = store.create_project(&jace, "TM", "Core").unwrap();
+    store.create_issue(&jace, project, "task", "first").unwrap();
+    let writer = Store::open(&workspace.store_path()).unwrap();
+    let begin = "BEGIN IMMEDIATE";
+    writer.connection().execute_batch(begin).unwrap();
+    let started = Instant::now();
+    store.publish_snapshot(&workspace.snapshot_path()).unwrap();
+    let waited = started.elapsed();
+    // Under the store's five-second busy timeout, with room for a slow runner.
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    let snapshot = Store::open_snapshot(&workspace.snapshot_path(), workspace.id).unwrap();
+    assert_eq!(titles(&snapshot), ["first"]);
 }
 
 /// Set in child processes: the Workspace's home and id.
