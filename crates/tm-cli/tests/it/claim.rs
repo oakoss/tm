@@ -936,15 +936,15 @@ fn a_session_releases_all_it_holds_and_nothing_else() {
     }
 }
 
-/// The heartbeat runs after every tool use; a session holding no Claim asks
-/// git nothing, and one holding a Claim asks it whom it acts for.
 #[test]
-fn a_heartbeat_asks_git_only_for_a_session_holding_a_claim() {
+fn a_heartbeat_asks_git_only_when_a_claim_is_due() {
     let scratch = Scratch::new();
     let (repo, mut store, project) = initialized(&scratch);
-    store
-        .create_issue(&Actor::human("jace"), project, "task", "t")
-        .unwrap();
+    for title in ["t", "u"] {
+        store
+            .create_issue(&Actor::human("jace"), project, "task", title)
+            .unwrap();
+    }
     drop(store);
     let (bin, log) = scratch.logged_git();
     let beat = || {
@@ -965,16 +965,25 @@ fn a_heartbeat_asks_git_only_for_a_session_holding_a_claim() {
     };
     assert_eq!(beat(), "", "no Claim, no git");
 
-    let took = tm_command()
-        .args(["claim", "TM-1"])
-        .current_dir(&repo)
-        .env("TM_HOME", scratch.home())
-        .env("TM_AGENT", "claude")
-        .env("TM_SESSION", "s1")
-        .env("TM_ACTOR", "jace")
-        .output()
-        .unwrap();
-    assert!(took.status.success(), "{took:?}");
+    let claim = |key: &str, lasting: &str, paths: &[&str]| {
+        let took = tm_command()
+            .args(["--json", "claim", key, "--for", lasting])
+            .args(paths)
+            .current_dir(&repo)
+            .env("TM_HOME", scratch.home())
+            .env("TM_AGENT", "claude")
+            .env("TM_SESSION", "s1")
+            .env("TM_ACTOR", "jace")
+            .output()
+            .unwrap();
+        assert!(took.status.success(), "{took:?}");
+        doc(&took)["data"]["claim"]["expires_ms"].as_i64().unwrap()
+    };
+    claim("TM-1", "2h", &[]);
+    assert_eq!(beat(), "", "a Claim not due, no git");
+    claim("TM-1", "2h", &["--paths", "src/**"]);
+    assert_eq!(beat(), "", "nor one taken again");
+    wait_until(claim("TM-2", "1s", &[]));
     assert!(beat().contains("user.email"), "a Claim to renew asks git");
 }
 
@@ -1062,10 +1071,11 @@ fn the_hook_heartbeat_tells_the_agent_each_warning_once() {
     );
     let took = run(
         &repo,
-        &["claim", "TM-2"],
+        &["--json", "claim", "TM-2", "--for", "1s"],
         &[("TM_ACTOR", "jace"), ("CLAUDE_CODE_SESSION_ID", "s3")],
     );
     assert!(took.status.success(), "{took:?}");
+    wait_until(doc(&took)["data"]["claim"]["expires_ms"].as_i64().unwrap());
     assert_eq!(hook(&repo, &harness), told(cannot));
     assert_eq!(hook(&repo, &harness), "", "the harness's session keys it");
     assert!(scratch.home().join("hooks/s3.reported").is_file());

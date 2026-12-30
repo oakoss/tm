@@ -293,9 +293,9 @@ fn a_codex_hooks_notes_are_kept_under_the_session_it_writes_in() {
         .create_issue(&Actor::human("jace"), project, "task", "t")
         .unwrap();
     drop(store);
-    // The session holds a Claim, then no TM_ACTOR leaves it none to renew it with.
+    // The session's Claim comes due, and no TM_ACTOR leaves it none to renew it with.
     let mut take = tm_command();
-    take.args(["claim", "TM-1"])
+    take.args(["--json", "claim", "TM-1", "--for", "1s"])
         .current_dir(&repo)
         .env("TM_HOME", scratch.home())
         .env("TM_ACTOR", "jace")
@@ -303,6 +303,8 @@ fn a_codex_hooks_notes_are_kept_under_the_session_it_writes_in() {
         .env("TM_SESSION", "outer");
     let took = take.output().unwrap();
     assert!(took.status.success(), "{took:?}");
+    let took: Value = serde_json::from_slice(&took.stdout).unwrap();
+    wait_until(took["data"]["claim"]["expires_ms"].as_i64().unwrap());
     let mut beat = tm_command();
     beat.args(["hook", "heartbeat", "codex"])
         .current_dir(&repo)

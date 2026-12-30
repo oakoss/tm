@@ -178,8 +178,9 @@ pub(crate) fn beat(reference: Option<&str>) -> Result<Beat, CliError> {
         let issue = reference
             .map(|reference| here.issue(reference))
             .transpose()?;
-        // After every tool use: a session holding no Claim skips git's email.
-        // A check that fails goes the whole way, which reports why.
+        // After every tool use: a session with no Claim due or taken over
+        // skips git's email and the write lock. A check that fails goes the
+        // whole way.
         if issue.is_none()
             && identity::agent_detected(here.env())
             && let Ok(reader) = here.reader()

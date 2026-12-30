@@ -772,16 +772,17 @@ impl Store {
 }
 
 impl Store {
-    /// Whether any Claim row, lapsed and handed ones included, could be
-    /// `agent`'s in `session`, to renew or as taken over from it, judged
-    /// without whom the Agent acts for; rows are read as a heartbeat reads
-    /// them, so a corrupt one fails here too.
+    /// Whether any Claim row, lapsed ones included, could be `agent`'s in
+    /// `session` and due for renewal, or taken over from it, judged without
+    /// whom the Agent acts for; rows are read as a heartbeat reads them, so a
+    /// corrupt one fails here too.
     ///
     /// # Errors
     ///
-    /// Any SQLite failure, or [`StoreError::Corrupt`] for a malformed row or
-    /// payload.
+    /// [`StoreError::Clock`], any SQLite failure, or [`StoreError::Corrupt`]
+    /// for a malformed row or payload.
     pub fn may_concern(&self, agent: &str, session: Option<&str>) -> Result<bool, StoreError> {
+        let at_ms = self.utc_ms()?;
         let mine = |take: &Take| take.agent == agent && take.session.as_deref() == session;
         let mut stmt = self.conn.prepare_cached(
             "SELECT issue_id, op_id, agent, on_behalf_of, expires_ms, ttl_ms, session, handed,
@@ -791,11 +792,14 @@ impl Store {
         let rows = stmt.query_map([], ClaimRow::read)?;
         for row in rows {
             let claim = row?.claim()?;
-            if claim.agent == agent && claim.session.as_deref() == session {
+            let own = !claim.handed && claim.agent == agent && claim.session.as_deref() == session;
+            if own && claim.due(at_ms) {
                 return Ok(true);
             }
+            // Its own Claim taken again is no takeover, unless for another human.
+            let retaken = |take: &Take| own && take.on_behalf_of == claim.on_behalf_of;
             if let Some(prev) = take_of(&self.conn, claim.id)?.and_then(|take| take.prev)
-                && take_of(&self.conn, prev)?.is_some_and(|take| mine(&take))
+                && take_of(&self.conn, prev)?.is_some_and(|take| mine(&take) && !retaken(&take))
             {
                 return Ok(true);
             }
