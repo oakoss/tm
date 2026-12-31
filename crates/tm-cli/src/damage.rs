@@ -99,6 +99,11 @@ impl Damage {
         self.store_checked && self.found.is_sound()
     }
 
+    /// The id of every operation read from the log.
+    pub(crate) fn log(&self) -> &HashSet<Uuid> {
+        &self.found.ops
+    }
+
     /// What was read, for a store found sound that still does not open.
     pub(crate) fn into_found(self) -> Inspection {
         self.found

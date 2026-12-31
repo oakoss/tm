@@ -196,7 +196,7 @@ fn a_sound_store_says_whether_its_newest_backup_can_be_read() {
     let data = &found["data"];
     assert_eq!(
         data["newest_backup"],
-        json!({ "date": "2026-12-01", "path": backup.to_str(), "unread": null })
+        json!({ "date": "2026-12-01", "path": backup.to_str(), "extra": 0, "unread": null })
     );
     assert_eq!(data["kept_backups"], json!([kept.to_str()]));
     assert!(data["backups"].is_null(), "{data}");
@@ -228,7 +228,29 @@ fn a_sound_store_says_whether_its_newest_backup_can_be_read() {
     );
 
     fs::remove_dir_all(&at.exports).unwrap();
-    assert!(healthy().0.0.contains("no backup yet\n"));
+    assert!(healthy().0.0.contains("no backups\n"));
+}
+
+/// Nothing in the store shows them gone, so it still reads as sound.
+#[test]
+fn records_the_store_lost_without_a_trace_are_missed_against_the_newest_backup() {
+    let at = Damaged::new();
+    let backup = at.export();
+    at.edit(&format!("DELETE FROM ops WHERE seq > {EARLY}"));
+    let out = at.command("tm").args(["--json", "doctor"]).output();
+    let found = doc(&out.unwrap());
+    let data = &found["data"];
+    assert_eq!(
+        (&data["healthy"], &data["damaged"]),
+        (&json!(true), &json!([]))
+    );
+    assert_eq!(data["newest_backup"]["extra"], LATE, "{data}");
+    let told = format!(
+        "the newest backup, {}, holds {LATE} records the store does not: ",
+        backup.display()
+    );
+    let warning = found["warnings"][0].as_str().unwrap();
+    assert!(warning.starts_with(&told), "{warning}");
 }
 
 #[test]

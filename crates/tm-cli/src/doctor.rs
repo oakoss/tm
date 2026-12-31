@@ -226,6 +226,9 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
         Ok(read) => read,
         Err(err) => return unopened(err),
     };
+    let today = jiff::ZonedDateTime::now().date();
+    // Before the log is read, as `against` needs.
+    let standing = Standing::of(&here.home, here.workspace.id, today);
     let damage = Damage::find(
         &here.home,
         &here.workspace,
@@ -265,10 +268,7 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     let fitting = matches!(&judged, Ok((_, by_rule)) if by_rule.is_empty());
     let healthy = sound && (fitting || !strict);
     // A damaged store has every backup listed instead.
-    let standing = damage.none().then(|| {
-        let today = jiff::ZonedDateTime::now().date();
-        Standing::of(&here.home, here.workspace.id, today)
-    });
+    let standing = (damage.none()).then(|| standing.against(damage.log()));
     let data = json!({
         "healthy": healthy,
         "damaged": damage.records_json(),

@@ -143,11 +143,30 @@ pub(crate) struct Standing {
     /// ahead, is passed over, as `tm export --dated` does.
     newest: Option<(Date, Listed)>,
     kept: Vec<PathBuf>,
-    /// Why no backup can be relied on, and what makes one that can.
+    /// How many operations the newest holds that the log does not.
+    extra: usize,
     pub(crate) warning: Option<String>,
 }
 
 impl Standing {
+    /// Held against `log`, which must be read after the backups were: a write
+    /// between the two could else back up operations `log` lacks.
+    pub(crate) fn against(mut self, log: &HashSet<Uuid>) -> Self {
+        if let Some((_, Listed { path, ops: Ok(ops) })) = &self.newest {
+            self.extra = ops.difference(log).count();
+            let records = match self.extra {
+                0 => return self,
+                1 => "1 record".to_owned(),
+                n => format!("{n} records"),
+            };
+            self.warning = Some(format!(
+                "the newest backup, {}, holds {records} the store does not: the store lost them, or an older backup was restored since; copy it somewhere safe before it is removed as old",
+                path.display()
+            ));
+        }
+        self
+    }
+
     pub(crate) fn of(home: &Path, workspace: Uuid, today: Date) -> Self {
         let dir = dir(home, workspace);
         let named = match named(&dir) {
@@ -176,6 +195,7 @@ impl Standing {
         Self {
             newest,
             kept: kept.into_iter().map(|(_, path)| path).collect(),
+            extra: 0,
             warning,
         }
     }
@@ -185,6 +205,7 @@ impl Standing {
             json!({
                 "date": date.to_string(),
                 "path": newest.path.display().to_string(),
+                "extra": newest.ops.is_ok().then_some(self.extra),
                 "unread": newest.ops.as_ref().err(),
             })
         })
@@ -205,7 +226,7 @@ impl Standing {
                 };
                 let _ = writeln!(text, "newest backup: {date}, {read}");
             }
-            None if self.warning.is_none() => text.push_str("no backup yet\n"),
+            None if self.warning.is_none() => text.push_str("no backups\n"),
             None => {}
         }
         if !self.kept.is_empty() {
