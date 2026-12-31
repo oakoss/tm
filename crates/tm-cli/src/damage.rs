@@ -11,7 +11,7 @@ use tm_store::workspace::Workspace;
 use tm_store::{Damaged, Inspection, Store};
 use uuid::Uuid;
 
-use crate::backup::{self, Listed};
+use crate::backup::{self, Backups, Listed, Standing};
 use crate::error::CliError;
 use crate::output::{local_time, printable};
 
@@ -28,6 +28,8 @@ pub(crate) struct Damage {
     pub(crate) store_checked: bool,
     /// `None` unless the store was read and is damaged.
     backups: Option<Vec<Listed>>,
+    /// `None` unless the store was read and is sound.
+    pub(crate) standing: Option<Standing>,
 }
 
 /// How many operations read from the log a backup lacks, and how many it holds
@@ -39,7 +41,8 @@ fn compare(log: &HashSet<Uuid>, backup: &HashSet<Uuid>) -> (usize, usize) {
 
 impl Damage {
     /// Reads `workspace`'s store, or its Snapshot, and lists the backups when
-    /// the store is damaged; `store` when it opened.
+    /// the store is damaged, or holds the newest against the log when it is
+    /// sound; `store` when it opened.
     ///
     /// # Errors
     ///
@@ -55,7 +58,12 @@ impl Damage {
         } else {
             workspace.store_path()
         };
+        // Before the log: a write between the two could else back up operations
+        // the log read before it lacks, which would look lost.
+        let today = jiff::ZonedDateTime::now().date();
+        let backups = (!snapshot).then(|| Backups::read(home, workspace.id, today));
         let found = tm_store::inspect(&path, snapshot)?;
+        let standing = (backups.filter(|_| found.is_sound())).map(|read| read.against(&found.ops));
         let key = |of: &Damaged| (store?.issue(of.subject?).ok()??).key;
         let keys = found.damaged.iter().map(key).collect();
         let damaged = !snapshot && !found.is_sound();
@@ -64,6 +72,7 @@ impl Damage {
             keys,
             store_checked: !snapshot,
             backups: damaged.then(|| backup::list(home, workspace.id)),
+            standing,
         })
     }
 
@@ -81,6 +90,7 @@ impl Damage {
             keys: Vec::new(),
             store_checked: true,
             backups: Some(backup::list(home, workspace.id)),
+            standing: None,
         }
     }
 
@@ -91,6 +101,7 @@ impl Damage {
             keys: Vec::new(),
             store_checked: true,
             backups: None,
+            standing: None,
         }
     }
 
@@ -284,6 +295,7 @@ mod tests {
                 backup(Ok(ids(&[1, 7, 8, 9]))),
                 backup(Err("could not be read: no".into())),
             ]),
+            standing: None,
         };
         let mut text = String::new();
         damage.write(&mut text);

@@ -1,6 +1,8 @@
 //! The day's backup of a Workspace, and the collection of old ones (ADR 0015).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,13 +11,13 @@ use std::time::{Duration, Instant};
 use jiff::ToSpan as _;
 use jiff::civil::Date;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::export;
 use crate::here::{self, Here};
-use crate::output::Output;
+use crate::output::{Output, printable};
 
 /// `[backups]` in `config.toml` in tm's home.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -96,35 +98,238 @@ pub(crate) struct Listed {
 /// Every backup of `workspace` in tm's `home`, newest first.
 pub(crate) fn list(home: &Path, workspace: Uuid) -> Vec<Listed> {
     let dir = dir(home, workspace);
-    let entries = match fs::read_dir(&dir).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
+    let read = |named: Named| Listed {
+        ops: operations(&named.path, workspace),
+        path: named.path,
+    };
+    match named(&dir) {
+        Ok(named) => named.into_iter().map(read).collect(),
         Err(err) => {
             let ops = Err(format!("could not be read: {err}"));
-            return vec![Listed { path: dir, ops }];
+            vec![Listed { path: dir, ops }]
         }
+    }
+}
+
+/// An entry of an exports directory named as a backup.
+struct Named {
+    date: Date,
+    slot: Slot,
+    path: PathBuf,
+    /// Whether it is a regular file, as every backup tm writes is.
+    file: bool,
+}
+
+/// In the order written: a day's own backup is newer than any it was kept
+/// from replacing.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Slot {
+    Kept(u32),
+    Own,
+}
+
+/// What an exports directory holds named as backups, newest first. A link to
+/// something missing, such as a disk not mounted, is an error, not none.
+fn named(dir: &Path) -> io::Result<Vec<Named>> {
+    let entries = match fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let dangling = [dir.parent().unwrap_or(dir), dir]
+                .into_iter()
+                .find(|at| fs::symlink_metadata(at).is_ok() && fs::metadata(at).is_err());
+            return match dangling {
+                Some(link) => Err(io::Error::other(format!(
+                    "{} links to something missing",
+                    link.display()
+                ))),
+                None => Ok(Vec::new()),
+            };
+        }
+        Err(err) => return Err(err),
     };
-    let mut dated: Vec<((Date, u32), PathBuf)> = entries
+    let mut named: Vec<Named> = entries
         .iter()
         .filter_map(|entry| {
             let name = entry.file_name();
             let name = name.to_str()?;
-            // A day's own backup is newer than any it was kept from replacing.
-            let own = date_of(name).map(|date| (date, u32::MAX));
-            Some((own.or_else(|| kept_of(name))?, entry.path()))
+            let own = date_of(name).map(|date| (date, Slot::Own));
+            let kept = || kept_of(name).map(|(date, n)| (date, Slot::Kept(n)));
+            let (date, slot) = own.or_else(kept)?;
+            Some(Named {
+                date,
+                slot,
+                path: entry.path(),
+                file: entry.file_type().is_ok_and(|kind| kind.is_file()),
+            })
         })
         .collect();
-    dated.sort_by(|a, b| b.cmp(a));
-    let read = |(_, path): ((Date, u32), PathBuf)| Listed {
-        ops: operations(&path, workspace),
-        path,
-    };
-    dated.into_iter().map(read).collect()
+    named.sort_by_key(|named| Reverse((named.date, named.slot)));
+    Ok(named)
+}
+
+impl Named {
+    /// Why this is no backup to rely on, when it is not: one dated later than
+    /// today was left by a clock that ran ahead.
+    fn passed_over(&self, today: Date) -> Option<&'static str> {
+        if !self.file && self.date == today && self.slot == Slot::Own {
+            Some(
+                "is not a file tm wrote; move it away, since tm takes no daily backup while it is there",
+            )
+        } else if !self.file {
+            Some("is not a file tm wrote, so it was passed over as a backup")
+        } else if self.date > today && self.slot == Slot::Own {
+            Some("is dated later than today, so it was passed over as a backup")
+        } else {
+            None
+        }
+    }
+}
+
+/// The newest dated export up to `today`.
+fn current(named: &[Named], today: Date) -> Option<&Named> {
+    (named.iter()).find(|named| named.slot == Slot::Own && named.passed_over(today).is_none())
+}
+
+/// A sound store's backups, before they are held against its log. Only the
+/// newest is read, since each takes as long to read as the log does.
+pub(crate) struct Backups {
+    newest: Option<(Date, Listed)>,
+    /// `None` when the directory could not be read.
+    kept: Option<Vec<PathBuf>>,
+    warnings: Vec<String>,
+}
+
+impl Backups {
+    pub(crate) fn read(home: &Path, workspace: Uuid, today: Date) -> Self {
+        let dir = dir(home, workspace);
+        let named = match named(&dir) {
+            Ok(named) => named,
+            Err(err) => {
+                let warning = format!("the backups could not be read: {}: {err}", dir.display());
+                return Self {
+                    newest: None,
+                    kept: None,
+                    warnings: vec![warning],
+                };
+            }
+        };
+        let newest = current(&named, today).map(|named| {
+            let ops = operations(&named.path, workspace);
+            let path = named.path.clone();
+            (named.date, Listed { path, ops })
+        });
+        let passed_over = |named: &Named| {
+            let why = named.passed_over(today)?;
+            Some(format!("{} {why}", named.path.display()))
+        };
+        Self {
+            newest,
+            warnings: named.iter().filter_map(passed_over).collect(),
+            kept: Some(
+                (named.into_iter())
+                    .filter(|named| named.slot != Slot::Own && named.file)
+                    .map(|named| named.path)
+                    .collect(),
+            ),
+        }
+    }
+
+    pub(crate) fn against(self, log: &HashSet<Uuid>) -> Standing {
+        let mut warnings = self.warnings;
+        let newest = self.newest.map(|(date, Listed { path, ops })| {
+            let extra = ops.map(|ops| ops.difference(log).count());
+            let shown = path.display();
+            match &extra {
+                Ok(0) => {}
+                Ok(n) => {
+                    let records = if *n == 1 { "record" } else { "records" };
+                    warnings.push(format!(
+                        "the newest backup, {shown}, holds {n} {records} the store does not: the store lost them, or an older backup was restored since; copy it somewhere safe before it is removed as old"
+                    ));
+                }
+                // The export's collection may remove it.
+                Err(why) => warnings.push(format!(
+                    "the newest backup, {shown}, {}; move it somewhere safe in case it can be mended, then tm export --dated writes a fresh one",
+                    printable(why)
+                )),
+            }
+            Newest { date, path, extra }
+        });
+        Standing {
+            newest,
+            kept: self.kept,
+            warnings,
+        }
+    }
+}
+
+/// How a sound store's backups stand to its log.
+pub(crate) struct Standing {
+    newest: Option<Newest>,
+    /// `None` when the directory could not be read.
+    kept: Option<Vec<PathBuf>>,
+    pub(crate) warnings: Vec<String>,
+}
+
+struct Newest {
+    date: Date,
+    path: PathBuf,
+    /// How many operations it holds that the log does not, or why it could
+    /// not be read.
+    extra: Result<usize, String>,
+}
+
+impl Standing {
+    pub(crate) fn newest_json(&self) -> Value {
+        self.newest.as_ref().map_or(Value::Null, |newest| {
+            json!({
+                "date": newest.date.to_string(),
+                "path": newest.path.display().to_string(),
+                "extra": newest.extra.as_ref().ok(),
+                "unread": newest.extra.as_ref().err(),
+            })
+        })
+    }
+
+    pub(crate) fn kept_json(&self) -> Value {
+        let shown = |path: &PathBuf| path.display().to_string();
+        (self.kept.as_ref()).map_or(Value::Null, |kept| kept.iter().map(shown).collect())
+    }
+
+    pub(crate) fn write(&self, text: &mut String) {
+        let kept = self.kept.as_deref();
+        match (&self.newest, kept) {
+            (Some(Newest { date, extra, .. }), _) => {
+                let read = if extra.is_ok() {
+                    "readable"
+                } else {
+                    "not usable"
+                };
+                let _ = writeln!(text, "newest backup: {date}, {read}");
+            }
+            (None, Some([])) if self.warnings.is_empty() => text.push_str("no backups\n"),
+            (None, Some(_)) => text.push_str("no current backup\n"),
+            (None, None) => {}
+        }
+        let kept = kept.unwrap_or_default();
+        if !kept.is_empty() {
+            text.push_str(
+                "backups kept from being replaced, which stay until a person deletes them:\n",
+            );
+        }
+        for path in kept {
+            let _ = writeln!(text, "  {}", path.display());
+        }
+    }
 }
 
 fn operations(path: &Path, workspace: Uuid) -> Result<HashSet<Uuid>, String> {
-    let bytes = fs::read(path).map_err(|err| format!("could not be read: {err}"))?;
-    ids(&bytes, workspace)
+    let unread = |err: io::Error| format!("could not be read: {err}");
+    // Reading a pipe would wait for ever.
+    if !fs::metadata(path).map_err(unread)?.is_file() {
+        return Err("is not a file tm wrote".to_owned());
+    }
+    ids(&fs::read(path).map_err(unread)?, workspace)
 }
 
 fn ids(mut export: &[u8], workspace: Uuid) -> Result<HashSet<Uuid>, String> {
@@ -219,17 +424,14 @@ impl Exports {
                 1 => "holds 1 record the log no longer does".to_owned(),
                 n => format!("holds {n} records the log no longer does"),
             },
-            Err(why) => why,
+            Err(why) => printable(&why),
         };
         // Past the highest there, since `list` takes a higher one for newer.
-        let entries = fs::read_dir(&self.dir)
-            .and_then(Iterator::collect::<io::Result<Vec<_>>>)
-            .map_err(|err| CliError::io(&self.dir, &err))?;
-        let highest = entries
-            .iter()
-            .filter_map(|entry| kept_of(entry.file_name().to_str()?))
-            .filter_map(|(of, n)| (of == date).then_some(n))
-            .max();
+        let named = named(&self.dir).map_err(|err| CliError::io(&self.dir, &err))?;
+        let highest = (named.iter()).find_map(|named| match named.slot {
+            Slot::Kept(n) if named.date == date => Some(n),
+            _ => None,
+        });
         let kept = self.dir.join(kept_name(date, highest.unwrap_or(0) + 1));
         fs::rename(&target, &kept).map_err(|err| {
             let message = format!(
@@ -441,7 +643,8 @@ fn dated_in(here: Here) -> Result<Output, CliError> {
     let checked = export::stage(&here, &exports.dir)?;
     let today = jiff::ZonedDateTime::now().date();
     let target = exports.file(today);
-    let newest = newest_export(&exports.dir, today)?;
+    let named = named(&exports.dir).map_err(|err| CliError::io(&exports.dir, &err))?;
+    let newest = current(&named, today).map(|named| named.path.clone());
     let ops = checked.ops();
     let mut warnings = Vec::new();
     let held = match newest.as_ref().map(|newest| (newest, fs::read(newest))) {
@@ -487,21 +690,6 @@ fn dated_in(here: Here) -> Result<Output, CliError> {
     output.warnings = here.warnings;
     output.warnings.extend(warnings);
     Ok(output)
-}
-
-/// The newest dated export in `dir` up to `today`, among the regular files
-/// tm names; one dated later, left by a clock that ran ahead, is passed over.
-fn newest_export(dir: &Path, today: Date) -> Result<Option<PathBuf>, CliError> {
-    let entries = fs::read_dir(dir).map_err(|err| CliError::io(dir, &err))?;
-    Ok(entries
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .filter_map(|entry| {
-            let date = date_of(entry.file_name().to_str()?)?;
-            (date <= today).then(|| (date, entry.path()))
-        })
-        .max()
-        .map(|(_, path)| path))
 }
 
 /// An export without its header line, which carries the time it was made.

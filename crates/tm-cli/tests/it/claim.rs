@@ -592,6 +592,7 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
     let out = tm(&scratch, &repo, &["--json", "doctor"]);
     insta::assert_json_snapshot!(doc(&out), {
         ".data.problems[].seq" => "[seq]",
+        ".data.newest_backup" => "[backup]",
     }, @r#"
     {
       "data": {
@@ -599,7 +600,9 @@ fn claim_release_and_doctor_answer_in_fixed_shapes() {
         "damaged": [],
         "file_faults": [],
         "healthy": false,
+        "kept_backups": [],
         "lost_claims": [],
+        "newest_backup": "[backup]",
         "not_checked": null,
         "problems": [
           {
@@ -647,7 +650,7 @@ fn doctor_lists_lost_claims_apart_from_operations_that_did_not_apply() {
     let out = tm(&scratch, &repo, &["doctor"]);
     assert_eq!(
         text(&out.stdout),
-        "every logged operation applied\nevery Issue in TM fits its Scheme\n"
+        "every logged operation applied\nno backups\nevery Issue in TM fits its Scheme\n"
     );
 
     // A lost Claim alone is no fault, however strict.

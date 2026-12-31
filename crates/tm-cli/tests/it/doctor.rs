@@ -170,6 +170,188 @@ fn mode(path: &Path, mode: u32) {
 }
 
 #[test]
+fn a_sound_store_says_whether_its_newest_backup_can_be_read() {
+    let at = Damaged::new();
+    let healthy = || {
+        let out = at.command("tm").arg("doctor").output().unwrap();
+        assert!(out.status.success(), "a backup is no fault: {out:?}");
+        let out = (text(&out.stdout), text(&out.stderr));
+        let found = at.command("tm").args(["--json", "doctor"]).output();
+        (out, doc(&found.unwrap()))
+    };
+    let backup = at.exports.join(BACKED_UP);
+    let good = fs::read(&backup).unwrap();
+    let kept = ["2026-12-02-kept-2.jsonl", "2026-12-02-kept.jsonl"];
+    let kept = kept.map(|name| at.exports.join(name));
+    for kept in &kept {
+        fs::write(kept, "damaged").unwrap();
+    }
+    let ((said, warned), found) = healthy();
+    assert!(
+        said.contains("newest backup: 2026-12-01, readable\n"),
+        "{said}"
+    );
+    let told = format!(
+        "until a person deletes them:\n  {}\n  {}\n",
+        kept[0].display(),
+        kept[1].display()
+    );
+    assert!(said.contains(&told), "{said}");
+    assert_eq!(warned, "");
+    let data = &found["data"];
+    assert_eq!(
+        data["newest_backup"],
+        json!({ "date": "2026-12-01", "path": backup.to_str(), "extra": 0, "unread": null })
+    );
+    assert_eq!(data["kept_backups"], json!([&kept[0], &kept[1]]));
+    assert!(data["backups"].is_null(), "{data}");
+
+    fs::write(&backup, &good[..good.len() - 20]).unwrap();
+    let ((said, warned), found) = healthy();
+    assert!(said.contains("newest backup: 2026-12-01, not usable\n"));
+    let start = format!(
+        "the newest backup, {}, cannot be restored: ",
+        backup.display()
+    );
+    let end = "in case it can be mended, then tm export --dated writes a fresh one";
+    assert!(warned.contains(&start) && warned.contains(end), "{warned}");
+    let warning = found["warnings"][0].as_str().unwrap();
+    assert!(warning.starts_with(&start) && warning.ends_with(end));
+    let newest = &found["data"]["newest_backup"];
+    assert!(newest["unread"].is_string() && newest["extra"].is_null());
+    // The remedy it names is one.
+    at.export();
+    assert!(healthy().0.0.contains(", readable\n"));
+
+    // Text from the file cannot drive the terminal.
+    let newest = at.export();
+    let forged = fs::read_to_string(&newest).unwrap().replacen(
+        r#""format":"tm-export""#,
+        r#""format":"\u001b[31mFORGED\nline""#,
+        1,
+    );
+    fs::write(&newest, forged).unwrap();
+    let ((_, warned), _) = healthy();
+    assert!(warned.contains("FORGED"), "{warned}");
+    assert!(!warned.contains('\u{1b}'), "{warned:?}");
+    assert_eq!(warned.lines().count(), 1, "{warned}");
+}
+
+fn today() -> jiff::civil::Date {
+    jiff::ZonedDateTime::now().date()
+}
+
+/// `tm export --dated` compares with no other, so its remedy would not help.
+#[test]
+fn what_the_dated_export_passes_over_doctor_does_too_and_says_so() {
+    let at = Damaged::new();
+    let report = || {
+        let out = at.command("tm").arg("doctor").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let taken = at.exports.join(format!("{}.jsonl", today()));
+    fs::create_dir(&taken).unwrap();
+    at.back_up("2999-01-01.jsonl", b"damaged");
+    let folder = at.exports.join("2026-12-03-kept.jsonl");
+    fs::create_dir(&folder).unwrap();
+    let (said, warned) = report();
+    assert!(said.contains("newest backup: 2026-12-01, readable\n"));
+    assert!(!said.contains("kept"), "{said}");
+    for (name, why) in [
+        (
+            taken.as_path(),
+            "is not a file tm wrote; move it away, since tm takes no daily backup while",
+        ),
+        (
+            &at.exports.join("2999-01-01.jsonl"),
+            "is dated later than today, so it was passed over",
+        ),
+        (&folder, "is not a file tm wrote, so it was passed over"),
+    ] {
+        let told = format!("{} {why}", name.display());
+        assert!(warned.contains(&told), "{warned}");
+    }
+
+    // None that is current is not none at all.
+    fs::remove_dir(&folder).unwrap();
+    fs::remove_dir(&taken).unwrap();
+    fs::remove_file(at.exports.join(BACKED_UP)).unwrap();
+    assert!(report().0.contains("no current backup\n"));
+    let kept = at.exports.join("2026-12-02-kept.jsonl");
+    fs::rename(at.exports.join("2999-01-01.jsonl"), kept).unwrap();
+    assert!(report().0.contains("no current backup\n"));
+}
+
+#[test]
+fn backups_that_cannot_be_looked_at_are_not_none() {
+    let at = Damaged::new();
+    let report = || {
+        let out = at.command("tm").arg("doctor").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let found = at.command("tm").args(["--json", "doctor"]).output();
+        (text(&out.stdout), doc(&found.unwrap()))
+    };
+    let unseen = |why: &str| {
+        let (said, found) = report();
+        assert!(!said.contains("backup"), "{said}");
+        assert!(found["data"]["kept_backups"].is_null(), "{found}");
+        let warning = found["warnings"][0].as_str().unwrap();
+        assert!(warning.starts_with("the backups could not be read: "));
+        assert!(warning.contains(why), "{warning}");
+    };
+    mode(&at.exports, 0o000);
+    unseen("Permission denied");
+    mode(&at.exports, 0o755);
+
+    // As on a disk that is not mounted, linked at either level.
+    let whole = at.exports.parent().unwrap();
+    let elsewhere = at.home.join("elsewhere");
+    for link in [&at.exports, whole] {
+        fs::rename(link, &elsewhere).unwrap();
+        symlink(at.home.join("unmounted"), link).unwrap();
+        unseen("links to something missing");
+        fs::remove_file(link).unwrap();
+        fs::rename(&elsewhere, link).unwrap();
+    }
+    // A link that works holds none for a Workspace not yet backed up.
+    fs::remove_dir_all(&at.exports).unwrap();
+    fs::rename(whole, &elsewhere).unwrap();
+    symlink(&elsewhere, whole).unwrap();
+    let (said, found) = report();
+    assert!(said.contains("no backups\n"), "{said}");
+    assert_eq!(found["data"]["kept_backups"], json!([]));
+}
+
+/// Nothing in the store shows them gone, so it still reads as sound.
+#[test]
+fn records_the_store_lost_without_a_trace_are_missed_against_the_newest_backup() {
+    for (lost, told) in [(LATE, "4 records"), (1, "1 record")] {
+        let at = Damaged::new();
+        let backup = at.export();
+        let left = EARLY + LATE - lost;
+        at.edit(&format!("DELETE FROM ops WHERE seq > {left}"));
+        // Written since, so the log is as long as the backup again.
+        for _ in 0..lost {
+            at.data(&["comment", "TM-1", "since"]);
+        }
+        let out = at.command("tm").args(["--json", "doctor"]).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let found = doc(&out);
+        let data = &found["data"];
+        assert_eq!(data["damaged"], json!([]), "{data}");
+        assert_eq!(data["newest_backup"]["extra"], lost, "{data}");
+        let told = format!(
+            "the newest backup, {}, holds {told} the store does not: ",
+            backup.display()
+        );
+        let warning = found["warnings"][0].as_str().unwrap();
+        assert!(warning.starts_with(&told), "{warning}");
+    }
+}
+
+#[test]
 fn a_damaged_record_is_named_and_the_backups_compared() {
     let at = Damaged::new();
     at.edit("UPDATE ops SET payload = replace(payload, 'a note', 'a nope') WHERE kind = 'comment'");
@@ -182,6 +364,9 @@ fn a_damaged_record_is_named_and_the_backups_compared() {
         (&json!("TM-1"), &json!("comment"), &json!([]))
     );
     assert!(record["op_id"].is_string() && record["subject"].is_string());
+    // Every backup is listed below, and no export would work.
+    assert!(!said.contains("newest backup"), "{said}");
+    assert!(found["newest_backup"].is_null() && found["kept_backups"].is_null());
     let backup = at.exports.join(BACKED_UP);
     let backup = backup.display();
     assert_eq!(
@@ -288,6 +473,11 @@ fn every_backup_is_listed_newest_first_with_what_it_holds() {
     let unread = at.exports.join("2031-01-03.jsonl");
     mode(&unread, 0o000);
     at.back_up("notes.jsonl", older.as_bytes());
+    // Reading it would hang.
+    let pipe = Command::new("mkfifo")
+        .arg(at.exports.join("2026-11-30.jsonl"))
+        .status();
+    assert!(pipe.unwrap().success());
 
     // The tail goes without a trace, and only a backup shows it.
     at.edit(&format!("DELETE FROM ops WHERE seq > {EARLY}"));
@@ -307,8 +497,10 @@ fn every_backup_is_listed_newest_first_with_what_it_holds() {
             "2026-12-02-kept-2.jsonl",
             BACKED_UP,
             "2026-12-01-kept.jsonl",
+            "2026-11-30.jsonl",
         ]
     );
+    assert_eq!(listed[6]["unread"], "is not a file tm wrote");
     for (entry, why) in listed.iter().zip([
         "could not be read: ",
         "cannot be restored: ",

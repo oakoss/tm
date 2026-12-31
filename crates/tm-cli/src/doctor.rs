@@ -11,6 +11,7 @@ use tm_core::violation::Violation;
 use tm_store::workspace::{self, Workspace, WorkspaceError};
 use tm_store::{IssueView, StoreError, Unapplied};
 
+use crate::backup::Standing;
 use crate::damage::Damage;
 use crate::error::{CliError, MISSING_TABLE};
 use crate::here::{self, Here};
@@ -205,6 +206,8 @@ fn unopened(err: CliError) -> Result<Output, CliError> {
         "file_faults": damage.faults(),
         "store_checked": damage.store_checked,
         "backups": damage.backups_json(),
+        "newest_backup": null,
+        "kept_backups": null,
         "scheme": null,
         "lost_claims": null,
         "problems": null,
@@ -261,12 +264,15 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     let sound = damage.none() && problems.is_empty() && !broken;
     let fitting = matches!(&judged, Ok((_, by_rule)) if by_rule.is_empty());
     let healthy = sound && (fitting || !strict);
+    let standing = damage.standing.as_ref();
     let data = json!({
         "healthy": healthy,
         "damaged": damage.records_json(),
         "file_faults": damage.faults(),
         "store_checked": damage.store_checked,
         "backups": damage.backups_json(),
+        "newest_backup": standing.map(Standing::newest_json),
+        "kept_backups": standing.map(Standing::kept_json),
         "scheme": scheme,
         "lost_claims": lost.iter().map(entry).collect::<Vec<_>>(),
         "problems": problems.iter().map(entry).collect::<Vec<_>>(),
@@ -299,12 +305,17 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
             let _ = writeln!(text, "  {} {}", row.op_id, printable(&row.reason));
         }
     }
+    if let Some(standing) = standing {
+        standing.write(&mut text);
+    }
     write_judged(&mut text, &judged, &damage);
     // The unapplied warning every other command gives is this report's own
     // subject; that it read the Snapshot, or that the Scheme changed, is not.
     let mut output = Output::new(text, data);
     output.unhealthy = !healthy;
     output.warnings.extend(here.snapshot);
+    let standing = damage.standing.map(|standing| standing.warnings);
+    output.warnings.extend(standing.unwrap_or_default());
     (output.warnings).extend(
         here.warnings
             .into_iter()

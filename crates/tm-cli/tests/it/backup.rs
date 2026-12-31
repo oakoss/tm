@@ -492,7 +492,11 @@ fn a_dated_export_never_replaces_records_the_log_lost() {
 
     // One that cannot be read may hold more, and takes a name of its own.
     let file = dir.join(format!("{}.jsonl", today()));
-    for (n, why) in [(2, "could not be read"), (3, "cannot be restored")] {
+    for (n, why) in [
+        (2, "could not be read"),
+        (3, "cannot be restored"),
+        (4, "cannot be restored"),
+    ] {
         let mut old = fs::read(&file).unwrap();
         if n == 2 {
             fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
