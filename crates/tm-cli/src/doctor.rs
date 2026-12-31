@@ -226,9 +226,6 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
         Ok(read) => read,
         Err(err) => return unopened(err),
     };
-    let today = jiff::ZonedDateTime::now().date();
-    // Before the log is read, as `against` needs.
-    let standing = Standing::of(&here.home, here.workspace.id, today);
     let damage = Damage::find(
         &here.home,
         &here.workspace,
@@ -267,16 +264,15 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     let sound = damage.none() && problems.is_empty() && !broken;
     let fitting = matches!(&judged, Ok((_, by_rule)) if by_rule.is_empty());
     let healthy = sound && (fitting || !strict);
-    // A damaged store has every backup listed instead.
-    let standing = (damage.none()).then(|| standing.against(damage.log()));
+    let standing = damage.standing.as_ref();
     let data = json!({
         "healthy": healthy,
         "damaged": damage.records_json(),
         "file_faults": damage.faults(),
         "store_checked": damage.store_checked,
         "backups": damage.backups_json(),
-        "newest_backup": standing.as_ref().map(Standing::newest_json),
-        "kept_backups": standing.as_ref().map(Standing::kept_json),
+        "newest_backup": standing.map(Standing::newest_json),
+        "kept_backups": standing.map(Standing::kept_json),
         "scheme": scheme,
         "lost_claims": lost.iter().map(entry).collect::<Vec<_>>(),
         "problems": problems.iter().map(entry).collect::<Vec<_>>(),
@@ -309,7 +305,7 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
             let _ = writeln!(text, "  {} {}", row.op_id, printable(&row.reason));
         }
     }
-    if let Some(standing) = &standing {
+    if let Some(standing) = standing {
         standing.write(&mut text);
     }
     write_judged(&mut text, &judged, &damage);
@@ -318,7 +314,8 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     let mut output = Output::new(text, data);
     output.unhealthy = !healthy;
     output.warnings.extend(here.snapshot);
-    (output.warnings).extend(standing.and_then(|standing| standing.warning));
+    let standing = damage.standing.map(|standing| standing.warnings);
+    output.warnings.extend(standing.unwrap_or_default());
     (output.warnings).extend(
         here.warnings
             .into_iter()
