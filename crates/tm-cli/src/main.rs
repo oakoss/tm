@@ -305,8 +305,10 @@ enum Command {
     },
     /// Show what happened to an Issue, oldest first.
     ///
-    /// Each write with when, who, and the batch to give `tm undo`. Claim
-    /// renewals are left out.
+    /// Each write with when, who, and the batch to give `tm undo`. Under a
+    /// long text that was rewritten, `-` marks a line it lost, `+` one it
+    /// gained, and `~` one mostly kept, its words marked [-lost-] and
+    /// {+gained+}. Claim renewals are left out.
     History {
         /// The Issue's Key, such as CPL-42, or its full id.
         issue: String,

@@ -20,8 +20,9 @@ Find work
   tm list is:blocked         the open Issues an open Issue or a Gate holds
                              back, each with what holds it;
                              blocked-by:KEY, what KEY blocks
-  tm history KEY             what happened to an Issue, who did it, and
-                             each write's batch for tm undo
+  tm history KEY             what happened to an Issue, who did it, what
+                             a rewritten text lost and gained, and each
+                             write's batch for tm undo
   tm sessions                recent Agent sessions, the Issues each wrote
                              and how to resume it
 

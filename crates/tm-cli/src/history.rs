@@ -10,6 +10,7 @@ use tm_core::op::ClaimAction;
 use tm_store::{HistoryEntry, Store, short_session};
 use uuid::Uuid;
 
+use crate::diff;
 use crate::edit::{self, Changed};
 use crate::error::CliError;
 use crate::fields;
@@ -135,6 +136,9 @@ pub(crate) fn render(
                 "lost": entry.lost,
             })
         };
+        let line = rewritten(entry, stored.as_ref(), &names)
+            .iter()
+            .fold(line, |text, changed| format!("{text}\n    {changed}"));
         match writes.last_mut() {
             Some(write) if same_write(write.first, entry) => {
                 write.lines.push(line);
@@ -402,6 +406,22 @@ fn describe(
         None => line,
     };
     Ok((line, stored))
+}
+
+/// The lines a write changed in a text too long for its own line, `before`
+/// being what it replaced.
+fn rewritten(entry: &HistoryEntry, before: Option<&Value>, names: &Names<'_>) -> Vec<String> {
+    let after = match &entry.change {
+        Change::SetField { value, .. } => value.as_str().unwrap_or_default(),
+        Change::EditComment { body, .. } => body,
+        _ => return Vec::new(),
+    };
+    match before.and_then(Value::as_str) {
+        Some(before) if edit::long(before) || edit::long(after) => {
+            diff::rewritten(&names.mentions.shown(before), &names.mentions.shown(after))
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Keeps each comment's text in `before` under `comment/<id>`, and gives an
