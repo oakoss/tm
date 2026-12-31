@@ -277,7 +277,8 @@ fn every_backup_is_listed_newest_first_with_what_it_holds() {
     let at = Damaged::new();
     let older = fs::read_to_string(at.exports.join(BACKED_UP)).unwrap();
     let full = at.export();
-    fs::rename(full, at.exports.join("2026-12-02.jsonl")).unwrap();
+    fs::rename(full, at.exports.join("2026-12-02-kept-2.jsonl")).unwrap();
+    at.back_up("2026-12-01-kept.jsonl", older.as_bytes());
     let id = at.dir.file_name().unwrap().to_str().unwrap();
     let other = older.replace(id, "01a2c93c-d233-70b5-a154-64af10c0cc05");
     at.back_up("2031-01-01.jsonl", other.as_bytes());
@@ -303,8 +304,9 @@ fn every_backup_is_listed_newest_first_with_what_it_holds() {
             "2031-01-03.jsonl",
             "2031-01-02.jsonl",
             "2031-01-01.jsonl",
-            "2026-12-02.jsonl",
+            "2026-12-02-kept-2.jsonl",
             BACKED_UP,
+            "2026-12-01-kept.jsonl",
         ]
     );
     for (entry, why) in listed.iter().zip([
