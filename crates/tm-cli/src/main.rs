@@ -305,8 +305,10 @@ enum Command {
     },
     /// Show what happened to an Issue, oldest first.
     ///
-    /// Each write with when, who, and the batch to give `tm undo`. Claim
-    /// renewals are left out.
+    /// Each write with when, who, and the batch to give `tm undo`. Under a
+    /// long text that was rewritten, `-` marks a line it lost, `+` one it
+    /// gained, and `~` one mostly kept, its words marked [-lost-] and
+    /// {+gained+}. Claim renewals are left out.
     History {
         /// The Issue's Key, such as CPL-42, or its full id.
         issue: String,
@@ -857,7 +859,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Sessions { limit }) => session::list(limit, json),
         Some(Command::Shortlist(args)) => shortlist::run(&args, json),
         Some(Command::Show(args)) => show::run(&args),
-        Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all),
+        Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all, json),
         Some(Command::Undo {
             batch,
             dry_run,

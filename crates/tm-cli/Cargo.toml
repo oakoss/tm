@@ -15,6 +15,7 @@ clap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+similar.workspace = true
 tm-core.workspace = true
 tm-store.workspace = true
 tm-tui.workspace = true
@@ -26,6 +27,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+proptest.workspace = true
 rexpect = "0.7.1"
 rusqlite.workspace = true
 
