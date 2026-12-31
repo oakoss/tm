@@ -109,10 +109,14 @@ impl Damaged {
         fs::write(self.exports.join(name), bytes).unwrap();
     }
 
+    fn edit(&self, sql: &str) {
+        Self::edit_file(&self.db(), sql);
+    }
+
     /// Runs `sql` past the triggers that keep the log as written, which are
     /// put back, since tm refuses a store without them.
-    fn edit(&self, sql: &str) {
-        let raw = Connection::open(self.db()).unwrap();
+    fn edit_file(db: &Path, sql: &str) {
+        let raw = Connection::open(db).unwrap();
         let guards =
             "SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = 'ops'";
         let guards: Vec<(String, String)> = raw
@@ -392,7 +396,8 @@ fn a_store_that_fails_for_want_of_disk_is_not_called_damaged() {
 fn a_store_only_its_snapshot_speaks_for_is_neither_passed_nor_failed() {
     for (damage, said) in [
         ("none", "only the Snapshot was read"),
-        ("a page", "only the Snapshot was read"),
+        ("a page", "\nthe Snapshot's file is damaged:\n"),
+        ("a record", "\ndamaged records in the Snapshot's log:\n"),
         (
             "not a database",
             "run tm doctor where tm may open the store",
@@ -405,6 +410,8 @@ fn a_store_only_its_snapshot_speaks_for_is_neither_passed_nor_failed() {
             let mut bytes = fs::read(&snapshot).unwrap();
             bytes[from..from + page].fill(0xff);
             fs::write(&snapshot, bytes).unwrap();
+        } else if damage == "a record" {
+            Damaged::edit_file(&snapshot, "UPDATE ops SET actor = 'codex' WHERE seq = 3");
         } else if damage != "none" {
             fs::write(&snapshot, "hello".repeat(2_000)).unwrap();
         }
@@ -416,7 +423,13 @@ fn a_store_only_its_snapshot_speaks_for_is_neither_passed_nor_failed() {
         assert_eq!(out.status.code(), Some(1), "{out:?}");
         let printed = text(&out.stdout) + &text(&out.stderr);
         assert!(printed.contains(said), "{damage}: {printed}");
-        for line in ["backups", "fix: tm doctor", "every logged operation"] {
+        for line in [
+            "backups",
+            "fix: tm doctor",
+            "every logged operation",
+            "tm rebuild",
+            "the database file",
+        ] {
             assert!(!printed.contains(line), "{damage}: {printed}");
         }
         let sound = at.data(&["doctor"]);

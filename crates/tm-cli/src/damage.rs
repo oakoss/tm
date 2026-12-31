@@ -15,8 +15,8 @@ use crate::backup::{self, Listed};
 use crate::error::CliError;
 use crate::output::{local_time, printable};
 
-/// How many of SQLite's findings on a damaged file the text lists; the JSON
-/// holds them all.
+/// How many of SQLite's findings on a damaged file the text lists. The JSON
+/// holds all it gave, and it stops at 100, so no count of the rest is told.
 const FAULTS_SHOWN: usize = 5;
 
 /// What was found reading a store, and its backups when it is damaged.
@@ -165,8 +165,13 @@ impl Damage {
                 "only the Snapshot was read, so the store itself was not checked: run tm doctor where tm may open the store\n",
             );
         }
+        let (log, file) = if self.store_checked {
+            ("the log", "the database file")
+        } else {
+            ("the Snapshot's log", "the Snapshot's file")
+        };
         if !self.found.damaged.is_empty() {
-            text.push_str("damaged records in the log:\n");
+            let _ = writeln!(text, "damaged records in {log}:");
         }
         let keys = self.keys.iter().chain(std::iter::repeat(&None));
         for (record, key) in self.found.damaged.iter().zip(keys) {
@@ -174,13 +179,16 @@ impl Damage {
         }
         let faults = &self.found.faults;
         if !faults.is_empty() {
-            text.push_str("the database file is damaged:\n");
+            let _ = writeln!(text, "{file} is damaged:");
         }
         for fault in faults.iter().take(FAULTS_SHOWN) {
             let _ = writeln!(text, "  {}", printable(fault));
         }
-        if let Some(more @ 1..) = faults.len().checked_sub(FAULTS_SHOWN) {
-            let _ = writeln!(text, "  and {more} more: tm doctor --json");
+        if faults.len() > FAULTS_SHOWN {
+            text.push_str("  and more: tm doctor --json\n");
+        }
+        if !self.store_checked {
+            return;
         }
         if !faults.is_empty() && self.found.log_is_sound() {
             text.push_str("every record read from the log is sound\n");
@@ -287,7 +295,7 @@ mod tests {
                  comment  operation {id}  a UTC offset is out of range\n\
                  the database file is damaged:\n  \
                  fault 1\n  fault 2\n  fault 3\n  fault 4\n  fault 5\n  \
-                 and 2 more: tm doctor --json\n\
+                 and more: tm doctor --json\n\
                  tm rebuild cannot mend the log: it needs every record\n\
                  its backups, against the records read from the log:\n  \
                  /b.jsonl  holds them all\n  \
