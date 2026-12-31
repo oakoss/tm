@@ -170,6 +170,68 @@ fn mode(path: &Path, mode: u32) {
 }
 
 #[test]
+fn a_sound_store_says_whether_its_newest_backup_can_be_read() {
+    let at = Damaged::new();
+    let healthy = || {
+        let out = at.command("tm").arg("doctor").output().unwrap();
+        assert!(out.status.success(), "a backup is no fault: {out:?}");
+        let out = (text(&out.stdout), text(&out.stderr));
+        let found = at.command("tm").args(["--json", "doctor"]).output();
+        (out, doc(&found.unwrap()))
+    };
+    let backup = at.exports.join(BACKED_UP);
+    let good = fs::read(&backup).unwrap();
+    // Passed over: one kept aside, one from a clock that ran ahead.
+    let kept = at.exports.join("2026-12-02-kept.jsonl");
+    fs::write(&kept, "damaged").unwrap();
+    at.back_up("2999-01-01.jsonl", b"damaged");
+    let ((said, warned), found) = healthy();
+    assert!(
+        said.contains("newest backup: 2026-12-01, readable\n"),
+        "{said}"
+    );
+    let told = format!("until a person deletes them:\n  {}\n", kept.display());
+    assert!(said.contains(&told), "{said}");
+    assert_eq!(warned, "");
+    let data = &found["data"];
+    assert_eq!(
+        data["newest_backup"],
+        json!({ "date": "2026-12-01", "path": backup.to_str(), "unread": null })
+    );
+    assert_eq!(data["kept_backups"], json!([kept.to_str()]));
+    assert!(data["backups"].is_null(), "{data}");
+
+    fs::write(&backup, &good[..good.len() - 20]).unwrap();
+    let ((said, warned), found) = healthy();
+    assert!(said.contains("newest backup: 2026-12-01, not usable\n"));
+    let start = format!(
+        "the newest backup, {}, cannot be restored: ",
+        backup.display()
+    );
+    let end = "; tm export --dated writes a fresh one";
+    assert!(warned.contains(&start) && warned.contains(end), "{warned}");
+    let warning = found["warnings"][0].as_str().unwrap();
+    assert!(warning.starts_with(&start) && warning.ends_with(end));
+    assert!(found["data"]["newest_backup"]["unread"].is_string());
+    // The remedy it names is one.
+    at.export();
+    assert!(healthy().0.0.contains(", readable\n"));
+
+    mode(&at.exports, 0o000);
+    let ((said, _), found) = healthy();
+    mode(&at.exports, 0o755);
+    assert!(!said.contains("backup"), "{said}");
+    let warning = found["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("the backups could not be read: "),
+        "{warning}"
+    );
+
+    fs::remove_dir_all(&at.exports).unwrap();
+    assert!(healthy().0.0.contains("no backup yet\n"));
+}
+
+#[test]
 fn a_damaged_record_is_named_and_the_backups_compared() {
     let at = Damaged::new();
     at.edit("UPDATE ops SET payload = replace(payload, 'a note', 'a nope') WHERE kind = 'comment'");

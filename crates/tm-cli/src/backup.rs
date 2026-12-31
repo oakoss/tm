@@ -1,6 +1,7 @@
 //! The day's backup of a Workspace, and the collection of old ones (ADR 0015).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 use jiff::ToSpan as _;
 use jiff::civil::Date;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::error::CliError;
@@ -96,30 +97,126 @@ pub(crate) struct Listed {
 /// Every backup of `workspace` in tm's `home`, newest first.
 pub(crate) fn list(home: &Path, workspace: Uuid) -> Vec<Listed> {
     let dir = dir(home, workspace);
-    let entries = match fs::read_dir(&dir).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(err) => {
-            let ops = Err(format!("could not be read: {err}"));
-            return vec![Listed { path: dir, ops }];
-        }
-    };
-    let mut dated: Vec<((Date, u32), PathBuf)> = entries
-        .iter()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // A day's own backup is newer than any it was kept from replacing.
-            let own = date_of(name).map(|date| (date, u32::MAX));
-            Some((own.or_else(|| kept_of(name))?, entry.path()))
-        })
-        .collect();
-    dated.sort_by(|a, b| b.cmp(a));
     let read = |(_, path): ((Date, u32), PathBuf)| Listed {
         ops: operations(&path, workspace),
         path,
     };
-    dated.into_iter().map(read).collect()
+    match named(&dir) {
+        Ok(named) => named.into_iter().map(read).collect(),
+        Err(err) => {
+            let ops = Err(format!("could not be read: {err}"));
+            vec![Listed { path: dir, ops }]
+        }
+    }
+}
+
+/// The number [`named`] gives a day's own backup, which is newer than any it
+/// was kept from replacing.
+const OWN: u32 = u32::MAX;
+
+/// The files in an exports directory named as backups, newest first, each by
+/// its date and its number among those kept from being replaced.
+fn named(dir: &Path) -> io::Result<Vec<((Date, u32), PathBuf)>> {
+    let entries = match fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut named: Vec<((Date, u32), PathBuf)> = entries
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let own = date_of(name).map(|date| (date, OWN));
+            Some((own.or_else(|| kept_of(name))?, entry.path()))
+        })
+        .collect();
+    named.sort_by(|a, b| b.cmp(a));
+    Ok(named)
+}
+
+/// How a sound store's backups stand. Only the newest is read, since each
+/// takes as long to read as the store's own log.
+#[derive(Default)]
+pub(crate) struct Standing {
+    /// None before the first; one dated later than today, by a clock that ran
+    /// ahead, is passed over, as `tm export --dated` does.
+    newest: Option<(Date, Listed)>,
+    kept: Vec<PathBuf>,
+    /// Why no backup can be relied on, and what makes one that can.
+    pub(crate) warning: Option<String>,
+}
+
+impl Standing {
+    pub(crate) fn of(home: &Path, workspace: Uuid, today: Date) -> Self {
+        let dir = dir(home, workspace);
+        let named = match named(&dir) {
+            Ok(named) => named,
+            Err(err) => {
+                let warning = format!("the backups could not be read: {}: {err}", dir.display());
+                return Self {
+                    warning: Some(warning),
+                    ..Self::default()
+                };
+            }
+        };
+        let (own, kept): (Vec<_>, Vec<_>) = named.into_iter().partition(|((_, n), _)| *n == OWN);
+        let newest = own.into_iter().find(|((date, _), _)| *date <= today);
+        let newest = newest.map(|((date, _), path)| {
+            let ops = operations(&path, workspace);
+            (date, Listed { path, ops })
+        });
+        let warning = newest.as_ref().and_then(|(_, newest)| {
+            let why = newest.ops.as_ref().err()?;
+            Some(format!(
+                "the newest backup, {}, {why}; tm export --dated writes a fresh one",
+                newest.path.display()
+            ))
+        });
+        Self {
+            newest,
+            kept: kept.into_iter().map(|(_, path)| path).collect(),
+            warning,
+        }
+    }
+
+    pub(crate) fn newest_json(&self) -> Value {
+        self.newest.as_ref().map_or(Value::Null, |(date, newest)| {
+            json!({
+                "date": date.to_string(),
+                "path": newest.path.display().to_string(),
+                "unread": newest.ops.as_ref().err(),
+            })
+        })
+    }
+
+    pub(crate) fn kept_json(&self) -> Value {
+        let paths = self.kept.iter().map(|path| path.display().to_string());
+        paths.collect()
+    }
+
+    pub(crate) fn write(&self, text: &mut String) {
+        match &self.newest {
+            Some((date, newest)) => {
+                let read = if newest.ops.is_ok() {
+                    "readable"
+                } else {
+                    "not usable"
+                };
+                let _ = writeln!(text, "newest backup: {date}, {read}");
+            }
+            None if self.warning.is_none() => text.push_str("no backup yet\n"),
+            None => {}
+        }
+        if !self.kept.is_empty() {
+            text.push_str(
+                "backups kept from being replaced, which stay until a person deletes them:\n",
+            );
+        }
+        for path in &self.kept {
+            let _ = writeln!(text, "  {}", path.display());
+        }
+    }
 }
 
 fn operations(path: &Path, workspace: Uuid) -> Result<HashSet<Uuid>, String> {

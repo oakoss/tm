@@ -16,6 +16,10 @@ Homebrew 7 skips a third-party formula it does not trust when it upgrades; insta
 
 Or run the shell installer attached to the [latest release](https://github.com/oakoss/tm/releases/latest), or build from source with `cargo install --locked --path crates/tm-cli`. Until v1 the store's format can change between releases; take a copy with `tm export` before upgrading.
 
+## Backups
+
+The first write of each day saves a backup in `~/.tm/exports`, and `tm doctor` says whether the newest one can be read. They sit on the same disk as your data, so have Time Machine or another backup cover `~/.tm`.
+
 ## More
 
 - [Design](docs/specs/design.md): what `tm` does
