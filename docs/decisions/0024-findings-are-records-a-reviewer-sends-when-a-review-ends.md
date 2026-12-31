@@ -62,7 +62,7 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 | rebutted, accepted or deferred | takes it | takes it | unchanged |
 
 - **review-cycle** sends each finished review behind a setting that is off by default, and a failure in tm never fails a review. Its ledger stays what its reviewers are told. Nothing flows back, so a Finding settled only in tm can be raised again there.
-- **The ledger** is sent once, as a review of its own. Rebutted entries stay rebutted, questions are open, and left-alone and deferred entries are accepted with their reason, except that a deferred entry naming an Issue of this Project is deferred to it.
+- **The ledger** could be sent once, as a review of its own; this project's is not (amended 2026-12-31), since most of its entries hold only a path and its questions would arrive open. Rebutted entries stay rebutted, questions are open, and left-alone and deferred entries are accepted with their reason, except that a deferred entry naming an Issue of this Project is deferred to it.
 
 ### Commands and where Findings show
 
@@ -74,7 +74,7 @@ Chosen options: **a record of its own, sent when a review ends**. An Issue would
 
 ### Left for later
 
-A Finding keeps the places and commit it was sent with, and tm does not yet follow them as the files change. Relocation and staleness (TM-238) wait until Findings have been used for a while. When built, they are computed on read, as a timer's end is, so showing a Finding never writes, and `tm doctor` lists a stale one without failing.
+A Finding keeps the places and commit it was sent with, and tm does not follow them as the files change. Relocation and staleness (TM-238) waited on use, and are not planned (amended 2026-12-31): after eight days all 193 Findings here were settled, so none was open for the code to move under. If Findings start staying open, they are computed on read, as a timer's end is, so showing a Finding never writes, and `tm doctor` lists a stale one without failing.
 
 ### Consequences
 
@@ -87,11 +87,11 @@ A Finding keeps the places and commit it was sent with, and tm does not yet foll
 - Bad, because the operation format gains kinds a tm built before them cannot read.
 - Bad, because exports and backups now hold short pieces of the code under review.
 - Neutral, because a review that finds nothing leaves only its mark in the log, which no command lists, so tm does not yet say a change was reviewed and clean.
-- Neutral, because until lines are followed, a Finding's line numbers are only right at its commit, and its line text is what finds them later.
+- Neutral, because lines are not followed, so a Finding's line numbers are only right at its commit, and its line text is what finds them later.
 
 ### Confirmation
 
-A review sent twice writes nothing the second time. Each cell of the table above holds, for a Finding settled by a review and for one settled in tm. Findings survive `tm rebuild`, export and restore. `tm show` on an Issue this repository reviewed lists what the review found, fixed findings included, with nobody copying anything. After a couple of weeks of use, look at whether anyone searched them before building relocation.
+A review sent twice writes nothing the second time. Each cell of the table above holds, for a Finding settled by a review and for one settled in tm. Findings survive `tm rebuild`, export and restore. `tm show` on an Issue this repository reviewed lists what the review found, fixed findings included, with nobody copying anything. Whether to build relocation was to be settled by use, and was on 2026-12-31 (see "Left for later").
 
 ## More Information
 

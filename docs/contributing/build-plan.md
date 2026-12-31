@@ -61,7 +61,13 @@ Done when a Jira-style Preset and a Minimal Preset both install and validate, an
 
 ## Phase 5: git integration and Findings
 
-Branch and trailer linking, closing branches, the orphaned-branch and reopen rules, Development panel data, Findings with places and states, sent by review-cycle when a review ends ([ADR 0024](../decisions/0024-findings-are-records-a-reviewer-sends-when-a-review-ends.md)), then relocation and staleness if use shows they are needed.
+Its check passed and it closed on 2026-12-31.
+
+- `Closes` lines on the default branch close their Issues, with `tm git scan`.
+- An Issue's branches and commits, with `tm show KEY --dev`.
+- Findings with places and states, sent by review-cycle when a review ends ([ADR 0024](../decisions/0024-findings-are-records-a-reviewer-sends-when-a-review-ends.md)).
+
+Moved out: the reopen suggestion to Phase 6's rule set, and the Development panel, with pull requests and CI runs, to Phase 7. Closing from other branches and git hooks wait until someone needs them. Use showed no need for following a Finding as the code moves or for flagging a merged branch whose Issue stayed open; [design.md](../specs/design.md) says why.
 
 Done when this project's own commits and reviews flow into `tm` without manual copying.
 
@@ -73,7 +79,7 @@ Done when claude-plugins' tags and bump files produce correct Ships in values an
 
 ## Phase 7: search, attachments and the rest of the TUI
 
-The search palette (fuzzy, FTS5, frecency), the full filter language, attachments, Swimlanes and per-column filters, the release view, the Development panel and the dependency graph.
+The search palette (fuzzy, FTS5, frecency), the full filter language, attachments, Swimlanes and per-column filters, the release view, the Development panel, the GitHub provider that gives it pull requests and CI runs, with the rule that moves an Issue to review when its pull request opens, and the dependency graph.
 
 ## Phase 8: web UI
 

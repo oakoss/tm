@@ -1,8 +1,8 @@
 # tm
 
-A local-first issue tracker for one human and their AI agents. Jira-style planning for the human, a complete `--json` CLI for agents, and awareness of the code itself: the files an Issue touches, its branches and pull requests, the release it ships in, and review findings anchored to lines of code.
+A local-first issue tracker for one human and their AI agents. Jira-style planning for the human, a complete `--json` CLI for agents, and awareness of the code itself: the files an Issue touches, its branches and pull requests, the release it ships in, and what reviews found in it.
 
-**Status:** Phase 1 of the build plan works: the store, operation log and core CLI. This repo tracks its own work in `tm`.
+**Status:** Phases 1 to 5 of the [build plan](docs/contributing/build-plan.md) work: the store and CLI, Claims for agents, the TUI's first screens, custom Schemes, and links to commits and review findings. Releases come next, then the rest of the TUI and a web UI. This repo tracks its own work in `tm`.
 
 ## Install
 
