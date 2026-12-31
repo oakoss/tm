@@ -176,6 +176,7 @@ A Check can also carry a command with an expected result. Running them is off by
 - An Issue with several linked PRs moves only when the last of them reaches the state.
 - A GitHub provider (GitLab later) reuses `gh` auth and adds PR and CI state for gates and transitions. It refreshes on sync, on opening the TUI, or by webhook under `tm serve`.
 - The **Development panel** collects an Issue's branches, commits, PRs and CI runs. It is shown in the TUI and web UI; agents fetch it on request (`tm show CPL-42 --dev --json`).
+- `tm show CPL-42 --dev` gives the first half today: the branches, local and remote, whose name holds a Key of the Issue, and the commits on them and on the default branch with a `Closes` or `Refs` line for it, by the rules `tm git scan` reads Keys by. A branch counts whatever its age, since a new one starts at an old commit. It reads git when asked and stores nothing: 10,000 commits take 0.17 s. What it could not read is warned of and never shown as none: a shallow clone, a branch git skips as broken or no default branch sets `partial`, and a repository git cannot read at all gives `dev` as null. `merged` is null where a shallow clone or a missing default branch leaves it unknown.
 - PR descriptions can be filled with `Closes` lines from linked Issues.
 
 ## Automation rules

@@ -61,16 +61,35 @@ pub(crate) fn comment_limit(value: &str) -> Result<Comments, String> {
         .map_err(|_| format!("expected a whole number of comments or all, not {value:?}"))
 }
 
-/// `reference` may name an imported comment, such as `CMT-243`: its Issue
-/// is shown, with that comment however old.
-pub(crate) fn run(reference: &str, limit: Comments) -> Result<Output, CliError> {
+#[derive(clap::Args)]
+pub(crate) struct Show {
+    /// The Issue's Key, such as CPL-42, or its full id.
+    issue: String,
+    /// Show the latest N comments, or all, as with no N; 5 unless given.
+    #[arg(long, value_name = "N|all", num_args = 0..=1, default_missing_value = "all",
+          value_parser = comment_limit)]
+    comments: Option<Comments>,
+    /// Also list this repository's branches named for it, and the commits
+    /// with a `Closes` or `Refs` line for it.
+    #[arg(long)]
+    dev: bool,
+}
+
+/// The Issue may be named by an imported comment, such as `CMT-243`: its
+/// Issue is shown, with that comment however old.
+pub(crate) fn run(args: &Show) -> Result<Output, CliError> {
     let here = here::read()?;
-    match here
-        .find(reference)
-        .and_then(|(id, named)| render_with(&here.store, id, limit, named))
-    {
+    let shown = here.find(&args.issue).and_then(|(id, named)| {
+        let limit = args.comments.unwrap_or_default();
+        let mut output = render_with(&here.store, id, limit, named)?;
+        if args.dev {
+            crate::dev::add(&here, id, &mut output)?;
+        }
+        Ok(output)
+    });
+    match shown {
         Ok(mut output) => {
-            output.warnings = here.warnings;
+            output.warnings.splice(0..0, here.warnings);
             Ok(output)
         }
         Err(err) => Err(err.warned(here.warnings)),

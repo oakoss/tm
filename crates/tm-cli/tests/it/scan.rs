@@ -10,7 +10,7 @@ use tm_core::Actor;
 use crate::support::{self, Scratch, git, git_with, initialized, set, text, tm, tm_command};
 
 /// An empty commit on the current branch, returning its id.
-fn commit(scratch: &Scratch, repo: &Path, subject: &str, body: &str) -> String {
+pub(crate) fn commit(scratch: &Scratch, repo: &Path, subject: &str, body: &str) -> String {
     let message = format!("{subject}\n\n{body}");
     let args = ["commit", "-q", "--allow-empty", "-m", &message];
     git(scratch, repo, &args);
@@ -154,7 +154,7 @@ fn an_agents_scan_finishes_an_issue_another_agent_holds() {
 }
 
 /// An empty commit whose committer time is `at`, in Unix seconds.
-fn commit_at(scratch: &Scratch, repo: &Path, at: i64, body: &str) -> String {
+pub(crate) fn commit_at(scratch: &Scratch, repo: &Path, at: i64, body: &str) -> String {
     let message = format!("chore: dated\n\n{body}");
     let date = format!("@{at} +0000");
     let args = ["commit", "-q", "--allow-empty", "-m", &message];

@@ -8,6 +8,7 @@ mod codex;
 mod comment;
 mod create;
 mod defer;
+mod dev;
 mod doctor;
 mod edit;
 mod export;

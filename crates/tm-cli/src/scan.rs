@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use tm_core::scheme::Category;
-use tm_core::{Actor, Change};
+use tm_core::{Actor, Change, ProjectId};
 use tm_store::{Draft, WriteOptions};
 use uuid::Uuid;
 
@@ -49,9 +49,9 @@ impl Closing {
 pub(crate) struct Branch {
     /// The full ref, so a tag of the same name cannot shadow it.
     pub(crate) full: String,
-    shown: String,
+    pub(crate) shown: String,
     /// Why commits on it may not be merged yet, when they may not.
-    caveat: Option<String>,
+    pub(crate) caveat: Option<String>,
 }
 
 /// What a scan says, built up an Issue at a time.
@@ -94,28 +94,13 @@ fn write(here: &mut Here, dry_run: bool) -> Result<(Output, Vec<String>), CliErr
     let identity = here.writer()?;
     let dir = here.found.dir.clone();
     let branch = default_branch(&dir)?;
-    let log = git(
-        &dir,
-        &[
-            "log",
-            "--reverse",
-            "--no-show-signature",
-            "--encoding=UTF-8",
-            "--extended-regexp",
-            "--regexp-ignore-case",
-            "--grep=^[[:space:]]*closes:?[[:space:]]",
-            // %B, not %s and %b: %s joins a first paragraph's lines.
-            "--format=%H %ct%n%B%x00",
-            &branch.full,
-            "--",
-        ],
-    )?;
+    let log = log(&dir, "closes", &["--reverse", &branch.full])?;
     let mut report = Report {
         dry_run,
         ..Report::default()
     };
     report.warnings.extend(branch.caveat.clone());
-    if git(&dir, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+    if shallow(&dir)? {
         let warning = "this clone is shallow, so Closes lines in commits it lacks are not seen";
         report.warnings.push(warning.into());
     }
@@ -181,55 +166,90 @@ fn by_issue(
     Ok(grouped)
 }
 
-/// The Issue `closing` names, if it can close one. A commit written before
-/// the Project or the Issue cannot mean it, so its line is another
-/// tracker's id; an id an import came from names the Issue it became.
+/// What a Key written in git names here.
+#[derive(Clone, Copy)]
+pub(crate) enum Named {
+    Issue(Uuid),
+    Nothing,
+    /// More than one Issue was imported from an id written so.
+    Several,
+}
+
+/// What a Key `written` in git names, with the Project its prefix is of;
+/// `None` for a Key of no Project here, which belongs to some other tracker.
+/// An id an import came from names the Issue it became. A commit's Key needs
+/// [`predates`] asked too.
+pub(crate) fn names(here: &Here, written: &str) -> Result<Option<(ProjectId, Named)>, CliError> {
+    let (prefix, _) = written.rsplit_once('-').unwrap_or_default();
+    let Some(project) = here.store.project_by_key(prefix)? else {
+        return Ok(None);
+    };
+    let named = match here.store.issues_imported_as(written)?.as_slice() {
+        [imported] => Named::Issue(*imported),
+        [] => match here.store.issue_by_key(written)? {
+            Some(id) => Named::Issue(id),
+            None => Named::Nothing,
+        },
+        _ => Named::Several,
+    };
+    Ok(Some((project, named)))
+}
+
+/// Whether a commit at `at` seconds was written before `project` or `issue`,
+/// and so cannot mean it: its line is another tracker's id.
+pub(crate) fn predates(
+    here: &Here,
+    at: i64,
+    project: ProjectId,
+    issue: Option<Uuid>,
+) -> Result<bool, CliError> {
+    let before = |created_ms: i64| written_before(at, created_ms);
+    if here.store.project_created_ms(project)?.is_some_and(before) {
+        return Ok(true);
+    }
+    let view = issue.map(|id| here.store.issue(id)).transpose()?.flatten();
+    let created = view.and_then(|view| view.fields.get("created").and_then(Value::as_i64));
+    Ok(created.is_some_and(before))
+}
+
+/// The Issue `closing` names, if it can close one.
 fn named(
     here: &Here,
     closing: &Closing,
     warnings: &mut Vec<String>,
 ) -> Result<Option<Uuid>, CliError> {
-    let (prefix, _) = closing.key.rsplit_once('-').unwrap_or_default();
-    // A Key of no Project here belongs to some other tracker.
-    let Some(project) = here.store.project_by_key(prefix)? else {
+    let Some((project, named)) = names(here, &closing.written)? else {
         return Ok(None);
     };
-    let before = |created_ms: i64| written_before(closing.at, created_ms);
-    if here.store.project_created_ms(project)?.is_some_and(before) {
+    let issue = match named {
+        Named::Issue(id) => Some(id),
+        Named::Nothing | Named::Several => None,
+    };
+    if predates(here, closing.at, project, issue)? {
         return Ok(None);
     }
     let shipped = closing.shipped();
-    let id = match here.store.issues_imported_as(&closing.written)?.as_slice() {
-        [imported] => *imported,
-        [] => {
-            if let Some(id) = here.store.issue_by_key(&closing.key)? {
-                id
-            } else {
-                let key = &closing.key;
-                warnings.push(format!("{shipped} closes {key}, which is no Issue"));
-                return Ok(None);
-            }
+    match named {
+        Named::Issue(_) => {}
+        Named::Nothing => {
+            let key = &closing.key;
+            warnings.push(format!("{shipped} closes {key}, which is no Issue"));
         }
-        _ => {
+        Named::Several => {
             let written = printable(&closing.written);
             let why = "more than one imported Issue came from that id";
             warnings.push(format!(
                 "{shipped} closes {written}, but {why}, so none moved"
             ));
-            return Ok(None);
         }
-    };
-    let created = here
-        .store
-        .issue(id)?
-        .and_then(|view| view.fields.get("created").and_then(Value::as_i64));
-    Ok((!created.is_some_and(before)).then_some(id))
+    }
+    Ok(issue)
 }
 
 /// Whether a commit at `at` seconds was written before `created_ms`. git
 /// keeps whole seconds, so a commit in the creation's second is not.
 fn written_before(at: i64, created_ms: i64) -> bool {
-    (at + 1).saturating_mul(1000) <= created_ms
+    at.saturating_add(1).saturating_mul(1000) <= created_ms
 }
 
 /// The commits of `closings` no scan's comment on `id` records yet, each
@@ -452,7 +472,13 @@ fn words(line: &str) -> Vec<&str> {
     line.split(' ').collect()
 }
 
-fn shown(full: &str) -> String {
+/// Whether the clone at `dir` lacks some of its history.
+pub(crate) fn shallow(dir: &Path) -> Result<bool, CliError> {
+    Ok(git(dir, &["rev-parse", "--is-shallow-repository"])?.trim() == "true")
+}
+
+/// A full ref as people name it, such as `origin/main`.
+pub(crate) fn shown(full: &str) -> String {
     let shown = ["refs/remotes/", "refs/heads/"]
         .iter()
         .find_map(|prefix| full.strip_prefix(prefix));
@@ -460,11 +486,17 @@ fn shown(full: &str) -> String {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, CliError> {
+    git_said(dir, args).map(|(printed, _)| printed)
+}
+
+/// What git printed, and what it said beside it, such as a ref it skipped.
+pub(crate) fn git_said(dir: &Path, args: &[&str]) -> Result<(String, String), CliError> {
     let output = git_output(dir, args)?;
     if !output.status.success() {
         return Err(git_failed(args, &output));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Ok((text(&output.stdout), text(&output.stderr)))
 }
 
 /// `git_failed` for the git `args` that ended as `output`, with what git said.
@@ -487,84 +519,141 @@ pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Outp
         .map_err(|err| CliError::new("git_failed", format!("cannot run git: {err}")))
 }
 
-/// What follows `Closes` or `Closes:` on `line`, when it starts so.
-fn after_closes(line: &str) -> Option<&str> {
-    let rest = line
-        .get(..6)
-        .filter(|word| word.eq_ignore_ascii_case("closes"))
-        .map(|_| &line[6..])?;
-    let rest = rest.strip_prefix(':').unwrap_or(rest);
-    rest.starts_with(char::is_whitespace).then_some(rest)
+/// The commits in `range` with a line that starts with one of `words`, such
+/// as `closes|refs`, for [`commits`] to read, newest first.
+pub(crate) fn log(dir: &Path, words: &str, range: &[&str]) -> Result<String, CliError> {
+    let grep = format!("--grep=^[[:space:]]*({words}):?[[:space:]]");
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "--encoding=UTF-8",
+        "--extended-regexp",
+        "--regexp-ignore-case",
+        &grep,
+        // %B, not %s and %b: %s joins a first paragraph's lines.
+        "--format=%H %ct%n%B%x00",
+    ];
+    args.extend(range);
+    args.push("--");
+    git(dir, &args)
 }
 
-/// Each Key a `Closes` line in a commit body names, oldest commit first. A
-/// line reads `Closes TM-1`, `Closes: TM-1.` or `Closes TM-1, TM-2`; one
-/// whose first word is not a Key is prose. Also returns a warning for each
-/// line that goes on after its Keys, for each Closes in a subject line, and
-/// for each record git printed without a commit id.
+pub(crate) struct Commit<'a> {
+    pub(crate) id: &'a str,
+    /// The committer time, in Unix seconds.
+    pub(crate) at: i64,
+    pub(crate) subject: &'a str,
+    pub(crate) body: &'a str,
+}
+
+impl Commit<'_> {
+    /// The pull request a squash merge's subject names, such as `(#55)`.
+    pub(crate) fn pr(&self) -> Option<u64> {
+        let rest = self.subject.trim_end().strip_suffix(')')?;
+        rest.rsplit_once("(#")?.1.parse().ok()
+    }
+}
+
+/// Each commit [`log`] printed, or a warning for a record without a commit
+/// id and time.
+pub(crate) fn commits(log: &str) -> impl Iterator<Item = Result<Commit<'_>, String>> {
+    // git messages hold no NUL, so it ends each record.
+    log.split('\0').filter_map(|record| {
+        let mut lines = record.trim_start_matches('\n').splitn(3, '\n');
+        let head = lines.next().filter(|head| !head.is_empty())?;
+        let (id, at) = head.split_once(' ').unwrap_or((head, ""));
+        let whole = matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let Some(at) = at.parse().ok().filter(|_| whole) else {
+            let head = printable(head);
+            return Some(Err(format!("skipped a commit git printed as {head}")));
+        };
+        Some(Ok(Commit {
+            id,
+            at,
+            subject: lines.next().unwrap_or_default(),
+            body: lines.next().unwrap_or_default(),
+        }))
+    })
+}
+
+/// What follows `word` or `word:` on `line`, when it starts so in any case.
+fn after<'a>(word: &str, line: &'a str) -> Option<&'a str> {
+    let (start, rest) = line.split_at_checked(word.len())?;
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    (start.eq_ignore_ascii_case(word) && rest.starts_with(char::is_whitespace)).then_some(rest)
+}
+
+/// The Keys `line` names after `word`, as written, and what ended them early.
+/// A line reads `Closes TM-1`, `Closes: TM-1.` or `Closes TM-1, TM-2`; one
+/// whose first word is not a Key is prose.
+pub(crate) fn keys<'a>(word: &str, line: &'a str) -> (Vec<&'a str>, Option<&'a str>) {
+    let rest = after(word, line.trim()).unwrap_or_default();
+    let mut keys = Vec::new();
+    let words = rest.split(|c: char| c == ',' || c.is_whitespace());
+    for word in words.filter(|word| !word.is_empty()) {
+        let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        if tm_core::project::parse_issue_key(&bare.to_ascii_uppercase()).is_none() {
+            return (keys, Some(word));
+        }
+        keys.push(bare);
+    }
+    (keys, None)
+}
+
+/// The Keys in the name of the branch at the full ref, as written; a remote's
+/// own name is left out.
+pub(crate) fn branch_keys(full: &str) -> Vec<String> {
+    let remote = full.strip_prefix("refs/remotes/");
+    let branch = remote.and_then(|rest| Some(rest.split_once('/')?.1));
+    let branch = branch.unwrap_or(full);
+    let mut keys = Vec::new();
+    for part in branch.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+        let words: Vec<&str> = part.split('-').collect();
+        keys.extend(words.windows(2).map(|pair| pair.join("-")));
+    }
+    keys.retain(|key| tm_core::project::parse_issue_key(&key.to_ascii_uppercase()).is_some());
+    keys
+}
+
+/// Each Key a `Closes` line in a commit body names, oldest commit first. Also
+/// returns a warning for each line that goes on after its Keys, for each
+/// Closes in a subject line, and for each record [`commits`] cannot read.
 fn closings(log: &str) -> (Vec<Closing>, Vec<String>) {
     let mut seen = BTreeSet::new();
     let mut closings = Vec::new();
     let mut warnings = Vec::new();
-    // git messages hold no NUL, so it ends each record.
-    for record in log.split('\0') {
-        let record = record.trim_start_matches('\n');
-        let mut lines = record.splitn(3, '\n');
-        let (Some(head), subject) = (lines.next(), lines.next().unwrap_or_default()) else {
-            continue;
-        };
-        if head.is_empty() {
-            continue;
-        }
-        let (commit, at) = head.split_once(' ').unwrap_or((head, ""));
-        let at = at.parse::<i64>().ok();
-        let Some(at) = at.filter(|_| {
-            matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
-        }) else {
-            let warning = format!("skipped a commit git printed as {}", printable(head));
-            warnings.push(warning);
-            continue;
-        };
-        let pr = subject
-            .trim_end()
-            .strip_suffix(')')
-            .and_then(|rest| rest.rsplit_once("(#"))
-            .and_then(|(_, number)| number.parse().ok());
-        if after_closes(subject.trim()).is_some() {
-            let short = &commit[..7];
-            let unread = "a Closes in the subject is not read; put it in the body";
-            let warning = format!("{short}: {unread}");
-            warnings.push(warning);
-        }
-        for line in lines.next().unwrap_or_default().lines() {
-            let line = line.trim();
-            let Some(rest) = after_closes(line) else {
+    for commit in commits(log) {
+        let commit = match commit {
+            Ok(commit) => commit,
+            Err(warning) => {
+                warnings.push(warning);
                 continue;
-            };
-            let words = rest.split(|c: char| c == ',' || c.is_whitespace());
-            for (n, word) in words.filter(|word| !word.is_empty()).enumerate() {
-                let bare = word.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-                let key = bare.to_ascii_uppercase();
-                if tm_core::project::parse_issue_key(&key).is_none() {
-                    if n > 0 {
-                        warnings.push(format!(
-                            "{}: read the Keys of \"{}\" up to {}, and ignored the rest",
-                            &commit[..7],
-                            printable(line),
-                            printable(word)
-                        ));
-                    }
-                    break;
-                }
+            }
+        };
+        let short = &commit.id[..7];
+        if after("closes", commit.subject.trim()).is_some() {
+            let unread = "a Closes in the subject is not read; put it in the body";
+            warnings.push(format!("{short}: {unread}"));
+        }
+        for line in commit.body.lines() {
+            let (keys, end) = keys("closes", line);
+            if let Some(end) = end.filter(|_| !keys.is_empty()) {
+                warnings.push(format!(
+                    "{short}: read the Keys of \"{}\" up to {}, and ignored the rest",
+                    printable(line.trim()),
+                    printable(end)
+                ));
+            }
+            for written in keys {
                 // By the word as written: `tm-2` may be an import's id where
                 // `TM-2` is a Key.
-                if seen.insert((bare, commit)) {
+                if seen.insert((written, commit.id)) {
                     closings.push(Closing {
-                        key,
-                        written: bare.to_owned(),
-                        commit: commit.to_owned(),
-                        at,
-                        pr,
+                        key: written.to_ascii_uppercase(),
+                        written: written.to_owned(),
+                        commit: commit.id.to_owned(),
+                        at: commit.at,
+                        pr: commit.pr(),
                     });
                 }
             }
@@ -625,6 +714,21 @@ mod tests {
         assert_eq!(warnings[1], subject);
         assert!(warnings[2].starts_with("skipped a commit git printed as"));
         assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn a_branchs_keys_are_whole_words_of_its_own_name() {
+        for (full, keys) in [
+            ("refs/heads/feat/tm-1-one", &["tm-1"][..]),
+            ("refs/heads/b_long-tm-3-TM-1_x", &["tm-3", "TM-1"]),
+            ("refs/remotes/tm-2/fix/tm-1", &["tm-1"]),
+            ("refs/remotes/tm-2/HEAD", &[]),
+            ("refs/heads/tm-1a", &[]),
+            ("refs/heads/tm/1", &[]),
+            ("refs/heads/atm-1", &["atm-1"]),
+        ] {
+            assert_eq!(branch_keys(full), keys, "{full}");
+        }
     }
 
     #[test]
