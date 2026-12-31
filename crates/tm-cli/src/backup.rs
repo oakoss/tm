@@ -1,6 +1,6 @@
 //! The day's backup of a Workspace, and the collection of old ones (ADR 0015).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -85,6 +85,48 @@ fn dir(home: &Path, workspace: Uuid) -> PathBuf {
     home.join("exports").join(workspace.to_string())
 }
 
+/// A file named as a dated export, or their directory when it could not be
+/// read.
+pub(crate) struct Listed {
+    pub(crate) path: PathBuf,
+    /// The id of each operation it holds, or why it reads as no backup.
+    pub(crate) ops: Result<HashSet<Uuid>, String>,
+}
+
+/// Every backup of `workspace` in tm's `home`, newest first.
+pub(crate) fn list(home: &Path, workspace: Uuid) -> Vec<Listed> {
+    let dir = dir(home, workspace);
+    let entries = match fs::read_dir(&dir).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            let ops = Err(format!("could not be read: {err}"));
+            return vec![Listed { path: dir, ops }];
+        }
+    };
+    let mut dated: Vec<(Date, PathBuf)> = entries
+        .iter()
+        .filter_map(|entry| Some((date_of(entry.file_name().to_str()?)?, entry.path())))
+        .collect();
+    dated.sort_by(|a, b| b.cmp(a));
+    let read = |(_, path): (Date, PathBuf)| Listed {
+        ops: operations(&path, workspace),
+        path,
+    };
+    dated.into_iter().map(read).collect()
+}
+
+fn operations(path: &Path, workspace: Uuid) -> Result<HashSet<Uuid>, String> {
+    let bytes = fs::read(path).map_err(|err| format!("could not be read: {err}"))?;
+    let (of, ops) = tm_store::read_export_ids(&mut bytes.as_slice())
+        .map_err(|err| format!("cannot be restored: {err}"))?;
+    if of == workspace {
+        Ok(ops)
+    } else {
+        Err(format!("holds another Workspace, {of}"))
+    }
+}
+
 /// The backup for `date` in an exports directory.
 fn file(dir: &Path, date: Date) -> PathBuf {
     dir.join(format!("{date}.jsonl"))
@@ -93,7 +135,7 @@ fn file(dir: &Path, date: Date) -> PathBuf {
 /// The name every staging directory starts with.
 const PREFIX: &str = ".tm-import-";
 
-/// How long a write waits for another process's export: past the 0.7 s an
+/// How long a write waits for another process's export: past the 0.9 s an
 /// export takes at 10,000 Issues, short of a hang.
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -263,7 +305,13 @@ pub(crate) fn daily(here: &Here, today: Date) -> Vec<String> {
     let mut warnings = match back_up(here, today) {
         Ok(Some(exports)) => exports.collect(today, &policy),
         Ok(None) => Vec::new(),
-        Err(err) => vec![format!("today's backup was not written: {}", err.message)],
+        Err(err) => {
+            let fix = err.fix.map_or_else(String::new, |fix| format!("; {fix}"));
+            vec![format!(
+                "today's backup was not written: {}{fix}",
+                err.message
+            )]
+        }
     };
     warnings.extend(unread);
     warnings

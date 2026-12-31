@@ -26,6 +26,12 @@ const RESERVED: [&str; 6] = [
 /// What an export a restore refuses can still bring in (ADR 0013).
 pub(crate) const RECORDS_FIX: &str = "tm import --records FILE";
 
+/// What says how far damage to the store goes, and what its backups hold.
+const DOCTOR: &str = "tm doctor";
+
+/// The code for a table `tm rebuild` makes again.
+pub(crate) const MISSING_TABLE: &str = "missing_table";
+
 const SHARED_NAME_FIX: &str = "tm shortlist --all --json";
 const SHARED_NAME_IMPORT_FIX: &str = "tm shortlist edit '<id>' --name '<name>'";
 
@@ -273,7 +279,11 @@ impl CliError {
             StoreError::Op(err @ (OpError::UnsupportedVersion(_) | OpError::Unknown(_))) => {
                 Self::from(err)
             }
-            other => Self::internal(variant(&other), message).with("seq", seq),
+            other => {
+                let corrupt = matches!(other, StoreError::Corrupt(_));
+                let err = Self::internal(variant(&other), message).with("seq", seq);
+                if corrupt { err.fix(DOCTOR) } else { err }
+            }
         }
     }
 
@@ -390,11 +400,24 @@ impl CliError {
         }
     }
 
+    /// A failure of the store itself, which doctor looks into when damage is
+    /// why.
+    fn broken(err: &StoreError, message: String) -> Self {
+        let internal = Self::internal(variant(err), message);
+        if err.is_malformed() || matches!(err, StoreError::Corrupt(_)) {
+            internal.fix(DOCTOR)
+        } else {
+            internal
+        }
+    }
+
     /// A store, or an export, this command cannot use as it is.
     fn unusable(err: StoreError, message: String) -> Self {
         match err {
             StoreError::NotAStore(path) => {
-                Self::new("not_a_store", message).with("path", path.display().to_string())
+                Self::new("not_a_store", message)
+                    .with("path", path.display().to_string())
+                    .fix(DOCTOR)
             }
             StoreError::ReadOnly => Self::new("read_only", message),
             StoreError::WorkspaceMismatch { stored, given } => {
@@ -463,7 +486,7 @@ impl CliError {
     fn missing_table(table: &str, cause: String) -> Self {
         let message =
             format!("the store's {table} table is missing; a rebuild makes it again from the log");
-        Self::new("missing_table", message)
+        Self::new(MISSING_TABLE, message)
             .with("table", table)
             .with("cause", cause)
             .fix("tm rebuild")
@@ -568,9 +591,8 @@ impl From<StoreError> for CliError {
             | StoreError::FindingMismatch { .. }
             | StoreError::SubjectNotProject { .. }
             | StoreError::ProjectMismatch { .. }
-            | StoreError::Clock(_)
-            | StoreError::Corrupt(_)
-            | StoreError::Sqlite(_) => Self::internal(variant(&err), message),
+            | StoreError::Clock(_) => Self::internal(variant(&err), message),
+            err @ (StoreError::Sqlite(_) | StoreError::Corrupt(_)) => Self::broken(&err, message),
         }
     }
 }
@@ -684,7 +706,9 @@ impl From<WorkspaceError> for CliError {
                 .with("workspace", id.to_string())
                 .fix("tm import FILE"),
             WorkspaceError::IncompleteWorkspace { dir } => {
-                Self::new("incomplete_workspace", message).with("dir", dir.display().to_string())
+                Self::new("incomplete_workspace", message)
+                    .with("dir", dir.display().to_string())
+                    .fix(DOCTOR)
             }
             WorkspaceError::WorkspaceExists { id, .. } => {
                 Self::new("workspace_exists", message).with("workspace", id.to_string())

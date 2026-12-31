@@ -9,6 +9,7 @@ mod ask;
 mod beads;
 mod claim;
 mod creation;
+mod damage;
 mod export;
 mod family;
 mod finding;
@@ -73,7 +74,8 @@ pub use claim::{
     AgentClaims, Claim, ClaimState, Holder, PROTECTED_FIELDS, TakenWith, short_session,
 };
 pub use creation::{Created, NewIssue};
-pub use export::{Exported, Restored, copy_store, read_export};
+pub use damage::{Damaged, Inspection, inspect};
+pub use export::{Exported, Restored, copy_store, read_export, read_export_ids};
 pub use family::{Lineage, ParentOutcome, ParentStart};
 pub use finding::{Added, FindingView};
 pub use history::HistoryEntry;
@@ -388,6 +390,25 @@ impl std::fmt::Display for Named {
 }
 
 impl StoreError {
+    /// Whether this failure is evidence that the store is damaged, rather
+    /// than of what this process or its disk could do. Anything not named here
+    /// is not: a person may replace a store called damaged.
+    #[must_use]
+    pub fn is_damage(&self) -> bool {
+        match self {
+            Self::Corrupt(_) | Self::NotAStore(_) => true,
+            Self::Replay { source, .. } => source.is_damage(),
+            // SQLite's code for a statement it cannot run. tm's own are right
+            // for a sound store, so the schema or a full-text table is not.
+            Self::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+                if err.extended_code.get() == rusqlite::ffi::SQLITE_ERROR =>
+            {
+                true
+            }
+            err => err.is_malformed(),
+        }
+    }
+
     /// The table this failure found missing, when [`Store::rebuild`] makes
     /// it again from the log; never the log's own tables.
     #[must_use]
@@ -531,6 +552,19 @@ impl StoreError {
             Self::Sqlite(err) => err.sqlite_error_code() == Some(ErrorCode::CannotOpen),
             _ => false,
         }
+    }
+
+    /// Whether SQLite found the database file itself damaged.
+    #[must_use]
+    pub fn is_malformed(&self) -> bool {
+        let code = match self {
+            Self::Sqlite(err) => err.sqlite_error_code(),
+            _ => None,
+        };
+        matches!(
+            code,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        )
     }
 }
 
@@ -2340,7 +2374,7 @@ fn write_drafts(
 /// `what` names it when it is damaged.
 pub(crate) fn logged(what: &str, payload: &str) -> Result<Change, StoreError> {
     Change::read(payload).map_err(|err| match err {
-        OpError::Payload(err) => StoreError::Corrupt(format!("{what}: {err}")),
+        OpError::Payload(_) => StoreError::Corrupt(format!("{what} cannot be read")),
         err => err.into(),
     })
 }

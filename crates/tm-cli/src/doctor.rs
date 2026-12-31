@@ -1,6 +1,6 @@
-//! `tm doctor`: a Scheme file that cannot be read, logged operations that
-//! did not apply, lost Claims apart, and the Issues that break their Scheme,
-//! by Project and rule.
+//! `tm doctor`: damage to the store and its backups, a Scheme file that
+//! cannot be read, logged operations that did not apply, lost Claims apart,
+//! and the Issues that break their Scheme, by Project and rule.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -8,9 +8,11 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 use tm_core::ProjectId;
 use tm_core::violation::Violation;
+use tm_store::workspace::{self, Workspace, WorkspaceError};
 use tm_store::{IssueView, StoreError, Unapplied};
 
-use crate::error::CliError;
+use crate::damage::Damage;
+use crate::error::{CliError, MISSING_TABLE};
 use crate::here::{self, Here};
 use crate::list;
 use crate::output::{Output, printable};
@@ -84,7 +86,15 @@ pub(crate) fn unchecked_line(read: &RepoIssues) -> Option<String> {
 /// Why no Issue was judged, and whether something broken is why.
 struct Unjudged {
     why: String,
-    broken: bool,
+    cause: Cause,
+}
+
+#[derive(PartialEq, Eq)]
+enum Cause {
+    Scheme,
+    Store,
+    /// Nothing is broken: this repo maps no Project here.
+    Unmapped,
 }
 
 fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), Unjudged> {
@@ -93,20 +103,132 @@ fn judge(here: &Here, fault: bool) -> Result<(RepoIssues, ByRule), Unjudged> {
     if fault {
         return Err(Unjudged {
             why: "until the Scheme can be read".to_owned(),
-            broken: true,
+            cause: Cause::Scheme,
         });
     }
     let read = scoped(here).map_err(|why| Unjudged {
         why: why.reason(),
-        broken: matches!(why, Unchecked::Store(_)),
+        cause: match why {
+            Unchecked::Store(_) => Cause::Store,
+            Unchecked::Unmapped => Cause::Unmapped,
+        },
     })?;
     let by_rule = by_rule(&read);
     Ok((read, by_rule))
 }
 
+/// How the Issues stand against their Scheme, or why none was judged. Tables
+/// in a damaged file may hold fewer Issues than there are, so no all-clear is
+/// given from them.
+fn write_judged(
+    text: &mut String,
+    judged: &Result<(RepoIssues, ByRule), Unjudged>,
+    damage: &Damage,
+) {
+    match judged {
+        Err(none) => {
+            let why = &none.why;
+            let _ = writeln!(text, "Issues are not checked against their Scheme {why}");
+            if matches!(none.cause, Cause::Store) && damage.none() {
+                text.push_str("the log is sound, and tm rebuild makes every table again from it\n");
+            }
+        }
+        Ok((read, by_rule)) => {
+            if by_rule.is_empty() {
+                if damage.file_sound() {
+                    let _ = writeln!(text, "{}", fits(read));
+                }
+            } else {
+                text.push_str("Issues that break their Scheme, by rule:\n");
+                for ((project, violation), issues) in by_rule {
+                    let broken = list::broken(violation);
+                    let _ = writeln!(text, "  {project}  {broken}: {}", issues.join(", "));
+                }
+                text.push_str("tm fix mends them\n");
+            }
+            if let Some(line) = unchecked_line(read) {
+                let _ = writeln!(text, "{line}");
+            }
+        }
+    }
+}
+
+/// The report on a store that did not open, when it is damaged; else `err`,
+/// which says what to do about it.
+fn unopened(err: CliError) -> Result<Output, CliError> {
+    let (home, _, found) = here::find()?;
+    let workspace = Workspace::at(&home, found.file.workspace);
+    let why = match workspace::workspace_for(&home, &found) {
+        // It opens, and something read after that failed.
+        Ok(_) => None,
+        Err(WorkspaceError::IncompleteWorkspace { .. }) => {
+            Some(if workspace.store_path().exists() {
+                "store.db is not a tm store".to_owned()
+            } else {
+                "store.db is missing".to_owned()
+            })
+        }
+        // The Snapshot was read instead, so `err` is about that.
+        Err(WorkspaceError::OpenStore { source, .. })
+            if source.is_refused() && err.code != "read_only" =>
+        {
+            let message = format!(
+                "this process may not open the store, and its Snapshot cannot be read: {}; run tm doctor where tm may open the store",
+                err.message
+            );
+            return Err(CliError::new("read_only", message));
+        }
+        Err(WorkspaceError::OpenStore { source, .. }) if source.is_damage() => {
+            Some(source.to_string())
+        }
+        Err(_) => return Err(err),
+    };
+    let mut damage = if workspace.store_path().exists() {
+        Damage::find(&home, &workspace, None, false)?
+    } else {
+        Damage::sound_so_far()
+    };
+    if damage.none() {
+        match why {
+            // Its fix makes the table again: every one comes from the log.
+            Some(why) if err.code != MISSING_TABLE => {
+                damage = Damage::unopened(&home, &workspace, damage.into_found(), why);
+            }
+            _ => return Err(err),
+        }
+    }
+    let mut text = String::new();
+    damage.write(&mut text);
+    let data = json!({
+        "healthy": false,
+        "damaged": damage.records_json(),
+        "file_faults": damage.faults(),
+        "store_checked": damage.store_checked,
+        "backups": damage.backups_json(),
+        "scheme": null,
+        "lost_claims": null,
+        "problems": null,
+        "violations": null,
+        "unchecked": null,
+        "not_checked": format!("the store does not open: {}", err.message),
+    });
+    let mut output = Output::new(text, data);
+    output.unhealthy = true;
+    Ok(output)
+}
+
 /// `strict` counts Violations, or no Issue checked, as unhealthy.
 pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
-    let (here, fault) = here::read_past_scheme()?;
+    let (here, fault) = match here::read_past_scheme() {
+        Ok(read) => read,
+        Err(err) => return unopened(err),
+    };
+    let damage = Damage::find(
+        &here.home,
+        &here.workspace,
+        Some(&here.store),
+        here.snapshot.is_some(),
+    )?;
     let (lost, problems): (Vec<Unapplied>, Vec<Unapplied>) = here
         .store
         .unapplied()?
@@ -135,11 +257,16 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
         Err(_) => (Value::Null, Value::Null),
     };
     // A lost Claim is how two sessions settle who holds an Issue, not a fault.
-    let sound = problems.is_empty() && !matches!(&judged, Err(none) if none.broken);
+    let broken = matches!(&judged, Err(none) if none.cause != Cause::Unmapped);
+    let sound = damage.none() && problems.is_empty() && !broken;
     let fitting = matches!(&judged, Ok((_, by_rule)) if by_rule.is_empty());
     let healthy = sound && (fitting || !strict);
     let data = json!({
         "healthy": healthy,
+        "damaged": damage.records_json(),
+        "file_faults": damage.faults(),
+        "store_checked": damage.store_checked,
+        "backups": damage.backups_json(),
         "scheme": scheme,
         "lost_claims": lost.iter().map(entry).collect::<Vec<_>>(),
         "problems": problems.iter().map(entry).collect::<Vec<_>>(),
@@ -149,6 +276,7 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
     });
 
     let mut text = String::new();
+    damage.write(&mut text);
     if let Some(fault) = &fault {
         let _ = writeln!(
             text,
@@ -156,7 +284,7 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
              tm scheme check FILE judges a repair of it"
         );
     }
-    if lost.is_empty() && problems.is_empty() {
+    if damage.none() && lost.is_empty() && problems.is_empty() {
         text.push_str("every logged operation applied\n");
     }
     for (title, rows) in [
@@ -171,27 +299,7 @@ pub(crate) fn run(strict: bool) -> Result<Output, CliError> {
             let _ = writeln!(text, "  {} {}", row.op_id, printable(&row.reason));
         }
     }
-    match &judged {
-        Err(none) => {
-            let why = &none.why;
-            let _ = writeln!(text, "Issues are not checked against their Scheme {why}");
-        }
-        Ok((read, by_rule)) => {
-            if by_rule.is_empty() {
-                let _ = writeln!(text, "{}", fits(read));
-            } else {
-                text.push_str("Issues that break their Scheme, by rule:\n");
-                for ((project, violation), issues) in by_rule {
-                    let broken = list::broken(violation);
-                    let _ = writeln!(text, "  {project}  {broken}: {}", issues.join(", "));
-                }
-                text.push_str("tm fix mends them\n");
-            }
-            if let Some(line) = unchecked_line(read) {
-                let _ = writeln!(text, "{line}");
-            }
-        }
-    }
+    write_judged(&mut text, &judged, &damage);
     // The unapplied warning every other command gives is this report's own
     // subject; that it read the Snapshot, or that the Scheme changed, is not.
     let mut output = Output::new(text, data);

@@ -7,6 +7,7 @@ mod claim;
 mod comment;
 mod covering;
 mod create;
+mod damage;
 mod defer;
 mod diff;
 mod doctor;

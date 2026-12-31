@@ -37,7 +37,7 @@ pub enum WorkspaceError {
         dir: PathBuf,
     },
     #[error(
-        "{} holds no tm store; restore store.db from a backup, or remove the directory and the repo file naming it and run tm init again",
+        "{} holds no tm store; tm doctor lists its backups, or remove the directory and the repo file naming it and run tm init again",
         dir.display()
     )]
     IncompleteWorkspace { dir: PathBuf },

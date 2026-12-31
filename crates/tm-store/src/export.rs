@@ -63,7 +63,7 @@ struct ProjectRecord {
 
 /// Every logged column but the local `seq`.
 #[derive(Debug, Serialize, Deserialize)]
-struct OpRecord {
+pub(crate) struct OpRecord {
     op_id: Uuid,
     op_hash: String,
     v: u16,
@@ -140,19 +140,27 @@ pub struct Restored {
 }
 
 impl Store {
-    /// Writes the log to `out` as JSONL, read in one read transaction.
+    /// Writes the log to `out` as JSONL, read in one read transaction. A log
+    /// holding a damaged operation is refused before anything is written,
+    /// since no restore would take the export.
     ///
     /// # Errors
     ///
-    /// Any SQLite failure, [`StoreError::Corrupt`] for a malformed row, or an
-    /// I/O failure writing `out` as [`StoreError::Io`].
+    /// Any SQLite failure, [`StoreError::Corrupt`] for a malformed row or a
+    /// damaged operation, or an I/O failure writing `out` as
+    /// [`StoreError::Io`].
     pub fn export(&self, out: &mut dyn Write, exported_ms: i64) -> Result<Exported, StoreError> {
         self.read(|store| {
             let workspace = store
                 .workspace_id()?
                 .ok_or_else(|| StoreError::Corrupt("the store records no Workspace".into()))?;
-            let ops: i64 =
-                (store.conn).query_row("SELECT count(*) FROM ops", [], |row| row.get(0))?;
+            if let Some(damaged) = crate::damage::first(store)? {
+                return Err(StoreError::Corrupt(damaged.reason));
+            }
+            // SQLite counts by an index, and a damaged one can miss a row this
+            // writes, which a restore refuses.
+            let count = "SELECT count(*) FROM ops NOT INDEXED";
+            let ops: i64 = (store.conn).query_row(count, [], |row| row.get(0))?;
             let issues = issue_records(&store.conn, &store.schemes)?;
             let count = issues.len();
             let header = Record::Header(Header {
@@ -285,6 +293,19 @@ pub fn read_export(input: &mut dyn BufRead) -> Result<(Uuid, usize), StoreError>
     parse(input).map(|(header, ops)| (header.workspace, ops.len()))
 }
 
+/// [`read_export`], with the id of each operation.
+///
+/// # Errors
+///
+/// As [`read_export`].
+pub fn read_export_ids(input: &mut dyn BufRead) -> Result<(Uuid, HashSet<Uuid>), StoreError> {
+    let (header, ops) = parse(input)?;
+    Ok((
+        header.workspace,
+        ops.iter().map(|(_, op)| op.op_id).collect(),
+    ))
+}
+
 /// Copies the store at `from` into a new file `to` in one locked read, which
 /// no writer can tear; like any reader it may leave SQLite's lock files.
 ///
@@ -340,7 +361,7 @@ fn projects(conn: &rusqlite::Connection) -> Result<Vec<Record>, StoreError> {
         .collect()
 }
 
-fn op_record(row: &rusqlite::Row<'_>) -> Result<OpRecord, StoreError> {
+pub(crate) fn op_record(row: &rusqlite::Row<'_>) -> Result<OpRecord, StoreError> {
     Ok(OpRecord {
         op_id: uuid_from(&row.get::<_, Vec<u8>>(0)?)?,
         op_hash: hex(&row.get::<_, Vec<u8>>(1)?),
@@ -442,7 +463,11 @@ pub(crate) fn unreadable(err: &serde_json::Error) -> String {
 /// is not repeated, its time is one a write may record, its payload parses,
 /// and its `field` and `elem` columns, which the hash does not cover and undo
 /// reads, are what the payload names.
-fn check_op(line: usize, record: &OpRecord, seen: &mut HashSet<Uuid>) -> Result<(), StoreError> {
+pub(crate) fn check_op(
+    line: usize,
+    record: &OpRecord,
+    seen: &mut HashSet<Uuid>,
+) -> Result<(), StoreError> {
     let invalid = |reason: String| StoreError::InvalidExport { line, reason };
     if hex(&record.op().op_hash()) != record.op_hash {
         return Err(invalid(format!(

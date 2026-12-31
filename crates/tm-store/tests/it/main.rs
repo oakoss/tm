@@ -5,6 +5,7 @@ mod asks;
 mod beads;
 mod claims;
 mod concurrency;
+mod damage;
 mod export;
 mod family;
 mod fields;
