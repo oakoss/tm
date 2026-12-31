@@ -562,7 +562,10 @@ mod tests {
         );
         assert_eq!(
             crate::diff::unified("AGENTS.md", Some(&old), &new),
-            format!("--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -4 +4 @@\n-old pointer\n+{LINE}\n")
+            format!(
+                "--- a/AGENTS.md\n+++ b/AGENTS.md\n@@ -1,7 +1,7 @@\n # Repo\n \n {START}\n\
+                 -old pointer\n+{LINE}\n {END}\n \n ## More\n"
+            )
         );
     }
 

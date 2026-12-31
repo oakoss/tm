@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-use crate::support::{Scratch, fixture, jace, text, tm, tm_command};
+use crate::support::{Scratch, fixture, git, jace, text, tm, tm_command};
 
 const SETTINGS: &str = ".claude/settings.json";
 const LOCAL: &str = ".claude/settings.local.json";
@@ -211,6 +211,35 @@ fn shared_writes_the_file_everyone_runs_and_a_rerun_keeps_hooks_where_they_are()
         (&serde_json::json!(SETTINGS), &serde_json::json!(LOCAL))
     );
     assert!(!repo.join(SETTINGS).exists() && !repo.join(LOCAL).exists());
+}
+
+#[test]
+fn the_diff_shown_is_what_a_yes_writes_and_leaves_out_what_stays() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let far: Vec<String> = (0..12)
+        .map(|n| format!("      \"Bash(mine {n}:*)\",\n"))
+        .collect();
+    let far = far.concat();
+    let owners = format!(
+        "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{\n        \"hooks\": [\n          {{\n            \
+         \"type\": \"command\",\n            \"command\": \"echo mine\"\n          }}\n        ]\n      }}\n    \
+         ]\n  }},\n  \"permissions\": {{\n    \"allow\": [\n{far}      \"Bash(ls:*)\"\n    ]\n  }}\n}}\n"
+    );
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::write(repo.join(LOCAL), &owners).unwrap();
+    let asked = tm(&scratch, &repo, &["--json", "setup", "claude"]);
+    let diff = doc(&asked.stdout)["diff"].as_str().unwrap().to_owned();
+    assert_eq!(fs::read_to_string(repo.join(LOCAL)).unwrap(), owners);
+    assert!(!diff.contains("mine 6"), "far from every change: {diff}");
+
+    fs::write(repo.join("shown.patch"), &diff).unwrap();
+    git(&scratch, &repo, &["apply", "shown.patch"]);
+    let shown = fs::read_to_string(repo.join(LOCAL)).unwrap();
+    fs::write(repo.join(LOCAL), &owners).unwrap();
+    let yes = tm(&scratch, &repo, &["setup", "claude", "--yes"]);
+    assert!(yes.status.success(), "{yes:?}");
+    assert_eq!(fs::read_to_string(repo.join(LOCAL)).unwrap(), shown);
 }
 
 #[test]
