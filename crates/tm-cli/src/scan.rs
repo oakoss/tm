@@ -94,21 +94,7 @@ fn write(here: &mut Here, dry_run: bool) -> Result<(Output, Vec<String>), CliErr
     let identity = here.writer()?;
     let dir = here.found.dir.clone();
     let branch = default_branch(&dir)?;
-    let log = git(
-        &dir,
-        &[
-            "log",
-            "--reverse",
-            "--no-show-signature",
-            "--encoding=UTF-8",
-            "--extended-regexp",
-            "--regexp-ignore-case",
-            "--grep=^[[:space:]]*closes:?[[:space:]]",
-            FORMAT,
-            &branch.full,
-            "--",
-        ],
-    )?;
+    let log = log(&dir, "closes", &["--reverse", &branch.full])?;
     let mut report = Report {
         dry_run,
         ..Report::default()
@@ -191,7 +177,8 @@ pub(crate) enum Named {
 
 /// What a Key `written` in git names, with the Project its prefix is of;
 /// `None` for a Key of no Project here, which belongs to some other tracker.
-/// An id an import came from names the Issue it became.
+/// An id an import came from names the Issue it became. A commit's Key needs
+/// [`predates`] asked too.
 pub(crate) fn names(here: &Here, written: &str) -> Result<Option<(ProjectId, Named)>, CliError> {
     let (prefix, _) = written.rsplit_once('-').unwrap_or_default();
     let Some(project) = here.store.project_by_key(prefix)? else {
@@ -262,7 +249,7 @@ fn named(
 /// Whether a commit at `at` seconds was written before `created_ms`. git
 /// keeps whole seconds, so a commit in the creation's second is not.
 fn written_before(at: i64, created_ms: i64) -> bool {
-    (at + 1).saturating_mul(1000) <= created_ms
+    at.saturating_add(1).saturating_mul(1000) <= created_ms
 }
 
 /// The commits of `closings` no scan's comment on `id` records yet, each
@@ -499,11 +486,17 @@ pub(crate) fn shown(full: &str) -> String {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, CliError> {
+    git_said(dir, args).map(|(printed, _)| printed)
+}
+
+/// What git printed, and what it said beside it, such as a ref it skipped.
+pub(crate) fn git_said(dir: &Path, args: &[&str]) -> Result<(String, String), CliError> {
     let output = git_output(dir, args)?;
     if !output.status.success() {
         return Err(git_failed(args, &output));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Ok((text(&output.stdout), text(&output.stderr)))
 }
 
 /// `git_failed` for the git `args` that ended as `output`, with what git said.
@@ -526,9 +519,24 @@ pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Outp
         .map_err(|err| CliError::new("git_failed", format!("cannot run git: {err}")))
 }
 
-/// The `git log` format [`commits`] reads. %B, not %s and %b: %s joins a
-/// first paragraph's lines.
-pub(crate) const FORMAT: &str = "--format=%H %ct%n%B%x00";
+/// The commits in `range` with a line that starts with one of `words`, such
+/// as `closes|refs`, for [`commits`] to read, newest first.
+pub(crate) fn log(dir: &Path, words: &str, range: &[&str]) -> Result<String, CliError> {
+    let grep = format!("--grep=^[[:space:]]*({words}):?[[:space:]]");
+    let mut args = vec![
+        "log",
+        "--no-show-signature",
+        "--encoding=UTF-8",
+        "--extended-regexp",
+        "--regexp-ignore-case",
+        &grep,
+        // %B, not %s and %b: %s joins a first paragraph's lines.
+        "--format=%H %ct%n%B%x00",
+    ];
+    args.extend(range);
+    args.push("--");
+    git(dir, &args)
+}
 
 pub(crate) struct Commit<'a> {
     pub(crate) id: &'a str,
@@ -546,8 +554,8 @@ impl Commit<'_> {
     }
 }
 
-/// Each commit in a log printed as [`FORMAT`], or a warning for a record
-/// without a commit id and time.
+/// Each commit [`log`] printed, or a warning for a record without a commit
+/// id and time.
 pub(crate) fn commits(log: &str) -> impl Iterator<Item = Result<Commit<'_>, String>> {
     // git messages hold no NUL, so it ends each record.
     log.split('\0').filter_map(|record| {
@@ -590,6 +598,21 @@ pub(crate) fn keys<'a>(word: &str, line: &'a str) -> (Vec<&'a str>, Option<&'a s
         keys.push(bare);
     }
     (keys, None)
+}
+
+/// The Keys in the name of the branch at the full ref, as written; a remote's
+/// own name is left out.
+pub(crate) fn branch_keys(full: &str) -> Vec<String> {
+    let remote = full.strip_prefix("refs/remotes/");
+    let branch = remote.and_then(|rest| Some(rest.split_once('/')?.1));
+    let branch = branch.unwrap_or(full);
+    let mut keys = Vec::new();
+    for part in branch.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+        let words: Vec<&str> = part.split('-').collect();
+        keys.extend(words.windows(2).map(|pair| pair.join("-")));
+    }
+    keys.retain(|key| tm_core::project::parse_issue_key(&key.to_ascii_uppercase()).is_some());
+    keys
 }
 
 /// Each Key a `Closes` line in a commit body names, oldest commit first. Also
@@ -691,6 +714,21 @@ mod tests {
         assert_eq!(warnings[1], subject);
         assert!(warnings[2].starts_with("skipped a commit git printed as"));
         assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn a_branchs_keys_are_whole_words_of_its_own_name() {
+        for (full, keys) in [
+            ("refs/heads/feat/tm-1-one", &["tm-1"][..]),
+            ("refs/heads/b_long-tm-3-TM-1_x", &["tm-3", "TM-1"]),
+            ("refs/remotes/tm-2/fix/tm-1", &["tm-1"]),
+            ("refs/remotes/tm-2/HEAD", &[]),
+            ("refs/heads/tm-1a", &[]),
+            ("refs/heads/tm/1", &[]),
+            ("refs/heads/atm-1", &["atm-1"]),
+        ] {
+            assert_eq!(branch_keys(full), keys, "{full}");
+        }
     }
 
     #[test]

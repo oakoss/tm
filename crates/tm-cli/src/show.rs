@@ -83,8 +83,7 @@ pub(crate) fn run(args: &Show) -> Result<Output, CliError> {
         let limit = args.comments.unwrap_or_default();
         let mut output = render_with(&here.store, id, limit, named)?;
         if args.dev {
-            let name = here.store.issue(id)?.map(|view| view.shown_key());
-            crate::dev::add(&here, id, &name.unwrap_or_default(), &mut output)?;
+            crate::dev::add(&here, id, &mut output)?;
         }
         Ok(output)
     });
