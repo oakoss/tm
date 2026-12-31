@@ -859,7 +859,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Sessions { limit }) => session::list(limit, json),
         Some(Command::Shortlist(args)) => shortlist::run(&args, json),
         Some(Command::Show(args)) => show::run(&args),
-        Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all),
+        Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all, json),
         Some(Command::Undo {
             batch,
             dry_run,

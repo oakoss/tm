@@ -259,3 +259,60 @@ fn a_rewritten_long_text_shows_what_changed_and_json_keeps_its_line() {
     assert_eq!(changes["line"], "Description: changed (3 → 3 lines)");
     assert!(changes["before"].as_str().unwrap().starts_with("Goal\n"));
 }
+
+#[test]
+fn an_edit_its_line_gives_half_of_shows_what_it_replaced() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let jace = Actor::human("jace");
+    store.create_issue(&jace, project, "task", "t").unwrap();
+    let run = |args: &[&str]| {
+        let out = tm(&scratch, &repo, &[&["--json"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+    };
+    run(&["comment", "TM-1", "ship it"]);
+    run(&["comment", "TM-1", "--edit", "last", "hold it"]);
+    run(&["check", "TM-1", "Every test passes"]);
+    let check = run(&["show", "TM-1"])["checks"][0]["id"].clone();
+    let check = check.as_str().unwrap();
+    run(&["check", "TM-1", "--edit", check, "Most tests pass"]);
+    // A name typed before anyone held it is text; now it is a mention.
+    let long = "Ask @zed, who has read enough of this to fill more than one line of history";
+    let set = format!("description={long}");
+    run(&["edit", "TM-1", "--set", "description=Brief"]);
+    run(&["edit", "TM-1", "--set", &set]);
+    let zed = Actor::human("zed");
+    store.create_issue(&zed, project, "task", "z").unwrap();
+    run(&["edit", "TM-1", "--set", &set]);
+
+    let shown = history(&scratch, &repo, &["TM-1"]);
+    for part in [
+        ": hold it\n    ~[-ship-]{+hold+} it\n",
+        ": Most tests pass\n    -Every test passes\n    +Most tests pass\n",
+        &format!("lines)\n    -Brief\n    +{long}\n"),
+    ] {
+        assert!(shown.contains(part), "{part}\nin\n{shown}");
+    }
+    let last = "lines)\n    (who a name mentions changed)\n";
+    assert!(shown.ends_with(last), "{shown}");
+    let doc = run(&["history", "TM-1"]);
+    let edited = &doc["writes"][4]["changes"][0];
+    assert_eq!(edited["before"], "Every test passes", "{edited}");
+
+    // On an Issue where nothing else holds a mention, with a line break too.
+    run(&["check", "TM-2", "Ask @zed"]);
+    let check = run(&["show", "TM-2"])["checks"][0]["id"].clone();
+    let check = check.as_str().unwrap().parse().unwrap();
+    let text = "Ask <@zed>\n".into();
+    let edit = Draft {
+        actor: jace,
+        project,
+        subject: store.issue_by_key("TM-2").unwrap().unwrap(),
+        change: Change::EditCheck { check, text },
+    };
+    unpassed(store.append(edit).unwrap());
+    let shown = history(&scratch, &repo, &["TM-2"]);
+    let both = "    (who a name mentions changed)\n    (the final line break changed)\n";
+    assert!(shown.ends_with(both), "{shown}");
+}

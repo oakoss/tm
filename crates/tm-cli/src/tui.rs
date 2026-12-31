@@ -298,7 +298,7 @@ impl tm_tui::Actions for Cli<'_> {
         let me = || self.me.ok().map(str::to_owned);
         let shown = show::render_with(store, id, show::Comments::All, None);
         let latest = Some(tm_tui::LATEST_WRITES);
-        let written = history::render(store, id, latest, false, &me);
+        let written = history::render(store, id, latest, false, false, &me);
         let (shown, written) = shown
             .and_then(|shown| Ok((shown, written?)))
             .map_err(said)?;

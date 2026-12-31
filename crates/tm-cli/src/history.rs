@@ -23,38 +23,60 @@ use crate::output::{Output, local_offset_min, local_time, printable, short, span
 /// wrote.
 struct Write<'a> {
     first: &'a HistoryEntry,
-    lines: Vec<String>,
-    changes: Vec<Value>,
-    /// Each change's Issue, and which Short-list field it sets, if either.
-    membership: Vec<(Uuid, Option<&'a str>)>,
+    changes: Vec<Logged<'a>>,
+}
+
+/// One operation, its line, and the value or text it replaced.
+struct Logged<'a> {
+    entry: &'a HistoryEntry,
+    line: String,
+    before: Option<Value>,
+}
+
+impl Logged<'_> {
+    fn sets(&self, name: &str) -> bool {
+        matches!(&self.entry.change, Change::SetField { field, .. } if field == name)
+    }
+
+    fn json(&self) -> Value {
+        let entry = self.entry;
+        if self.sets(RANK) {
+            return json!({ "op_id": entry.op_id, "subject": entry.subject, "line": self.line });
+        }
+        json!({
+            "op_id": entry.op_id,
+            "subject": entry.subject,
+            "change": entry.change,
+            "before": self.before,
+            "line": self.line,
+            "unapplied": entry.unapplied,
+            "lost": entry.lost,
+        })
+    }
 }
 
 impl Write<'_> {
     /// Drops a rank change written with its Issue's list change: the list
     /// line says it joined or left, and the rank is never shown (ADR 0016).
     fn without_joining_ranks(&mut self) {
-        let listed: Vec<Uuid> = self
-            .membership
-            .iter()
-            .filter(|(_, field)| *field == Some(SHORTLIST))
-            .map(|(issue, _)| *issue)
+        let listed: Vec<Uuid> = (self.changes.iter())
+            .filter(|change| change.sets(SHORTLIST))
+            .map(|change| change.entry.subject)
             .collect();
-        let keep: Vec<bool> = self
-            .membership
-            .iter()
-            .map(|(issue, field)| *field != Some(RANK) || !listed.contains(issue))
-            .collect();
-        let mut kept = keep.iter();
-        self.lines.retain(|_| *kept.next().unwrap_or(&true));
-        let mut kept = keep.iter();
-        self.changes.retain(|_| *kept.next().unwrap_or(&true));
+        self.changes
+            .retain(|change| !change.sets(RANK) || !listed.contains(&change.entry.subject));
     }
 }
 
 const SHORTLIST: &str = "shortlist";
 const RANK: &str = "shortlist_rank";
 
-pub(crate) fn run(reference: &str, limit: Option<usize>, all: bool) -> Result<Output, CliError> {
+pub(crate) fn run(
+    reference: &str,
+    limit: Option<usize>,
+    all: bool,
+    json: bool,
+) -> Result<Output, CliError> {
     let here = here::read()?;
     // Resolved only for a write at another offset, since it may run git.
     let me = OnceCell::new();
@@ -67,7 +89,7 @@ pub(crate) fn run(reference: &str, limit: Option<usize>, all: bool) -> Result<Ou
         .clone()
     };
     let shown = here.issue(reference);
-    match shown.and_then(|id| render(&here.store, id, limit, all, &me)) {
+    match shown.and_then(|id| render(&here.store, id, limit, all, !json, &me)) {
         Ok(mut output) => {
             output.warnings = here.warnings;
             Ok(output)
@@ -77,12 +99,14 @@ pub(crate) fn run(reference: &str, limit: Option<usize>, all: bool) -> Result<Ou
 }
 
 /// An Issue's history as `tm history` prints it, `me` naming the viewer, whose
-/// own writes show in local time.
+/// own writes show in local time. `rewrites` puts what each long text lost and
+/// gained in the text, for a caller that prints it; the data holds both whole.
 pub(crate) fn render(
     store: &Store,
     id: Uuid,
     limit: Option<usize>,
     all: bool,
+    rewrites: bool,
     me: &dyn Fn() -> Option<String>,
 ) -> Result<Output, CliError> {
     let view = store.issue(id)?.ok_or_else(|| {
@@ -117,39 +141,16 @@ pub(crate) fn render(
         if renewal && !all {
             continue;
         }
-        let field = match &entry.change {
-            Change::SetField { field, .. } if field == SHORTLIST || field == RANK => {
-                Some(field.as_str())
-            }
-            _ => None,
+        let change = Logged {
+            entry,
+            line,
+            before: stored,
         };
-        let change = if field == Some(RANK) {
-            json!({ "op_id": entry.op_id, "subject": entry.subject, "line": line })
-        } else {
-            json!({
-                "op_id": entry.op_id,
-                "subject": entry.subject,
-                "change": entry.change,
-                "before": stored,
-                "line": line,
-                "unapplied": entry.unapplied,
-                "lost": entry.lost,
-            })
-        };
-        let line = rewritten(entry, stored.as_ref(), &names)
-            .iter()
-            .fold(line, |text, changed| format!("{text}\n    {changed}"));
         match writes.last_mut() {
-            Some(write) if same_write(write.first, entry) => {
-                write.lines.push(line);
-                write.changes.push(change);
-                write.membership.push((entry.subject, field));
-            }
+            Some(write) if same_write(write.first, entry) => write.changes.push(change),
             _ => writes.push(Write {
                 first: entry,
-                lines: vec![line],
                 changes: vec![change],
-                membership: vec![(entry.subject, field)],
             }),
         }
     }
@@ -163,8 +164,13 @@ pub(crate) fn render(
     let mut text = format!("{name}  {}\n", printable(title.unwrap_or_default()));
     for write in shown {
         let _ = writeln!(text, "{}", header(write.first, me));
-        for line in &write.lines {
-            let _ = writeln!(text, "  {line}");
+        for change in &write.changes {
+            let _ = writeln!(text, "  {}", change.line);
+            if rewrites {
+                for line in rewritten(change, &names) {
+                    let _ = writeln!(text, "    {line}");
+                }
+            }
         }
     }
     if shown.len() < total {
@@ -199,7 +205,7 @@ fn write_json(write: &Write<'_>) -> Value {
         "session": write.first.session,
         "utc_ms": write.first.utc_ms,
         "offset_min": write.first.offset_min,
-        "changes": write.changes,
+        "changes": write.changes.iter().map(Logged::json).collect::<Vec<_>>(),
     })
 }
 
@@ -408,35 +414,55 @@ fn describe(
     Ok((line, stored))
 }
 
-/// The lines a write changed in a text too long for its own line, `before`
-/// being what it replaced.
-fn rewritten(entry: &HistoryEntry, before: Option<&Value>, names: &Names<'_>) -> Vec<String> {
-    let after = match &entry.change {
-        Change::SetField { value, .. } => value.as_str().unwrap_or_default(),
+/// The lines `change` lost and gained, where its own line does not give both:
+/// a field's does unless it is long, and an edited comment's or Check's never.
+fn rewritten(change: &Logged<'_>, names: &Names<'_>) -> Vec<String> {
+    let Some(before) = change.before.as_ref().and_then(Value::as_str) else {
+        return Vec::new();
+    };
+    let after = match &change.entry.change {
+        Change::SetField { value, .. } => {
+            let after = value.as_str().unwrap_or_default();
+            if !edit::long(before) && !edit::long(after) {
+                return Vec::new();
+            }
+            after
+        }
         Change::EditComment { body, .. } => body,
+        Change::EditCheck { text, .. } => text,
         _ => return Vec::new(),
     };
-    match before.and_then(Value::as_str) {
-        Some(before) if edit::long(before) || edit::long(after) => {
-            diff::rewritten(&names.mentions.shown(before), &names.mentions.shown(after))
-        }
-        _ => Vec::new(),
+    // Named, a mention reads as the same name typed as text, or as another
+    // Actor's of that name.
+    let shown = [before, after].map(|text| names.mentions.shown(text));
+    let unbroken = |text: &str| text.trim_end_matches('\n').to_owned();
+    let same = |[before, after]: [&str; 2]| unbroken(before) == unbroken(after);
+    let mut lines = Vec::new();
+    if same([&shown[0], &shown[1]]) && !same([before, after]) {
+        lines.push("(who a name mentions changed)".to_owned());
     }
+    lines.extend(diff::rewritten(&shown[0], &shown[1]));
+    lines
 }
 
-/// Keeps each comment's text in `before` under `comment/<id>`, and gives an
+/// Keeps each comment's and Check's text in `before` by its id, and gives an
 /// edit the text it replaced.
 fn comment_text(entry: &HistoryEntry, before: &mut HashMap<String, Before>) -> Option<Value> {
     let (comment, body) = match &entry.change {
         Change::Comment { body }
         | Change::Ask { body, .. }
         | Change::Answer { body }
-        | Change::Withdraw { body } => (entry.op_id, body),
+        | Change::Withdraw { body }
+        | Change::AddCheck { text: body } => (entry.op_id, body),
         Change::EditComment { comment, body } => (*comment, body),
+        Change::EditCheck { check, text } => (*check, text),
         _ => return None,
     };
     let key = format!("comment/{comment}");
-    let edit = matches!(entry.change, Change::EditComment { .. });
+    let edit = matches!(
+        entry.change,
+        Change::EditComment { .. } | Change::EditCheck { .. }
+    );
     let prior = edit.then(|| {
         before
             .get(&key)
@@ -595,7 +621,9 @@ impl<'a> Names<'a> {
             | Change::Ask { body, .. }
             | Change::Answer { body }
             | Change::Withdraw { body }
-            | Change::EditComment { body, .. } => Some(body.as_str()),
+            | Change::EditComment { body, .. }
+            | Change::AddCheck { text: body }
+            | Change::EditCheck { text: body, .. } => Some(body.as_str()),
             Change::SetField { value, .. } => value.as_str(),
             _ => None,
         });

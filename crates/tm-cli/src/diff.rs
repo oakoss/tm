@@ -10,26 +10,37 @@ use crate::output::printable;
 
 /// The lines `before` lost, after a `-`, and `after` gained, after a `+`, with
 /// `…` between places apart. A line mostly kept is given once, after a `~`, as
-/// [`reworded`] marks it.
+/// [`reworded`] marks it. Texts that differ are never given as no change.
 pub(crate) fn rewritten(before: &str, after: &str) -> Vec<String> {
-    let (before, after): (Vec<&str>, Vec<&str>) =
-        (before.lines().collect(), after.lines().collect());
-    let places = changes(&before, &after, 0)
-        .into_iter()
-        .map(|(lost, gained)| {
-            let (lost, gained) = (&before[lost], &after[gained]);
-            // Lines pair up only when as many went as came.
-            if lost.len() == gained.len() {
-                let pairs = lost.iter().zip(gained);
-                let reworded: Option<Vec<String>> =
-                    pairs.map(|(old, new)| reworded(old, new)).collect();
-                if let Some(lines) = reworded {
-                    return marked('~', &lines);
-                }
+    let (old, new) = (lines(before), lines(after));
+    if old == new && before != after {
+        return vec!["(the final line break changed)".to_owned()];
+    }
+    let places = changes(&old, &new).into_iter().map(|(lost, gained)| {
+        let (lost, gained) = (&old[lost], &new[gained]);
+        // Lines pair up only when as many went as came.
+        if lost.len() == gained.len() {
+            let pairs = lost.iter().zip(gained);
+            let reworded: Option<Vec<String>> =
+                pairs.map(|(old, new)| reworded(old, new)).collect();
+            if let Some(lines) = reworded {
+                return marked('~', &lines);
             }
-            [marked('-', lost), marked('+', gained)].concat()
-        });
+        }
+        [marked('-', lost), marked('+', gained)].concat()
+    });
     places.collect::<Vec<_>>().join(&"…".to_owned())
+}
+
+/// A `\r` stays on its line, where [`printable`] shows it.
+fn lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .collect()
 }
 
 fn marked(mark: char, lines: &[impl std::fmt::Display]) -> Vec<String> {
@@ -39,10 +50,12 @@ fn marked(mark: char, lines: &[impl std::fmt::Display]) -> Vec<String> {
         .collect()
 }
 
-/// Where `old` and `new` differ, in order; places with no more than `apart`
-/// kept between them are one.
-fn changes(old: &[&str], new: &[&str], apart: usize) -> Vec<(Range<usize>, Range<usize>)> {
-    let mut changes: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+/// What went, as a range of the old, and what came there, as one of the new.
+type Place = (Range<usize>, Range<usize>);
+
+/// Where `old` and `new` differ, in order.
+fn changes(old: &[&str], new: &[&str]) -> Vec<Place> {
+    let mut places = Vec::new();
     // Counted from the lengths: where a loss and a gain meet, an op can start
     // before the end of the one ahead of it.
     let (mut at_old, mut at_new) = (0, 0);
@@ -50,39 +63,63 @@ fn changes(old: &[&str], new: &[&str], apart: usize) -> Vec<(Range<usize>, Range
         let (from_old, from_new) = (at_old, at_new);
         at_old += op.old_range().len();
         at_new += op.new_range().len();
-        if op.tag() == DiffTag::Equal {
-            continue;
-        }
-        match changes.last_mut() {
-            Some((lost, gained)) if from_old - lost.end <= apart => {
-                (lost.end, gained.end) = (at_old, at_new);
-            }
-            _ => changes.push((from_old..at_old, from_new..at_new)),
+        if op.tag() != DiffTag::Equal {
+            places.push((from_old..at_old, from_new..at_new));
         }
     }
-    changes
+    joined(places, 0)
 }
+
+/// `places` with those no more than `apart` from the one before made one.
+fn joined(places: Vec<Place>, apart: usize) -> Vec<Place> {
+    let mut joined: Vec<Place> = Vec::new();
+    for (lost, gained) in places {
+        match joined.last_mut() {
+            Some((old, new)) if lost.start - old.end <= apart => {
+                (old.end, new.end) = (lost.end, gained.end);
+            }
+            _ => joined.push((lost, gained)),
+        }
+    }
+    joined
+}
+
+/// Words shown on each side of a change.
+const NEAR: usize = 5;
 
 /// `before` turned into `after` with `[-words lost-]` and `{+words gained+}`
 /// marked in place, as `git diff --word-diff` does, and long stretches between
-/// them cut short; `None` when less than half of it was kept, or for a line
-/// too long to compare by the word: 20,000 words with none kept took 3 s.
+/// them cut short; `None` when less than half of its words were kept, where
+/// only spaces came or went, which the marks would miscount, or for a line too
+/// long to compare by the word: 20,000 words with none kept took 3 s.
 fn reworded(before: &str, after: &str) -> Option<String> {
     let (old, new): (Vec<&str>, Vec<&str>) =
         (before.split(' ').collect(), after.split(' ').collect());
     if old.len().max(new.len()) > 2_000 {
         return None;
     }
-    // Changes a word or two apart read better as one.
-    let changes = changes(&old, &new, 2);
-    let lost: usize = changes.iter().map(|(old, _)| old.len()).sum();
-    if (old.len() - lost) * 2 < old.len().max(new.len()) {
+    // Two spaces together hold an empty word.
+    let words = |line: &[&str]| line.iter().filter(|word| !word.trim().is_empty()).count();
+    let places = changes(&old, &new);
+    let lost: usize = places
+        .iter()
+        .map(|(lost, _)| words(&old[lost.clone()]))
+        .sum();
+    if (words(&old) - lost) * 2 < words(&old).max(words(&new)) {
         return None;
     }
+    let blank = |line: &[&str]| !line.is_empty() && words(line) == 0;
+    if (places.iter())
+        .any(|(lost, gained)| blank(&old[lost.clone()]) || blank(&new[gained.clone()]))
+    {
+        return None;
+    }
+    // Changes a word or two apart read better as one.
+    let places = joined(places, 2);
     let mut parts = Vec::new();
-    let mut from = 0;
-    for (n, (lost, gained)) in changes.into_iter().enumerate() {
-        parts.extend(kept(&new[from..gained.start], n > 0, true));
+    let (mut from, mut near) = (0, 0);
+    for (lost, gained) in places {
+        parts.extend(kept(&new[from..gained.start], near, NEAR));
         let mut part = String::new();
         if !lost.is_empty() {
             let _ = write!(part, "[-{}-]", old[lost].join(" "));
@@ -91,20 +128,15 @@ fn reworded(before: &str, after: &str) -> Option<String> {
             let _ = write!(part, "{{+{}+}}", new[gained.clone()].join(" "));
         }
         parts.push(part);
-        from = gained.end;
+        (from, near) = (gained.end, NEAR);
     }
-    parts.extend(kept(&new[from..], true, false));
+    parts.extend(kept(&new[from..], near, 0));
     Some(parts.join(" "))
 }
 
-/// Words kept between changes: those near one, `…` for the rest, and `None`
-/// for no words.
-fn kept(words: &[&str], after_one: bool, before_one: bool) -> Option<String> {
-    const NEAR: usize = 5;
-    let (first, last) = (
-        if after_one { NEAR } else { 0 },
-        if before_one { NEAR } else { 0 },
-    );
+/// The `first` and `last` of the words kept, with `…` for more than one
+/// between, or `None` for no words.
+fn kept(words: &[&str], first: usize, last: usize) -> Option<String> {
     if words.len() <= first + last + 1 {
         return (!words.is_empty()).then(|| words.join(" "));
     }
@@ -158,7 +190,7 @@ pub(crate) fn unified(file: &str, before: Option<&str>, after: &str) -> String {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{changes, rewritten, unified};
+    use super::{changes, joined, rewritten, unified};
 
     #[test]
     fn a_rewrite_gives_what_went_and_came_with_places_apart() {
@@ -166,9 +198,61 @@ mod tests {
             rewritten("a\nold\nz\ny", "a\nnew\nnewer\nz\ny\nend\n"),
             ["-old", "+new", "+newer", "…", "+end"]
         );
-        assert_eq!(rewritten("a\nb", "a\nb\n"), [""; 0]);
         assert_eq!(rewritten("gone\nkept", "kept"), ["-gone"]);
+        assert_eq!(rewritten("x", ""), ["-x"]);
         assert_eq!(rewritten("x", "\u{1b}[2J"), ["-x", "+\\u{1b}[2J"]);
+        assert_eq!(
+            rewritten("a \u{1b}", "b \u{1b}"),
+            ["~[-a-]{+b+} \\u{1b}"],
+            "escaped where marked too"
+        );
+    }
+
+    #[test]
+    fn a_change_no_line_shows_is_still_told() {
+        let last = "(the final line break changed)";
+        assert_eq!(rewritten("a\nb", "a\nb\n"), [last]);
+        assert_eq!(rewritten("a\nb", "a\r\nb"), ["-a", "+a\\r"]);
+        assert_eq!(rewritten("a", "a\n\n"), ["+"], "a blank line");
+        // The marks would miscount spaces, so both lines are given whole.
+        assert_eq!(
+            rewritten("    - a b", "  - a b"),
+            ["-    - a b", "+  - a b"]
+        );
+        assert_eq!(rewritten("a b", "a  b"), ["-a b", "+a  b"]);
+        assert_eq!(
+            rewritten("a b c d", "a  b  c d"),
+            ["-a b c d", "+a  b  c d"],
+            "two of them near each other"
+        );
+    }
+
+    #[test]
+    fn a_line_is_mostly_kept_by_its_words() {
+        // Half is enough, and less is not, against the longer line.
+        assert_eq!(rewritten("a b", "a c"), ["~a [-b-]{+c+}"]);
+        assert_eq!(rewritten("a b c", "a d e"), ["-a b c", "+a d e"]);
+        assert_eq!(rewritten("a b", "a b c d e"), ["-a b", "+a b c d e"]);
+        assert_eq!(rewritten("a b c d e", "a b"), ["-a b c d e", "+a b"]);
+        // An indent is no word.
+        assert_eq!(
+            rewritten("        return total;", "        raise error;"),
+            ["-        return total;", "+        raise error;"]
+        );
+        // Words kept between two changes shown as one still count.
+        assert_eq!(
+            rewritten("start old keep same new end", "start one keep same two end"),
+            ["~start [-old keep same new-]{+one keep same two+} end"]
+        );
+        // Too long to compare by the word, on either side.
+        let words = |n: usize, last: &str| format!("{}{last}", "w ".repeat(n - 1));
+        let whole = |old: &str, new: &str| [format!("-{old}"), format!("+{new}")];
+        for (old, new) in [(1_500, 2_001), (2_001, 1_500)] {
+            let (old, new) = (words(old, "a"), words(new, "b"));
+            assert_eq!(rewritten(&old, &new), whole(&old, &new));
+        }
+        let most = rewritten(&words(2_000, "a"), &words(2_000, "b"));
+        assert_eq!(most, ["~… w w w w w [-a-]{+b+}"]);
     }
 
     #[test]
@@ -188,17 +272,25 @@ mod tests {
             rewritten(&format!("a {long} b"), &format!("A {long} B")),
             ["~[-a-]{+A+} one two three four five … nine ten eleven twelve thirteen [-b-]{+B+}"]
         );
-        // Two changes a word apart read as one.
+        assert_eq!(rewritten("a b c d", "a b d"), ["~a b [-c-] d"]);
+        // One word is never cut to `…`.
         assert_eq!(
-            rewritten("k k k k a x b k", "k k k k c x d k"),
-            ["~k k k k [-a x b-]{+c x d+} k"]
+            rewritten("a 1 2 3 4 5 6", "b 1 2 3 4 5 6"),
+            ["~[-a-]{+b+} 1 2 3 4 5 6"]
         );
-        let huge = "w ".repeat(2_000);
-        let whole = [format!("-{huge}a"), format!("+{huge}b")];
-        assert_eq!(rewritten(&whole[0][1..], &whole[1][1..]), whole);
-        // Half kept is enough, and less is not.
-        assert_eq!(rewritten("a b", "a c"), ["~a [-b-]{+c+}"]);
-        assert_eq!(rewritten("a b c", "a d e"), ["-a b c", "+a d e"]);
+        assert_eq!(
+            rewritten("a 1 2 3 4 5 6 7", "b 1 2 3 4 5 6 7"),
+            ["~[-a-]{+b+} 1 2 3 4 5 …"]
+        );
+        // Two changes up to two words apart read as one.
+        assert_eq!(
+            rewritten("k k k k a x y b k k", "k k k k c x y d k k"),
+            ["~k k k k [-a x y b-]{+c x y d+} k k"]
+        );
+        assert_eq!(
+            rewritten("k k k k a x y z b k k", "k k k k c x y z d k k"),
+            ["~k k k k [-a-]{+c+} x y z [-b-]{+d+} k k"]
+        );
         // Lines pair up only when each is mostly kept, one for one.
         assert_eq!(
             rewritten("a b\nx y", "a c\nq r"),
@@ -221,7 +313,7 @@ mod tests {
             let (old, new) = (words(&old), words(&new));
             let (mut from_old, mut from_new) = (0, 0);
             let mut first = true;
-            for (lost, gained) in changes(&old, &new, apart) {
+            for (lost, gained) in joined(changes(&old, &new), apart) {
                 prop_assert_eq!(&old[from_old..lost.start], &new[from_new..gained.start]);
                 prop_assert!(first || lost.start - from_old > apart);
                 prop_assert!(!lost.is_empty() || !gained.is_empty());
