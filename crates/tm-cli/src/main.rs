@@ -9,6 +9,7 @@ mod covering;
 mod create;
 mod damage;
 mod defer;
+mod dev;
 mod diff;
 mod doctor;
 mod edit;
@@ -239,14 +240,7 @@ enum Command {
         watch: bool,
     },
     /// Show an Issue's fields, Claim and latest comments.
-    Show {
-        /// The Issue's Key, such as CPL-42, or its full id.
-        issue: String,
-        /// Show the latest N comments, or all, as with no N; 5 unless given.
-        #[arg(long, value_name = "N|all", num_args = 0..=1, default_missing_value = "all",
-              value_parser = show::comment_limit)]
-        comments: Option<show::Comments>,
-    },
+    Show(show::Show),
     /// Change an Issue's fields, labels or parent in one write.
     ///
     /// The Status changes with `tm move`. The description holds the current
@@ -862,7 +856,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Claims { .. }) => claim::list(),
         Some(Command::Sessions { limit }) => session::list(limit, json),
         Some(Command::Shortlist(args)) => shortlist::run(&args, json),
-        Some(Command::Show { issue, comments }) => show::run(&issue, comments.unwrap_or_default()),
+        Some(Command::Show(args)) => show::run(&args),
         Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all),
         Some(Command::Undo {
             batch,
