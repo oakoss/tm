@@ -227,7 +227,7 @@ impl Damage {
             let _ = writeln!(text, "  {}  {holds}", backup.path.display());
         }
         text.push_str(
-            "an Agent stops here: a person decides what to restore, and first copies the store and its backups somewhere safe, since tm export --dated replaces today's backup\n",
+            "an Agent stops here: a person decides what to restore, and first copies the store and its backups somewhere safe\n",
         );
     }
 }
@@ -304,8 +304,7 @@ mod tests {
                  /b.jsonl  lacks 1, and holds 2 not found there\n  \
                  /b.jsonl  could not be read: no\n\
                  an Agent stops here: a person decides what to restore, and first copies the \
-                 store and its backups somewhere safe, since tm export --dated replaces today's \
-                 backup\n"
+                 store and its backups somewhere safe\n"
             )
         );
     }

@@ -104,12 +104,18 @@ pub(crate) fn list(home: &Path, workspace: Uuid) -> Vec<Listed> {
             return vec![Listed { path: dir, ops }];
         }
     };
-    let mut dated: Vec<(Date, PathBuf)> = entries
+    let mut dated: Vec<((Date, u32), PathBuf)> = entries
         .iter()
-        .filter_map(|entry| Some((date_of(entry.file_name().to_str()?)?, entry.path())))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            // A day's own backup is newer than any it was kept from replacing.
+            let own = date_of(name).map(|date| (date, u32::MAX));
+            Some((own.or_else(|| kept_of(name))?, entry.path()))
+        })
         .collect();
     dated.sort_by(|a, b| b.cmp(a));
-    let read = |(_, path): (Date, PathBuf)| Listed {
+    let read = |(_, path): ((Date, u32), PathBuf)| Listed {
         ops: operations(&path, workspace),
         path,
     };
@@ -118,7 +124,11 @@ pub(crate) fn list(home: &Path, workspace: Uuid) -> Vec<Listed> {
 
 fn operations(path: &Path, workspace: Uuid) -> Result<HashSet<Uuid>, String> {
     let bytes = fs::read(path).map_err(|err| format!("could not be read: {err}"))?;
-    let (of, ops) = tm_store::read_export_ids(&mut bytes.as_slice())
+    ids(&bytes, workspace)
+}
+
+fn ids(mut export: &[u8], workspace: Uuid) -> Result<HashSet<Uuid>, String> {
+    let (of, ops) = tm_store::read_export_ids(&mut export)
         .map_err(|err| format!("cannot be restored: {err}"))?;
     if of == workspace {
         Ok(ops)
@@ -180,6 +190,59 @@ impl Exports {
 
     fn file(&self, date: Date) -> PathBuf {
         file(&self.dir, date)
+    }
+
+    /// Moves the backup of `date` aside when `export`, about to replace it,
+    /// lacks operations it holds, or it cannot be read to tell; the warning.
+    ///
+    /// # Errors
+    ///
+    /// `io` when it cannot be looked up or moved, so it is not replaced.
+    fn keep_fuller(
+        &self,
+        date: Date,
+        export: &[u8],
+        workspace: Uuid,
+    ) -> Result<Option<String>, CliError> {
+        let target = self.file(date);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(CliError::io(&target, &err));
+            }
+            _ => return Ok(None),
+        }
+        let new = ids(export, workspace).map_err(|why| CliError::new("io", why))?;
+        let why = match operations(&target, workspace) {
+            Ok(old) => match old.difference(&new).count() {
+                0 => return Ok(None),
+                1 => "holds 1 record the log no longer does".to_owned(),
+                n => format!("holds {n} records the log no longer does"),
+            },
+            Err(why) => why,
+        };
+        // Past the highest there, since `list` takes a higher one for newer.
+        let entries = fs::read_dir(&self.dir)
+            .and_then(Iterator::collect::<io::Result<Vec<_>>>)
+            .map_err(|err| CliError::io(&self.dir, &err))?;
+        let highest = entries
+            .iter()
+            .filter_map(|entry| kept_of(entry.file_name().to_str()?))
+            .filter_map(|(of, n)| (of == date).then_some(n))
+            .max();
+        let kept = self.dir.join(kept_name(date, highest.unwrap_or(0) + 1));
+        fs::rename(&target, &kept).map_err(|err| {
+            let message = format!(
+                "{} could not be kept as {}, so it was not replaced: {err}",
+                target.display(),
+                kept.display()
+            );
+            CliError::new("io", message).with("path", target.display().to_string())
+        })?;
+        Ok(Some(format!(
+            "today's earlier backup {why}; it was kept as {}",
+            kept.display()
+        )))
     }
 
     /// Removes staging directories an export left when it was killed, since
@@ -252,6 +315,22 @@ fn date_of(name: &str) -> Option<Date> {
     let stem = name.strip_suffix(".jsonl")?;
     let date = Date::strptime("%Y-%m-%d", stem).ok()?;
     (date.to_string() == stem).then_some(date)
+}
+
+/// The name of the `n`th backup of `date` kept from being replaced, which
+/// [`date_of`] refuses, so collection never removes one.
+fn kept_name(date: Date, n: u32) -> String {
+    match n {
+        1 => format!("{date}-kept.jsonl"),
+        n => format!("{date}-kept-{n}.jsonl"),
+    }
+}
+
+fn kept_of(name: &str) -> Option<(Date, u32)> {
+    let (date, rest) = name.strip_suffix(".jsonl")?.split_once("-kept")?;
+    let date = date_of(&format!("{date}.jsonl"))?;
+    let n = rest.strip_prefix('-').map_or(Some(1), |n| n.parse().ok())?;
+    (kept_name(date, n) == name).then_some((date, n))
 }
 
 /// The dates `policy` keeps of `dates`: each in the last `keep_days` days,
@@ -348,7 +427,7 @@ fn clear_staging(here: &Here, today: Date) -> Vec<String> {
 
 /// Writes the export to tm's home as `exports/<Workspace>/<local date>.jsonl`,
 /// replacing that day's, unless it matches the newest one there, then
-/// collects old ones.
+/// collects old ones. One holding more than the export is kept beside it.
 pub(crate) fn dated() -> Result<Output, CliError> {
     let here = here::open()?;
     let opened = here.warnings.clone();
@@ -361,12 +440,15 @@ fn dated_in(here: Here) -> Result<Output, CliError> {
     let exports = Exports::lock(&here.home, here.workspace.id)?;
     let checked = export::stage(&here, &exports.dir)?;
     let today = jiff::ZonedDateTime::now().date();
+    let target = exports.file(today);
     let newest = newest_export(&exports.dir, today)?;
     let ops = checked.ops();
     let mut warnings = Vec::new();
     let held = match newest.as_ref().map(|newest| (newest, fs::read(newest))) {
         Some((_, Ok(held))) => Some(held),
         Some((_, Err(err))) if err.kind() == io::ErrorKind::NotFound => None,
+        // `keep_fuller` warns of today's.
+        Some((newest, Err(_))) if *newest == target => None,
         Some((newest, Err(err))) => {
             warnings.push(format!(
                 "{}: {err}; wrote a new export rather than compare with it",
@@ -384,8 +466,10 @@ fn dated_in(here: Here) -> Result<Output, CliError> {
     let file = if let (true, Some(newest)) = (unchanged, newest) {
         newest
     } else {
-        let target = exports.file(today);
-        checked.persist(&target)?;
+        warnings.extend(exports.keep_fuller(today, checked.bytes(), here.workspace.id)?);
+        if let Err(err) = checked.persist(&target) {
+            return Err(err.warned(warnings));
+        }
         target
     };
     let text = if unchanged {
@@ -572,6 +656,22 @@ mod tests {
             "2026-13-01.jsonl",
         ] {
             assert_eq!(date_of(name), None, "{name}");
+        }
+        for n in [1, 2, 10] {
+            let day = date("2026-10-22");
+            let name = kept_name(day, n);
+            assert_eq!(kept_of(&name), Some((day, n)), "{name}");
+            assert_eq!(date_of(&name), None, "{name}");
+        }
+        for name in [
+            "2026-10-22.jsonl",
+            "2026-10-22-keptsake.jsonl",
+            "2026-10-22-kept-1.jsonl",
+            "2026-10-22-kept-02.jsonl",
+            "2026-10-22-kept-.jsonl",
+            "notes-kept.jsonl",
+        ] {
+            assert_eq!(kept_of(name), None, "{name}");
         }
     }
 

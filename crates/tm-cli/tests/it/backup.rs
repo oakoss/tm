@@ -95,6 +95,7 @@ fn a_backup_collects_old_ones_and_leaves_what_tm_did_not_write() {
         "2001-01-01.jsonl",
         "2001-01-02.jsonl",
         "2999-01-01.jsonl",
+        "2001-01-01-kept.jsonl",
         yesterday.as_str(),
         "2001-01-03.json",
         "notes.txt",
@@ -113,6 +114,7 @@ fn a_backup_collects_old_ones_and_leaves_what_tm_did_not_write() {
     assert_eq!(done["warnings"], serde_json::json!([]), "{done}");
     let (_, names) = exports(&scratch);
     let mut expected = vec![
+        "2001-01-01-kept.jsonl".to_owned(),
         "2001-01-03.json".to_owned(),
         "2001-01-04.jsonl".to_owned(),
         "2999-01-01.jsonl".to_owned(),
@@ -159,12 +161,16 @@ fn a_dated_export_collects_old_backups() {
     create(&scratch, &repo, "first");
     let (dir, names) = exports(&scratch);
     let backup = fs::read(dir.join(&names[0])).unwrap();
-    fs::write(dir.join("2001-01-01.jsonl"), &backup).unwrap();
+    let kept = ["2001-01-01-kept-2.jsonl", "2001-01-01-kept.jsonl"];
+    for name in ["2001-01-01.jsonl", kept[0], kept[1]] {
+        fs::write(dir.join(name), &backup).unwrap();
+    }
     fs::create_dir(dir.join(".tm-import-killed")).unwrap();
 
     let out = tm(&scratch, &repo, &["--json", "export", "--dated"]);
     assert!(out.status.success(), "{out:?}");
-    assert_eq!(exports(&scratch).1, [format!("{}.jsonl", today())]);
+    let today = format!("{}.jsonl", today());
+    assert_eq!(exports(&scratch).1, [kept[0], kept[1], &today]);
 
     // A config it cannot read keeps every backup, and says so.
     fs::write(dir.join("2001-01-01.jsonl"), &backup).unwrap();
@@ -436,13 +442,90 @@ fn a_first_dated_export_has_nothing_to_compare_and_no_warning() {
 }
 
 #[test]
+fn a_dated_export_never_replaces_records_the_log_lost() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new();
+    let (repo, store, _) = initialized(&scratch);
+    drop(store);
+    let dated = || {
+        let out = tm(&scratch, &repo, &["--json", "export", "--dated"]);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let older = tm(&scratch, &repo, &["export"]);
+    let older_file = scratch.home().join("older.jsonl");
+    fs::write(&older_file, older.stdout).unwrap();
+    create(&scratch, &repo, "late");
+    let doc = dated();
+    assert_eq!(doc["warnings"], serde_json::json!([]), "a log that grew");
+    let (dir, names) = exports(&scratch);
+    assert_eq!(names, [format!("{}.jsonl", today())]);
+    let fuller = fs::read(dir.join(&names[0])).unwrap();
+
+    let workspace = dir.file_name().unwrap();
+    let workspace = scratch.home().join("workspaces").join(workspace);
+    fs::rename(&workspace, scratch.home().join("aside")).unwrap();
+    let restored = tm(&scratch, &repo, &["import", older_file.to_str().unwrap()]);
+    assert!(restored.status.success(), "{restored:?}");
+    // It grows past the backup again, and still lacks what that one holds.
+    create(&scratch, &repo, "one");
+    create(&scratch, &repo, "two");
+    let doc = dated();
+    let operations = |bytes: &[u8]| tm_store::read_export(&mut &*bytes).unwrap().1;
+    let new = fs::read(dir.join(format!("{}.jsonl", today()))).unwrap();
+    assert!(operations(&new) > operations(&fuller));
+    let (_, names) = exports(&scratch);
+    let kept = format!("{}-kept.jsonl", today());
+    assert_eq!(names, [kept.clone(), format!("{}.jsonl", today())]);
+    assert_eq!(fs::read(dir.join(&kept)).unwrap(), fuller);
+    let warning = doc["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.starts_with("today's earlier backup holds 4 records the log no longer does")
+            && warning.ends_with(&kept),
+        "{doc}"
+    );
+
+    // Told once: the new one is all the log holds.
+    create(&scratch, &repo, "next");
+    let doc = dated();
+    assert_eq!(doc["warnings"], serde_json::json!([]), "{doc}");
+
+    // One that cannot be read may hold more, and takes a name of its own.
+    let file = dir.join(format!("{}.jsonl", today()));
+    for (n, why) in [(2, "could not be read"), (3, "cannot be restored")] {
+        let mut old = fs::read(&file).unwrap();
+        if n == 2 {
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        } else {
+            old.truncate(old.len() - 20);
+            fs::write(&file, &old).unwrap();
+        }
+        create(&scratch, &repo, "more");
+        let doc = dated();
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{doc}");
+        assert!(warnings[0].as_str().unwrap().contains(why), "{doc}");
+        let aside = dir.join(format!("{}-kept-{n}.jsonl", today()));
+        fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read(&aside).unwrap(), old, "{why}");
+        // A number freed is not used again, or the newest would sort oldest.
+        if n == 2 {
+            assert_eq!(fs::read(dir.join(&kept)).unwrap(), fuller);
+            fs::remove_file(dir.join(&kept)).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_dated_export_says_when_it_cannot_read_the_newest() {
     use std::os::unix::fs::PermissionsExt as _;
     let scratch = Scratch::new();
     let (repo, _store, _) = initialized(&scratch);
     create(&scratch, &repo, "first");
     let (dir, names) = exports(&scratch);
-    let file = dir.join(&names[0]);
+    let yesterday = today() - 1.day();
+    let file = dir.join(format!("{yesterday}.jsonl"));
+    fs::rename(dir.join(&names[0]), &file).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
 
     let out = tm(&scratch, &repo, &["--json", "export", "--dated"]);

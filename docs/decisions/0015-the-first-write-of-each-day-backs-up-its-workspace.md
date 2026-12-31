@@ -31,10 +31,11 @@
 - `tm init` and `tm import`'s restore take none: a new Workspace has nothing to lose, and a restore's source is itself a backup.
 - A failed backup or collection is a warning on the write, in its JSON envelope too ([ADR 0011](0011-the-cli-speaks-one-json-envelope-and-flat-coded-errors.md)); the write stands.
 - `tm export --dated` still replaces the day's file when the log changed since. A newest backup it cannot read is a warning, and the export is written rather than compared with it.
+- It replaces no operation the export lacks: a day's file holding one, as after the store lost records or an older backup was restored, or one it cannot read to tell, is first renamed `<local date>-kept.jsonl`, numbered when that is taken, with a warning naming it. On a damaged store `tm doctor` lists it with the other backups.
 
 **Old backups are collected by tiers**, after each backup, automatic or `tm export --dated`, under the same lock. Kept: every backup from the last `keep_days` days, the newest of each of the last `keep_weeks` ISO weeks, the newest of each of the last `keep_months` months, and the newest backup of all. Defaults: 14 days, 8 weeks, 12 months, so at most about 34 files.
 
-- Only a regular file named `YYYY-MM-DD.jsonl` in that Workspace's exports directory is ever removed. A file dated after today, as from a clock that ran ahead, is kept. Nothing is removed when the exports directory, or the Workspace's directory in it, is a symbolic link, which may lead out of tm's home.
+- Only a regular file named `YYYY-MM-DD.jsonl` in that Workspace's exports directory is ever removed, so a kept one stays until a person deletes it. A file dated after today, as from a clock that ran ahead, is kept. Nothing is removed when the exports directory, or the Workspace's directory in it, is a symbolic link, which may lead out of tm's home.
 - A `.tm-import-*` staging directory there is removed too, whatever the policy: any export still writing holds the lock, so one found under it was left by a killed process.
 - A file that cannot be removed is a warning naming it, and collection goes on with the rest.
 
