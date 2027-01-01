@@ -143,7 +143,7 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
                 .iter()
                 .map(|before| {
                     let what = if before.after.is_none() {
-                        "removed"
+                        "deleted"
                     } else {
                         "changed"
                     };
@@ -462,8 +462,20 @@ fn holds(settings: &Json, handler: &Handler) -> bool {
 }
 
 /// Refuses a file tm would write through a symlink, whose rename would
-/// replace the link with a copy, or one marked read-only.
+/// replace the link with a copy, one in a symlinked folder, which the diff
+/// would name as the repo's own, or one marked read-only.
 fn writable(path: &Path, file: &str) -> Result<(), CliError> {
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
+        && dir.is_symlink()
+    {
+        let real = fs::canonicalize(dir).map_or_else(
+            |_| "the folder it points to".to_owned(),
+            |dir| dir.join(name).display().to_string(),
+        );
+        return Err(refused(format!(
+            "{file} is in a symlinked folder, so tm leaves it alone; change {real} instead"
+        )));
+    }
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => Err(refused(format!(
             "{file} is a symlink, so tm leaves it alone; change the file it points to instead"
@@ -593,7 +605,7 @@ fn written(
         ),
     };
     let text = match (undo, deleted) {
-        (true, true) => format!("Removed {file}, which held only tm's hooks\n"),
+        (true, true) => format!("Deleted {file}, which held only tm's hooks\n"),
         (true, false) => format!("Removed tm's hooks from {file}\n"),
         (false, _) => format!("Added tm's hooks to {file}: {hooks}. {runs}\n"),
     };

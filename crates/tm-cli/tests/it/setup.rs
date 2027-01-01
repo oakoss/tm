@@ -299,6 +299,53 @@ fn undo_across_both_files_shows_both_and_writes_neither_unless_both_can_be() {
 }
 
 #[test]
+fn a_settings_file_in_a_linked_folder_is_left_alone_and_its_real_path_named() {
+    let scratch = Scratch::new();
+    for (harness, folder, file) in [
+        ("claude", ".claude", "settings.local.json"),
+        ("codex", ".codex", "hooks.json"),
+    ] {
+        let repo = fixture(&scratch, harness);
+        let outside = scratch.0.join(format!("{harness}-outside"));
+        let refused = |args: &[&str]| {
+            let out = tm(
+                &scratch,
+                &repo,
+                &[&["--json", "setup", harness], args].concat(),
+            );
+            let refusal = doc(&out.stdout);
+            assert_eq!(refusal["error"], "setup_refused", "{refusal}");
+            refusal["message"].as_str().unwrap().to_owned()
+        };
+        std::os::unix::fs::symlink(&outside, repo.join(folder)).unwrap();
+        let said = refused(&["--yes"]);
+        let gone = format!(
+            "{folder}/{file} is in a symlinked folder, so tm leaves it alone; change the folder \
+             it points to instead"
+        );
+        assert_eq!(said, gone);
+        assert!(!outside.exists());
+
+        fs::create_dir(&outside).unwrap();
+        let real = fs::canonicalize(&outside).unwrap().join(file);
+        let named = gone.replace("the folder it points to", real.to_str().unwrap());
+        assert_eq!(refused(&["--yes"]), named);
+        assert!(!real.exists(), "{harness}");
+
+        // Hooks an older tm wrote there stay too.
+        fs::remove_file(repo.join(folder)).unwrap();
+        let made = tm(&scratch, &repo, &["setup", harness, "--yes"]);
+        assert!(made.status.success(), "{made:?}");
+        fs::rename(repo.join(folder).join(file), &real).unwrap();
+        fs::remove_dir(repo.join(folder)).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(folder)).unwrap();
+        let held = fs::read(&real).unwrap();
+        assert_eq!(refused(&["--undo", "--yes"]), named);
+        assert_eq!(fs::read(&real).unwrap(), held, "{harness}");
+    }
+}
+
+#[test]
 fn git_s_own_complaints_stay_out_of_the_json_stream() {
     let scratch = Scratch::new();
     let repo = fixture(&scratch, "repo");
@@ -341,7 +388,7 @@ fn hooks_in_the_local_file_are_found_there() {
     assert!(undone.status.success(), "{undone:?}");
     assert!(
         text(&undone.stdout)
-            .ends_with("}\nRemoved .claude/settings.local.json, which held only tm's hooks\n"),
+            .ends_with("}\nDeleted .claude/settings.local.json, which held only tm's hooks\n"),
         "{undone:?}"
     );
     assert!(!repo.join(LOCAL).exists() && !repo.join(SETTINGS).exists());
