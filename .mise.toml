@@ -11,12 +11,12 @@
 # file. Move all three together.
 rust = { version = "1.100.1", components = "clippy,rustfmt,rust-src,rust-analyzer" }
 lefthook = "2.3.3"
-dprint = "0.67.1"
-rumdl = "0.4.2"
+dprint = "0.67.2"
+rumdl = "0.5.0"
 shellcheck = "0.12.0"
 # Reads `$/` self-repo action refs and lints .github/actions/ too. Spelled with
 # its backend because mise 2026.12.10's registry has no `arbitre`.
-"packslip:github.com/jdx/arbitre" = "3.1.0"
+"packslip:github.com/jdx/arbitre" = "3.3.0"
 # Security tools resolve through aqua, which verifies checksums on every
 # download, rather than being curled in a workflow step.
 gitleaks = "8.30.1"
