@@ -225,7 +225,7 @@ fn a_repo_that_cannot_be_read_whole_is_said_so_and_never_none() {
     assert_eq!(found["commits"][0]["merged"], Value::Null, "not known");
     let unknown = "only commits on its branches are listed, and not whether they merged: ";
     assert!(warned.contains(unknown), "{warned}");
-    let fix = "; git remote set-head origin --auto";
+    let fix = "; git fetch origin && git remote set-head origin --auto";
     assert!(warned.contains(fix), "{warned}");
     let (found, _) = unread("TM-2");
     assert_eq!(ids(&found), [""; 0], "HEAD's commits are not its own");

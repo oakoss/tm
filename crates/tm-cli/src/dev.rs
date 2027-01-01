@@ -80,13 +80,12 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
         .extend(default.iter().filter_map(|branch| branch.caveat.clone()));
 
     let mut issue = Wanted::new(here, id);
-    // git leaves out a ref it cannot read, and only names it beside the list.
-    let (refs, said) = scan::git_said(dir, &scan::BRANCHES)?;
+    let (refs, unread) = scan::branches(dir)?;
     // With no default branch, the gap above names each already.
     if default.is_some() {
         let missing = "a branch may be missing, since git said";
-        let skipped = scan::refs_named(&said).map(|skipped| format!("{missing}: {skipped}"));
-        dev.gaps.extend(skipped);
+        let gaps = unread.iter().map(|said| format!("{missing}: {said}"));
+        dev.gaps.extend(gaps);
     }
     // A branch's age proves nothing, unlike a commit's: a new one starts at
     // an old commit.

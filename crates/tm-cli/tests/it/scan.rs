@@ -410,7 +410,8 @@ fn a_scan_names_the_branch_it_falls_back_to_or_fails() {
     git(&scratch, &repo, &["remote", "add", "origin", elsewhere]);
     let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["fix"], "git remote set-head origin --auto", "{doc}");
+    let fix = "git fetch origin && git remote set-head origin --auto";
+    assert_eq!(doc["fix"], fix, "{doc}");
 }
 
 #[test]
@@ -533,8 +534,6 @@ fn a_scan_with_no_branch_to_read_offers_only_a_fix_that_works() {
     let clone = ["clone", "--quiet", "--bare", ".", remote];
     git(&scratch, &repo, &clone);
     git(&scratch, &repo, &["remote", "add", "origin", remote]);
-    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
-    git(&scratch, &repo, &["remote", "set-head", "origin", "trunk"]);
     let refs = repo.join(".git/refs");
     let local = refs.join("heads/main");
     let tracked = refs.join("remotes/origin/trunk");
@@ -553,6 +552,17 @@ fn a_scan_with_no_branch_to_read_offers_only_a_fix_that_works() {
         doc["fix"].clone()
     };
     let branch = || scan(&scratch, &repo)["data"]["branch"].clone();
+
+    let never_fetched = fix(&[]);
+    let steps = ["fetch origin", "remote set-head origin --auto"];
+    assert_eq!(
+        never_fetched,
+        format!("git {} && git {}", steps[0], steps[1])
+    );
+    for step in steps {
+        git(&scratch, &repo, &step.split(' ').collect::<Vec<_>>());
+    }
+    assert_eq!(branch(), "origin/trunk");
 
     fs::write(&tracked, "damaged").unwrap();
     let fetch = "delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin";

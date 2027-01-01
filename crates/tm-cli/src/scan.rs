@@ -432,24 +432,14 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
     // git names a damaged ref only when asked for it: origin/HEAD is left out
     // without a word when the branch it points at is damaged.
     let remote = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
-    let args = [
-        "for-each-ref",
-        format,
-        head,
-        names[0],
-        names[1],
-        remote[0],
-        remote[1],
-    ];
-    let (refs, said) = git_said(dir, &args)?;
+    let asked = [head, names[0], names[1], remote[0], remote[1]];
+    let (refs, mut unread) = refs(dir, format, &asked)?;
     // A pattern also matches refs below it, such as refs/heads/main/wip.
     let lines: Vec<Vec<&str>> = refs.lines().map(words).collect();
     let line_of = |name: &str| lines.iter().find(|parts| parts.first() == Some(&name));
     // A damaged local master is never what was missed: main comes first, and
     // with neither to read, `no_branch` names it.
-    let unread = refs_named(&said)
-        .filter(|said| !said.contains(names[1]))
-        .collect();
+    unread.retain(|said| !said.contains(names[1]));
     let origin = line_of(head).and_then(|parts| parts.get(1).copied());
     if let Some(full) = origin.filter(|full| !full.is_empty()) {
         return Ok(Branch {
@@ -493,8 +483,7 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
 /// The error for a repo with no default branch to read, naming every branch
 /// git cannot read.
 fn no_branch(dir: &Path) -> Result<CliError, CliError> {
-    let (_, said) = git_said(dir, &BRANCHES)?;
-    let unread: Vec<String> = refs_named(&said).collect();
+    let (_, unread) = branches(dir)?;
     let mut message = "cannot tell this repo's default branch: it has no origin/HEAD and no main or master branch".to_owned();
     if !unread.is_empty() {
         let _ = write!(message, " git can read; git said: {}", unread.join("; "));
@@ -505,7 +494,10 @@ fn no_branch(dir: &Path) -> Result<CliError, CliError> {
         return Ok(error);
     }
     let of_origin = |said: &String| said.contains("refs/remotes/origin/");
-    Ok(if !unread.iter().any(of_origin) {
+    Ok(if unread.is_empty() {
+        // set-head fails on a branch never fetched.
+        error.fix("git fetch origin && git remote set-head origin --auto")
+    } else if !unread.iter().any(of_origin) {
         error.fix("git remote set-head origin --auto")
     } else if unread.iter().all(of_origin) {
         error.fix("delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin")
@@ -516,13 +508,17 @@ fn no_branch(dir: &Path) -> Result<CliError, CliError> {
     })
 }
 
-/// Lists every branch, local and remote.
-pub(crate) const BRANCHES: [&str; 4] = [
-    "for-each-ref",
-    "--format=%(refname)",
-    "refs/heads",
-    "refs/remotes",
-];
+/// Every branch's full ref, and git's warning of each it left out as damaged.
+pub(crate) fn branches(dir: &Path) -> Result<(String, Vec<String>), CliError> {
+    refs(dir, "--format=%(refname)", &["refs/heads", "refs/remotes"])
+}
+
+fn refs(dir: &Path, format: &str, asked: &[&str]) -> Result<(String, Vec<String>), CliError> {
+    let (refs, said) = git_said(dir, &[&["for-each-ref", format], asked].concat())?;
+    // A warning that names no ref is about git's config.
+    let unread = said.lines().filter(|line| line.contains("refs/"));
+    Ok((refs, unread.map(printable).collect()))
+}
 
 fn words(line: &str) -> Vec<&str> {
     line.split(' ').collect()
@@ -546,20 +542,13 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, CliError> {
 }
 
 /// What git printed, and what it said beside it, such as a ref it skipped.
-pub(crate) fn git_said(dir: &Path, args: &[&str]) -> Result<(String, String), CliError> {
+fn git_said(dir: &Path, args: &[&str]) -> Result<(String, String), CliError> {
     let output = git_output(dir, args)?;
     if !output.status.success() {
         return Err(git_failed(args, &output));
     }
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     Ok((text(&output.stdout), text(&output.stderr)))
-}
-
-/// The lines of `said` that name a ref, so not a warning about git's config.
-pub(crate) fn refs_named(said: &str) -> impl Iterator<Item = String> + '_ {
-    said.lines()
-        .filter(|line| line.contains("refs/"))
-        .map(printable)
 }
 
 /// `git_failed` for the git `args` that ended as `output`, with what git said.
