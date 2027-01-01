@@ -269,6 +269,17 @@ fn undo_across_both_files_shows_both_and_writes_neither_unless_both_can_be() {
             .starts_with(".claude/settings.json and .claude/settings.local.json not written"),
         "{refusal}"
     );
+    let whole = fs::read(repo.join(LOCAL)).unwrap();
+    fs::write(repo.join("shown.patch"), diff).unwrap();
+    git(&scratch, &repo, &["apply", "shown.patch"]);
+    assert!(
+        !repo.join(SETTINGS).exists() && !repo.join(LOCAL).exists(),
+        "the diff deletes what a yes does: {diff}"
+    );
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    for file in [SETTINGS, LOCAL] {
+        fs::write(repo.join(file), &whole).unwrap();
+    }
 
     let mut perms = fs::metadata(repo.join(LOCAL)).unwrap().permissions();
     perms.set_readonly(true);

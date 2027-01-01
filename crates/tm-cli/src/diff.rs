@@ -151,10 +151,20 @@ const CONTEXT: usize = 3;
 /// it; `None` is a file tm creates.
 pub(crate) fn unified(file: &str, before: Option<&str>, after: &str) -> String {
     let from = before.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{file}"));
-    let mut out = format!("--- {from}\n+++ b/{file}\n");
+    let hunks = hunks(before.unwrap_or_default(), after);
+    format!("--- {from}\n+++ b/{file}\n{hunks}")
+}
+
+/// [`unified`] for a `file` holding `before` that tm deletes.
+pub(crate) fn deleted(file: &str, before: &str) -> String {
+    format!("--- a/{file}\n+++ /dev/null\n{}", hunks(before, ""))
+}
+
+fn hunks(before: &str, after: &str) -> String {
+    let mut out = String::new();
     // Each line with its break, so one that comes or goes is a change.
     let (old, new): (Vec<&str>, Vec<&str>) = (
-        before.unwrap_or_default().split_inclusive('\n').collect(),
+        before.split_inclusive('\n').collect(),
         after.split_inclusive('\n').collect(),
     );
     let places = changes(&old, &new);
@@ -205,7 +215,7 @@ fn put(out: &mut String, mark: char, lines: &[&str]) {
 mod tests {
     use proptest::prelude::*;
 
-    use super::{changes, joined, rewritten, unified};
+    use super::{changes, deleted, joined, rewritten, unified};
 
     #[test]
     fn a_rewrite_gives_what_went_and_came_with_places_apart() {
@@ -347,6 +357,10 @@ mod tests {
         assert_eq!(
             unified("f", None, "a\nb\n"),
             "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b\n"
+        );
+        assert_eq!(
+            deleted("f", "a\nb\n"),
+            "--- a/f\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n"
         );
         assert_eq!(
             hunks("a\nold\nz\n", "a\nnew\nz\n"),
