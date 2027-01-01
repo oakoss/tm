@@ -898,7 +898,22 @@ mod tests {
             fs::canonicalize(&shared).unwrap().display()
         );
         assert_eq!(warnings.remove(0), named);
+        // Nor does setup write one it cannot read or merge into.
+        for (broken, why) in [
+            ("{", "is not valid JSON"),
+            (r#"{"hooks":1}"#, "\"hooks\" in"),
+        ] {
+            fs::write(&shared, broken).unwrap();
+            fs::remove_file(dir.join(SETTINGS)).unwrap();
+            assert_eq!(needs_hook(&dir, &mut warnings), None, "{broken}");
+            let warning = warnings.remove(0);
+            let (link, problem) = warning.split_once(" instead; ").unwrap();
+            assert!(link.contains("is a symlink, so tm leaves it alone; change "));
+            assert!(problem.contains(why), "{warning}");
+            symlink(&shared, dir.join(SETTINGS)).unwrap();
+        }
         fs::remove_file(&local).unwrap();
+        fs::write(&shared, "{}").unwrap();
 
         // Hooks in the local file count as much as in the shared one.
         fs::write(&local, &all).unwrap();

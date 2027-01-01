@@ -254,7 +254,9 @@ fn finished(setup: &Setup, root: &Path, plan: &Plan) -> Output {
     let git_ignores = ignored(root, file);
     let commits = match (file, git_ignores) {
         (CLAUDE_LOCAL, _) | (CODEX, Some(true)) => Commits::Never,
-        (CODEX, Some(false)) if !setup.undo && !tracked(root, file) => Commits::IfShared,
+        // Git never had the hooks, so taking them out changes nothing there.
+        _ if setup.undo && !tracked(root, file) => Commits::Never,
+        (CODEX, Some(false)) if !tracked(root, file) => Commits::IfShared,
         _ => Commits::Always,
     };
     let mut output = written(
@@ -413,9 +415,29 @@ pub(crate) fn needed(
     root: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<Option<&'static str>, String> {
-    let read_file = |file: &str| {
-        let before = read(&root.join(file), file).map_err(|err| err.message)?;
-        parse(before.as_deref(), file).map_err(|err| err.message)
+    let (file, problem) = match lacking(root) {
+        Ok(None) => return Ok(None),
+        Ok(Some(file)) => (file, None),
+        Err((file, problem)) => (file, Some(problem)),
+    };
+    match (writable(&root.join(file), file), problem) {
+        (Ok(()), None) => Ok(Some(file)),
+        (Ok(()), Some(problem)) => Err(problem),
+        (Err(refusal), problem) => {
+            let next = problem.unwrap_or("tm setup claude shows the hooks to add".into());
+            warnings.push(format!("{}; {next}", refusal.message));
+            Ok(None)
+        }
+    }
+}
+
+/// The settings file `tm setup claude` would add a hook to, if it lacks any,
+/// or the one it cannot read or merge into and why.
+fn lacking(root: &Path) -> Result<Option<&'static str>, (&'static str, String)> {
+    let read_file = |file: &'static str| {
+        let before = read(&root.join(file), file);
+        let settings = before.and_then(|before| parse(before.as_deref(), file));
+        settings.map_err(|err| (file, err.message))
     };
     let shared = read_file(CLAUDE_SHARED)?;
     let local = read_file(CLAUDE_LOCAL)?;
@@ -427,22 +449,13 @@ pub(crate) fn needed(
     } else {
         (CLAUDE_LOCAL, local.clone())
     };
-    let path = root.join(file);
     // A handler an older tm wrote still runs, so it is not missing.
     let missing: Vec<Handler> = handlers(Harness::Claude)
         .into_iter()
         .filter(|handler| !holds(&shared, handler) && !holds(&local, handler))
         .collect();
-    let added = add(&mut settings, &missing, file).map_err(|err| err.message)?;
-    if added.is_empty() {
-        return Ok(None);
-    }
-    if let Err(err) = writable(&path, file) {
-        let shows = "tm setup claude shows the hooks to add";
-        warnings.push(format!("{}; {shows}", err.message));
-        return Ok(None);
-    }
-    Ok(Some(file))
+    let added = add(&mut settings, &missing, file).map_err(|err| (file, err.message))?;
+    Ok((!added.is_empty()).then_some(file))
 }
 
 /// Whether `settings` holds `handler` under its event, as written now or by

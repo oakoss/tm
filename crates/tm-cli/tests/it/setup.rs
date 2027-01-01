@@ -592,7 +592,8 @@ fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
         ),
         "{said}"
     );
-    assert!(setup(&["--undo"]).ends_with("Commit .codex/hooks.json\n"));
+    let undone = setup(&["--undo"]);
+    assert!(!undone.contains("Commit"), "git never had it: {undone}");
 
     fs::write(repo.join(".gitignore"), ".codex/\n").unwrap();
     let said = setup(&[]);
@@ -606,8 +607,12 @@ fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
     // Tracked, the file is committed whatever .gitignore says.
     fs::create_dir_all(repo.join(".codex")).unwrap();
     fs::write(repo.join(".codex/hooks.json"), "{}\n").unwrap();
-    crate::support::git(&scratch, &repo, &["add", "--force", ".codex/hooks.json"]);
+    git(&scratch, &repo, &["add", "--force", ".codex/hooks.json"]);
     assert!(setup(&[]).ends_with("Commit .codex/hooks.json\n"));
+    fs::write(repo.join(".gitignore"), "").unwrap();
+    let undone = setup(&["--undo"]);
+    let gone = "Deleted .codex/hooks.json, which held only tm's hooks\nCommit .codex/hooks.json\n";
+    assert!(undone.ends_with(gone), "{undone}");
 }
 
 #[test]
@@ -676,9 +681,16 @@ fn the_owners_settings_survive_setup_and_undo_byte_for_byte() {
     let undone = tm(&scratch, &repo, &["setup", "claude", "--undo", "--yes"]);
     assert!(undone.status.success(), "{undone:?}");
     assert_eq!(fs::read_to_string(repo.join(SETTINGS)).unwrap(), owners);
-    assert!(text(&undone.stdout).ends_with(
-        "Removed tm's hooks from .claude/settings.json\nCommit .claude/settings.json\n"
-    ));
+    let taken_out = "Removed tm's hooks from .claude/settings.json\n";
+    assert!(text(&undone.stdout).ends_with(taken_out), "{undone:?}");
+
+    git(&scratch, &repo, &["add", SETTINGS]);
+    for args in [&["--shared"], &["--undo"]] {
+        let args = [&["setup", "claude", "--yes"], &args[..]].concat();
+        let out = tm(&scratch, &repo, &args);
+        let commit = "Commit .claude/settings.json\n";
+        assert!(text(&out.stdout).ends_with(commit), "tracked: {out:?}");
+    }
 
     for variant in [owners.trim_end().to_owned(), owners.replace('\n', "\r\n")] {
         fs::write(repo.join(SETTINGS), &variant).unwrap();
