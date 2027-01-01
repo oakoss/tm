@@ -156,6 +156,8 @@ pub(crate) fn tm_command() -> Command {
         command.env_remove(var);
     }
     command.env_remove("TM_LOG");
+    // Tests quote what git says, which it translates.
+    command.env("LC_ALL", "C");
     command
 }
 

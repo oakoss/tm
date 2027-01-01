@@ -363,21 +363,13 @@ fn prefixed(dir: &std::path::Path) -> Result<bool, CliError> {
     // One for-each-ref cannot name the remotes, and a remote's name may hold a slash.
     let (refs, remotes) = std::thread::scope(|scope| {
         let remotes = scope.spawn(|| crate::scan::git(dir, &["remote"]));
-        let refs = crate::scan::git(
-            dir,
-            &[
-                "for-each-ref",
-                "--format=%(refname)",
-                "refs/heads",
-                "refs/remotes",
-            ],
-        );
+        let refs = crate::scan::branches(dir);
         let remotes = remotes
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (refs, remotes)
     });
-    let (refs, remotes) = (refs?, remotes?);
+    let ((refs, _), remotes) = (refs?, remotes?);
     let names: Vec<&str> = refs
         .lines()
         .filter_map(|full| {

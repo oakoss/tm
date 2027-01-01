@@ -225,10 +225,22 @@ fn a_repo_that_cannot_be_read_whole_is_said_so_and_never_none() {
     assert_eq!(found["commits"][0]["merged"], Value::Null, "not known");
     let unknown = "only commits on its branches are listed, and not whether they merged: ";
     assert!(warned.contains(unknown), "{warned}");
-    let fix = "; git remote set-head origin --auto";
+    let fix = "; git fetch origin && git remote set-head origin --auto";
     assert!(warned.contains(fix), "{warned}");
     let (found, _) = unread("TM-2");
     assert_eq!(ids(&found), [""; 0], "HEAD's commits are not its own");
+    let damaged = ["main", "tm-2-x"].map(|name| repo.join(".git/refs/heads").join(name));
+    for branch in &damaged {
+        fs::write(branch, "damaged").unwrap();
+    }
+    let (_, warned) = unread("TM-2");
+    for name in ["main", "tm-2-x"] {
+        let said = format!("ignoring broken ref refs/heads/{name}");
+        assert_eq!(warned.matches(&said).count(), 1, "said once: {warned}");
+    }
+    for branch in &damaged {
+        fs::remove_file(branch).unwrap();
+    }
 
     fs::write(repo.join(".git/HEAD"), "damaged").unwrap();
     let (found, warned) = dev(&scratch, &repo, "TM-1");

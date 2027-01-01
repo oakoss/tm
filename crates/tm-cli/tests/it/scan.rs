@@ -1,6 +1,7 @@
 //! `tm git scan`: Issues a `Closes` line names on the default branch move to
 //! done, with a comment naming where they shipped.
 
+use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -401,11 +402,253 @@ fn a_scan_names_the_branch_it_falls_back_to_or_fails() {
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["error"], "no_branch", "{doc}");
     assert_eq!(doc["fix"], Value::Null, "no origin to set a head on");
+    let message = doc["message"].as_str().unwrap();
+    assert!(message.ends_with("no main or master branch"), "{message}");
 
     let elsewhere = scratch.0.join("elsewhere.git");
     let elsewhere = elsewhere.to_str().unwrap();
     git(&scratch, &repo, &["remote", "add", "origin", elsewhere]);
     let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["fix"], "git remote set-head origin --auto", "{doc}");
+    let fix = "git fetch origin && git remote set-head origin --auto";
+    assert_eq!(doc["fix"], fix, "{doc}");
+}
+
+#[test]
+fn a_scan_says_which_damaged_branch_it_could_not_read() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let jace = Actor::human("jace");
+    store.create_issue(&jace, project, "task", "one").unwrap();
+    let damage = |name: &str| fs::write(repo.join(".git").join(name), "damaged").unwrap();
+    let missed = |name: &str| {
+        format!("Closes lines may be missed, since git said: warning: ignoring broken ref {name}")
+    };
+    // git warns of this beside every command, and leaves nothing out.
+    let old = ["config", "core.fsyncObjectFiles", "true"];
+    git(&scratch, &repo, &old);
+
+    let remote = scratch.0.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", ".", remote];
+    git(&scratch, &repo, &clone);
+    git(&scratch, &repo, &["remote", "add", "origin", remote]);
+    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
+    let track = ["branch", "--set-upstream-to", "origin/main"];
+    git(&scratch, &repo, &track);
+    git(&scratch, &repo, &["remote", "set-head", "origin", "main"]);
+    assert_eq!(scan(&scratch, &repo)["warnings"], json!([]));
+
+    // Local main lacks what origin/main closed.
+    let shipped = commit(&scratch, &repo, "feat: one", "Closes TM-1");
+    git(&scratch, &repo, &["push", "--quiet", "origin", "main"]);
+    git(&scratch, &repo, &["reset", "--quiet", "--hard", "HEAD~1"]);
+    damage("refs/remotes/origin/main");
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["branch"], "main");
+    assert_eq!(doc["data"]["moved"], json!([]));
+    let fallback = "scanned local main, since origin/main, the branch it tracks, is gone or damaged, so commits not yet pushed count as merged";
+    let warnings = json!([fallback, missed("refs/remotes/origin/main")]);
+    assert_eq!(doc["warnings"], warnings);
+
+    git(&scratch, &repo, &["reset", "--quiet", "--hard", &shipped]);
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["moved"][0]["key"], "TM-1");
+    assert_eq!(doc["warnings"], warnings);
+
+    // git removes no remote with a ref it cannot read.
+    fs::remove_file(repo.join(".git/refs/remotes/origin/main")).unwrap();
+    git(&scratch, &repo, &["remote", "remove", "origin"]);
+    git(&scratch, &repo, &["switch", "--quiet", "-c", "master"]);
+    damage("refs/heads/main");
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["branch"], "master");
+    let warned = doc["warnings"].as_array().unwrap();
+    assert!(warned.contains(&json!(missed("refs/heads/main"))), "{doc}");
+
+    git(&scratch, &repo, &["branch", "-m", "master", "other"]);
+    let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
+    assert!(!out.status.success());
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["error"], "no_branch", "{doc}");
+    let message = doc["message"].as_str().unwrap();
+    let damaged = "no main or master branch git can read; git said: warning: ignoring broken ref refs/heads/main";
+    assert!(message.ends_with(damaged), "{message}");
+}
+
+#[test]
+fn a_scan_warns_only_of_a_damaged_branch_it_might_have_read() {
+    let scratch = Scratch::new();
+    let (repo, _store, _) = initialized(&scratch);
+    for branch in ["master", "trunk"] {
+        git(&scratch, &repo, &["branch", branch]);
+    }
+    let remote = scratch.0.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", ".", remote];
+    git(&scratch, &repo, &clone);
+    git(&scratch, &repo, &["remote", "add", "origin", remote]);
+    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
+    for branch in ["main", "master"] {
+        let track = format!("--set-upstream-to=origin/{branch}");
+        git(&scratch, &repo, &["branch", &track, branch]);
+    }
+    let refs = repo.join(".git/refs");
+    let damage = |name: &str| fs::write(refs.join(name), "damaged").unwrap();
+    let scanned = || {
+        let doc = scan(&scratch, &repo);
+        let warnings = doc["warnings"].as_array().unwrap().clone();
+        (doc["data"]["branch"].clone(), warnings)
+    };
+    let missed = |name: &str| {
+        json!(format!(
+            "Closes lines may be missed, since git said: warning: ignoring broken ref refs/{name}"
+        ))
+    };
+
+    git(&scratch, &repo, &["remote", "set-head", "origin", "main"]);
+    let whole = fs::read(refs.join("heads/master")).unwrap();
+    damage("remotes/origin/master");
+    assert_eq!(scanned(), (json!("origin/main"), vec![]), "origin/HEAD");
+    git(&scratch, &repo, &["remote", "set-head", "origin", "-d"]);
+    let unsure = vec![missed("remotes/origin/master")];
+    assert_eq!(scanned(), (json!("origin/main"), unsure));
+
+    fs::write(refs.join("remotes/origin/master"), &whole).unwrap();
+    damage("heads/master");
+    assert_eq!(scanned(), (json!("origin/main"), vec![]), "main is first");
+
+    fs::write(refs.join("heads/master"), &whole).unwrap();
+    damage("heads/main");
+    let unsure = vec![missed("heads/main")];
+    assert_eq!(scanned(), (json!("origin/master"), unsure));
+}
+
+#[test]
+fn a_scan_says_when_origin_head_is_set_but_names_no_branch_it_can_read() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let jace = Actor::human("jace");
+    store.create_issue(&jace, project, "task", "one").unwrap();
+    git(&scratch, &repo, &["branch", "trunk"]);
+    let remote = scratch.0.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", ".", remote];
+    git(&scratch, &repo, &clone);
+    let add = ["remote", "add", "-m", "main", "origin", remote];
+    git(&scratch, &repo, &add);
+    let local = "scanned local main, since it tracks no remote branch, so commits not yet pushed count as merged";
+    let not_fetched = scan(&scratch, &repo);
+    assert_eq!(not_fetched["warnings"], json!([local]), "nothing to lose");
+    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
+    let track = ["branch", "--set-upstream-to=origin/main", "main"];
+    git(&scratch, &repo, &track);
+    let origin = repo.join(".git/refs/remotes/origin");
+    let whole = fs::read(origin.join("main")).unwrap();
+    let warnings = || {
+        let doc = scan(&scratch, &repo);
+        assert_eq!(doc["data"]["branch"], "origin/main");
+        doc["warnings"].clone()
+    };
+    let lost = "origin/HEAD points at no branch git can read (to set it again: git fetch origin; git remote set-head origin --auto)";
+    let missed = json!([format!("Closes lines may be missed, since {lost}")]);
+
+    git(&scratch, &repo, &["remote", "set-head", "origin", "-d"]);
+    assert_eq!(warnings(), json!([]), "not set");
+
+    git(&scratch, &repo, &["remote", "set-head", "origin", "trunk"]);
+    fs::write(origin.join("trunk"), "damaged").unwrap();
+    let damaged = "Closes lines may be missed, since git said: warning: ignoring broken ref refs/remotes/origin/trunk";
+    assert_eq!(warnings(), json!([damaged]), "set-head would fail");
+    fs::remove_file(origin.join("trunk")).unwrap();
+    assert_eq!(warnings(), missed, "its branch is gone");
+    let dev = tm(&scratch, &repo, &["--json", "show", "TM-1", "--dev"]);
+    let dev: Value = serde_json::from_slice(&dev.stdout).unwrap();
+    assert_eq!(dev["data"]["dev"]["partial"], true);
+    let unseen = json!([format!("some merges may not be seen, since {lost}")]);
+    assert_eq!(dev["warnings"], unseen);
+
+    fs::write(origin.join("HEAD"), whole).unwrap();
+    assert_eq!(warnings(), missed, "a commit, not a branch");
+    // set-head alone fails on a branch not fetched.
+    fs::remove_file(origin.join("main")).unwrap();
+    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
+    let set_head = ["remote", "set-head", "origin", "--auto"];
+    git(&scratch, &repo, &set_head);
+    assert_eq!(warnings(), json!([]), "set again");
+}
+
+#[test]
+fn a_scan_with_no_branch_to_read_offers_only_a_fix_that_works() {
+    let scratch = Scratch::new();
+    let (repo, _store, _) = initialized(&scratch);
+    git(&scratch, &repo, &["branch", "-m", "main", "trunk"]);
+    let remote = scratch.0.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", ".", remote];
+    git(&scratch, &repo, &clone);
+    git(&scratch, &repo, &["remote", "add", "origin", remote]);
+    let refs = repo.join(".git/refs");
+    let local = refs.join("heads/main");
+    let tracked = refs.join("remotes/origin/trunk");
+    // The fix offered, once the error names each ref of `damaged`.
+    let fix = |damaged: &[&str]| {
+        let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["error"], "no_branch", "{doc}");
+        let said = damaged
+            .iter()
+            .map(|name| format!("warning: ignoring broken ref refs/{name}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let message = doc["message"].as_str().unwrap();
+        assert!(message.ends_with(&said), "{message}");
+        doc["fix"].clone()
+    };
+    let branch = || scan(&scratch, &repo)["data"]["branch"].clone();
+
+    fs::write(&local, "damaged").unwrap();
+    assert_eq!(fix(&["heads/main"]), Value::Null, "neither command works");
+    fs::remove_file(&local).unwrap();
+    let never_fetched = fix(&[]);
+    let steps = ["fetch origin", "remote set-head origin --auto"];
+    assert_eq!(
+        never_fetched,
+        format!("git {} && git {}", steps[0], steps[1])
+    );
+    for step in steps {
+        git(&scratch, &repo, &step.split(' ').collect::<Vec<_>>());
+    }
+    assert_eq!(branch(), "origin/trunk");
+
+    fs::write(&tracked, "damaged").unwrap();
+    // A fetch may be set to leave origin/HEAD unset.
+    let never = ["config", "remote.origin.followRemoteHEAD", "never"];
+    git(&scratch, &repo, &never);
+    fs::remove_file(refs.join("remotes/origin/HEAD")).unwrap();
+    let delete = "delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin && git remote set-head origin --auto";
+    assert_eq!(fix(&["remotes/origin/trunk"]), delete);
+    fs::remove_file(&tracked).unwrap();
+    for step in steps {
+        git(&scratch, &repo, &step.split(' ').collect::<Vec<_>>());
+    }
+    assert_eq!(branch(), "origin/trunk");
+
+    git(&scratch, &repo, &["remote", "set-head", "origin", "-d"]);
+    fs::write(&local, "damaged").unwrap();
+    let set_head = "git remote set-head origin --auto";
+    assert_eq!(fix(&["heads/main"]), set_head);
+    let set_head: Vec<&str> = set_head.split(' ').skip(1).collect();
+    git(&scratch, &repo, &set_head);
+    assert_eq!(branch(), "origin/trunk");
+
+    // git would not fetch.
+    fs::write(&tracked, "damaged").unwrap();
+    let both = ["heads/main", "remotes/origin/trunk"];
+    assert_eq!(fix(&both), Value::Null);
+
+    fs::remove_file(&local).unwrap();
+    let forget = ["config", "--remove-section", "remote.origin"];
+    git(&scratch, &repo, &forget);
+    assert_eq!(fix(&["remotes/origin/trunk"]), Value::Null, "no origin");
 }
