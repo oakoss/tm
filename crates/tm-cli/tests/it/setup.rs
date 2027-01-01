@@ -296,6 +296,185 @@ fn undo_across_both_files_shows_both_and_writes_neither_unless_both_can_be() {
         repo.join(SETTINGS).exists() && repo.join(LOCAL).exists(),
         "{refused:?}"
     );
+    let said = text(&refused.stderr);
+    let again = ".claude/settings.json holds tm's hooks too; run tm setup claude --undo again";
+    assert!(said.contains(again), "the writable one: {said}");
+
+    // Both refused are named at once, the hooks each holds listed once, and
+    // one an older tm wrote in either listed too.
+    let outside = scratch.0.join("outside");
+    fs::rename(repo.join(".claude"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".claude")).unwrap();
+    let held = String::from_utf8(whole).unwrap();
+    let aged = held.replace("command -v tm >/dev/null || exit 0; tm prime", "tm prime");
+    assert_ne!(aged, held);
+    fs::write(outside.join("settings.json"), aged).unwrap();
+    let out = tm(&scratch, &repo, &["--json", "setup", "claude", "--undo"]);
+    let refusal = doc(&out.stdout);
+    let message = refusal["message"].as_str().unwrap();
+    for file in [SETTINGS, LOCAL] {
+        let linked = format!("{file} is in a symlinked folder");
+        assert!(message.contains(&linked), "{refusal}");
+    }
+    let remove = refusal["remove"].as_array().unwrap();
+    assert_eq!(remove.len(), 7, "six of today's and the older: {refusal}");
+    assert!(remove.contains(&"tm prime".into()), "{refusal}");
+    assert_eq!(refusal["warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn a_settings_file_in_a_linked_folder_is_left_alone_and_its_real_path_named() {
+    let scratch = Scratch::new();
+    for (harness, folder, file) in [
+        ("claude", ".claude", "settings.local.json"),
+        ("codex", ".codex", "hooks.json"),
+    ] {
+        let repo = fixture(&scratch, harness);
+        let outside = scratch.0.join(format!("{harness}-outside"));
+        let refused = |args: &[&str]| {
+            let out = tm(
+                &scratch,
+                &repo,
+                &[&["--json", "setup", harness], args].concat(),
+            );
+            let refusal = doc(&out.stdout);
+            assert_eq!(refusal["error"], "setup_refused", "{refusal}");
+            if !args.contains(&"--undo") {
+                assert!(refusal["add"]["hooks"]["SessionStart"].is_array());
+                assert_eq!(refusal["remove"], serde_json::json!([]));
+            }
+            refusal["message"].as_str().unwrap().to_owned()
+        };
+        std::os::unix::fs::symlink(&outside, repo.join(folder)).unwrap();
+        let said = refused(&["--yes"]);
+        let linked = format!("{folder}/{file} is in a symlinked folder, so tm leaves it alone; ");
+        let gone = format!("{linked}the link cannot be followed (No such file");
+        assert!(said.starts_with(&gone), "{said}");
+        assert!(!outside.exists());
+
+        fs::create_dir(&outside).unwrap();
+        let real = fs::canonicalize(&outside).unwrap().join(file);
+        let named = format!("{linked}change {} instead", real.display());
+        assert_eq!(refused(&["--yes"]), named);
+        assert!(!real.exists(), "{harness}");
+
+        // A link within the linked folder is followed to its end, and what
+        // is there, which may be no settings file, is not shown.
+        let further = scratch.0.join(format!("{harness}-\u{1b}further.json"));
+        fs::write(&further, "{\"token\": \"secret\"}\n").unwrap();
+        std::os::unix::fs::symlink(&further, &real).unwrap();
+        let end = fs::canonicalize(&outside).unwrap();
+        let end = end.with_file_name(format!("{harness}-\\u{{1b}}further.json"));
+        let named_end = format!("{linked}change {} instead", end.display());
+        assert_eq!(refused(&["--yes"]), named_end);
+        for args in [&["--yes"][..], &["--yes", "--json"]] {
+            let out = tm(&scratch, &repo, &[&["setup", harness], args].concat());
+            let shown = text(&out.stdout);
+            assert!(shown.contains("tm hook"), "{out:?}");
+            assert!(!shown.contains("secret"), "{out:?}");
+        }
+        fs::remove_file(&further).unwrap();
+        let said = refused(&["--yes"]);
+        assert!(said.starts_with(&gone), "{said}");
+        fs::remove_file(&real).unwrap();
+
+        // Hooks an older tm wrote there stay too.
+        fs::remove_file(repo.join(folder)).unwrap();
+        let made = tm(&scratch, &repo, &["setup", harness, "--yes"]);
+        assert!(made.status.success(), "{made:?}");
+        fs::rename(repo.join(folder).join(file), &real).unwrap();
+        fs::remove_dir(repo.join(folder)).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.join(folder)).unwrap();
+        let held = fs::read(&real).unwrap();
+        assert_eq!(refused(&["--undo", "--yes"]), named);
+        assert_eq!(fs::read(&real).unwrap(), held, "{harness}");
+    }
+}
+
+#[test]
+fn changing_a_linked_file_by_hand_as_tm_lists_is_what_setup_would_do() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let outside = scratch.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".claude")).unwrap();
+    let real = outside.join("settings.local.json");
+    let mine = serde_json::json!({
+        "model": "mine",
+        "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": "echo mine" }] }] },
+    });
+    // `tm prime` unguarded is a hook an older tm wrote.
+    let mut settings = mine.clone();
+    let older = serde_json::json!({ "hooks": [{ "type": "command", "command": "tm prime" }] });
+    let start = &mut settings["hooks"]["SessionStart"];
+    start.as_array_mut().unwrap().push(older);
+    let listed = |undo: &[&str]| {
+        let args = [&["setup", "claude"], undo].concat();
+        let out = tm(&scratch, &repo, &[&["--json"], &args[..]].concat());
+        let refusal = doc(&out.stdout);
+        let shown = tm(&scratch, &repo, &args);
+        (refusal, text(&shown.stdout))
+    };
+    let take_out = |settings: &mut Value, commands: &Value| {
+        let commands = commands.as_array().unwrap();
+        for (_, groups) in settings["hooks"].as_object_mut().unwrap() {
+            let ours = |group: &Value| commands.contains(&group["hooks"][0]["command"]);
+            groups.as_array_mut().unwrap().retain(|group| !ours(group));
+        }
+    };
+
+    fs::write(&real, settings.to_string()).unwrap();
+    let (refusal, shown) = listed(&[]);
+    assert_eq!(refusal["remove"], serde_json::json!(["tm prime"]));
+    assert!(shown.starts_with("Add these hooks by hand:\n{"), "{shown}");
+    let out = "Take out each hook with one of these commands:\n  tm prime\n";
+    assert!(shown.ends_with(out), "{shown}");
+    take_out(&mut settings, &refusal["remove"]);
+    for (event, groups) in refusal["add"]["hooks"].as_object().unwrap() {
+        let held = &mut settings["hooks"][event];
+        if held.is_null() {
+            *held = serde_json::json!([]);
+        }
+        let groups = groups.as_array().unwrap().clone();
+        held.as_array_mut().unwrap().extend(groups);
+    }
+    fs::write(&real, settings.to_string()).unwrap();
+    let done = tm(&scratch, &repo, &["setup", "claude"]);
+    let already = "tm's hooks are already in .claude/settings.local.json\n";
+    assert_eq!(text(&done.stdout), already, "{done:?}");
+
+    // One of today's hooks put back as an older tm wrote it.
+    let whole = settings.to_string();
+    let aged = whole.replace("command -v tm >/dev/null || exit 0; tm prime", "tm prime");
+    assert_ne!(aged, whole);
+    settings = serde_json::from_str(&aged).unwrap();
+    fs::write(&real, aged).unwrap();
+    let (refusal, _) = listed(&[]);
+    let add: Vec<&String> = refusal["add"]["hooks"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(add, ["SessionStart"], "the rest are in already");
+    let (refusal, shown) = listed(&["--undo"]);
+    assert_eq!(refusal["remove"].as_array().unwrap().len(), 6);
+    assert!(shown.starts_with("Take out each hook"), "{shown}");
+    assert!(shown.contains("\n  tm prime\n"), "{shown}");
+    take_out(&mut settings, &refusal["remove"]);
+    fs::write(&real, settings.to_string()).unwrap();
+    let done = tm(&scratch, &repo, &["setup", "claude", "--undo"]);
+    let none = ".claude/settings.local.json holds none of tm's hooks; nothing to remove\n";
+    assert_eq!(text(&done.stdout), none, "{done:?}");
+    assert_eq!(
+        settings["hooks"]["SessionStart"],
+        mine["hooks"]["SessionStart"]
+    );
+
+    fs::write(&real, r#"{"secret": 1, "secret": 2}"#).unwrap();
+    let out = tm(&scratch, &repo, &["setup", "claude"]);
+    let said = text(&out.stderr);
+    assert!(said.contains("duplicate key at line 1"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
 }
 
 #[test]
@@ -341,7 +520,7 @@ fn hooks_in_the_local_file_are_found_there() {
     assert!(undone.status.success(), "{undone:?}");
     assert!(
         text(&undone.stdout)
-            .ends_with("}\nRemoved .claude/settings.local.json, which held only tm's hooks\n"),
+            .ends_with("}\nDeleted .claude/settings.local.json, which held only tm's hooks\n"),
         "{undone:?}"
     );
     assert!(!repo.join(LOCAL).exists() && !repo.join(SETTINGS).exists());
@@ -437,7 +616,8 @@ fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
         ),
         "{said}"
     );
-    assert!(setup(&["--undo"]).ends_with("Commit .codex/hooks.json\n"));
+    let undone = setup(&["--undo"]);
+    assert!(!undone.contains("Commit"), "git never had it: {undone}");
 
     fs::write(repo.join(".gitignore"), ".codex/\n").unwrap();
     let said = setup(&[]);
@@ -451,8 +631,12 @@ fn codex_setup_says_its_file_is_shared_unless_git_ignores_it() {
     // Tracked, the file is committed whatever .gitignore says.
     fs::create_dir_all(repo.join(".codex")).unwrap();
     fs::write(repo.join(".codex/hooks.json"), "{}\n").unwrap();
-    crate::support::git(&scratch, &repo, &["add", "--force", ".codex/hooks.json"]);
+    git(&scratch, &repo, &["add", "--force", ".codex/hooks.json"]);
     assert!(setup(&[]).ends_with("Commit .codex/hooks.json\n"));
+    fs::write(repo.join(".gitignore"), "").unwrap();
+    let undone = setup(&["--undo"]);
+    let gone = "Deleted .codex/hooks.json, which held only tm's hooks\nCommit .codex/hooks.json\n";
+    assert!(undone.ends_with(gone), "{undone}");
 }
 
 #[test]
@@ -521,9 +705,16 @@ fn the_owners_settings_survive_setup_and_undo_byte_for_byte() {
     let undone = tm(&scratch, &repo, &["setup", "claude", "--undo", "--yes"]);
     assert!(undone.status.success(), "{undone:?}");
     assert_eq!(fs::read_to_string(repo.join(SETTINGS)).unwrap(), owners);
-    assert!(text(&undone.stdout).ends_with(
-        "Removed tm's hooks from .claude/settings.json\nCommit .claude/settings.json\n"
-    ));
+    let taken_out = "Removed tm's hooks from .claude/settings.json\n";
+    assert!(text(&undone.stdout).ends_with(taken_out), "{undone:?}");
+
+    git(&scratch, &repo, &["add", SETTINGS]);
+    for args in [&["--shared"], &["--undo"]] {
+        let args = [&["setup", "claude", "--yes"], &args[..]].concat();
+        let out = tm(&scratch, &repo, &args);
+        let commit = "Commit .claude/settings.json\n";
+        assert!(text(&out.stdout).ends_with(commit), "tracked: {out:?}");
+    }
 
     for variant in [owners.trim_end().to_owned(), owners.replace('\n', "\r\n")] {
         fs::write(repo.join(SETTINGS), &variant).unwrap();
