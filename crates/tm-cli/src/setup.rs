@@ -3,7 +3,7 @@
 //! taken out again by `--undo`. A handler is tm's when its command is one tm
 //! writes, so one added by hand with the same command counts too.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -18,7 +18,7 @@ use crate::error::CliError;
 use crate::hook::Harness;
 use crate::identity;
 use crate::instructions;
-use crate::output::Output;
+use crate::output::{Output, printable};
 use crate::prompt::{ask, human, print_now, prompt, stopped};
 
 /// Claude Code's settings for one person in this repo, kept out of commits;
@@ -115,7 +115,9 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
         return Ok(output);
     }
     for plan in &plans {
-        writable(&plan.path, plan.file)?;
+        if let Err(refusal) = writable(&plan.path, plan.file) {
+            return Err(by_hand(refusal, setup, plan, json)?);
+        }
     }
     let shown: String = plans.iter().map(|plan| plan.shown.as_str()).collect();
     let names = plans
@@ -404,9 +406,13 @@ fn inline_hooks(root: &Path, harness: Harness) -> Option<String> {
 }
 
 /// The settings file `tm setup claude` would add to in the repo at `root`,
-/// without asking, or `None` where both files hold all of tm's hooks; an
-/// error names a settings file it cannot read, merge into or write.
-pub(crate) fn needed(root: &Path) -> Result<Option<&'static str>, String> {
+/// without asking, or `None` where both files hold all of tm's hooks or, as
+/// `warnings` then says, setup would refuse to write it; an error names a
+/// settings file it cannot read or merge into.
+pub(crate) fn needed(
+    root: &Path,
+    warnings: &mut Vec<String>,
+) -> Result<Option<&'static str>, String> {
     let read_file = |file: &str| {
         let before = read(&root.join(file), file).map_err(|err| err.message)?;
         parse(before.as_deref(), file).map_err(|err| err.message)
@@ -431,9 +437,12 @@ pub(crate) fn needed(root: &Path) -> Result<Option<&'static str>, String> {
     if added.is_empty() {
         return Ok(None);
     }
-    writable(&path, file)
-        .map(|()| Some(file))
-        .map_err(|err| err.message)
+    if let Err(err) = writable(&path, file) {
+        let shows = "tm setup claude shows the hooks to add";
+        warnings.push(format!("{}; {shows}", err.message));
+        return Ok(None);
+    }
+    Ok(Some(file))
 }
 
 /// Whether `settings` holds `handler` under its event, as written now or by
@@ -465,25 +474,35 @@ fn holds(settings: &Json, handler: &Handler) -> bool {
 /// replace the link with a copy, one in a symlinked folder, which the diff
 /// would name as the repo's own, or one marked read-only.
 fn writable(path: &Path, file: &str) -> Result<(), CliError> {
-    if let (Some(dir), Some(name)) = (path.parent(), path.file_name())
-        && dir.is_symlink()
-    {
-        let real = fs::canonicalize(dir).map_or_else(
-            |_| "the folder it points to".to_owned(),
-            |dir| dir.join(name).display().to_string(),
-        );
+    let dir = path.parent().unwrap_or(path);
+    let linked = if dir.is_symlink() {
+        "is in a symlinked folder"
+    } else if path.is_symlink() {
+        "is a symlink"
+    } else if fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly()) {
         return Err(refused(format!(
-            "{file} is in a symlinked folder, so tm leaves it alone; change {real} instead"
-        )));
-    }
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(refused(format!(
-            "{file} is a symlink, so tm leaves it alone; change the file it points to instead"
-        ))),
-        Ok(meta) if meta.permissions().readonly() => Err(refused(format!(
             "{file} is read-only, so tm leaves it alone"
-        ))),
-        _ => Ok(()),
+        )));
+    } else {
+        return Ok(());
+    };
+    let instead = match real(path, dir) {
+        Ok(real) => format!("change {} instead", printable(&real.display().to_string())),
+        Err(err) => format!("the link cannot be followed ({err})"),
+    };
+    Err(refused(format!(
+        "{file} {linked}, so tm leaves it alone; {instead}"
+    )))
+}
+
+/// Where `path` in `dir` leads, through links, to a file that may not be
+/// there yet.
+fn real(path: &Path, dir: &Path) -> io::Result<std::path::PathBuf> {
+    match fs::canonicalize(path) {
+        Err(_) if !path.is_symlink() => {
+            Ok(fs::canonicalize(dir)?.join(path.file_name().unwrap_or_default()))
+        }
+        found => found,
     }
 }
 
@@ -510,6 +529,50 @@ fn read(path: &Path, file: &str) -> Result<Option<String>, CliError> {
     }
 }
 
+/// `refusal` with what `plan` would change, for a person to change by hand.
+/// The diff would show what the file holds, and a link in a cloned repo can
+/// lead to any file of theirs, so this names only commands of tm's.
+fn by_hand(
+    refusal: CliError,
+    setup: &Setup,
+    plan: &Plan,
+    json: bool,
+) -> Result<CliError, CliError> {
+    let (mut hooks, mut remove) = (Json::Object(Vec::new()), plan.changed.clone());
+    if !setup.undo {
+        let mut handlers = handlers(setup.harness);
+        let mut settings = parse(plan.before.as_deref(), plan.file)?;
+        remove = self::remove(&mut settings, &handlers, plan.file)?;
+        remove.retain(|found| handlers.iter().all(|handler| handler.command != *found));
+        handlers.retain(|handler| plan.changed.contains(&handler.command));
+        add(&mut hooks, &handlers, plan.file)?;
+    }
+    if json {
+        let hooks = serde_json::to_value(&hooks).expect("JSON values always serialize");
+        return Ok(refusal.with("add", hooks).with("remove", remove));
+    }
+    let mut shown = String::new();
+    if !setup.undo {
+        let _ = write!(shown, "Add these hooks by hand:\n{}", render(&hooks, None));
+    }
+    if !remove.is_empty() {
+        let commands = remove.join("\n  ");
+        let _ = writeln!(
+            shown,
+            "Take out each hook with one of these commands:\n  {commands}"
+        );
+    }
+    Ok(printed(refusal, &shown, "what to change was"))
+}
+
+/// `refusal` once `shown` is printed, with a warning where it cannot be.
+fn printed(refusal: CliError, shown: &str, what: &str) -> CliError {
+    match print_now(shown) {
+        Err(err) => refusal.warned(vec![format!("{what} not shown: {err}")]),
+        Ok(()) => refusal,
+    }
+}
+
 /// Shows `shown` and asks, unless `--yes` confirms it already. JSON mode
 /// shows and asks nothing; its refusal carries the diff. An Agent is only
 /// shown it, `--yes` or not: the hooks run commands in every session, so a
@@ -523,7 +586,6 @@ fn confirmed(
 ) -> Result<(), CliError> {
     let not_written = |why: &str| refused(format!("{file} not written{why}")).with("diff", shown);
     if identity::agent_detected(identity::env) {
-        let unshown = if json { None } else { print_now(shown).err() };
         let undo = if setup.undo { " --undo" } else { "" };
         let refusal = not_written(&format!(
             ": an Agent is shown the diff; a person runs tm setup {}{undo} from their own \
@@ -531,9 +593,10 @@ fn confirmed(
              included, counts as the Agent",
             setup.harness.name()
         ));
-        return Err(match unshown {
-            Some(err) => refusal.warned(vec![format!("the diff was not shown: {err}")]),
-            None => refusal,
+        return Err(if json {
+            refusal
+        } else {
+            printed(refusal, shown, "the diff was")
         });
     }
     let yes = setup.yes;
@@ -1042,7 +1105,8 @@ impl<'de> Visitor<'de> for JsonVisitor {
             // Claude Code keeps the last of a repeated key and tm would read
             // the first, so the two would disagree on what the file holds.
             if fields.iter().any(|(found, _)| *found == key) {
-                return Err(de::Error::custom(format!("duplicate key {key:?}")));
+                // Unnamed, since a link may lead here; serde adds the place.
+                return Err(de::Error::custom("duplicate key"));
             }
             fields.push((key, value));
         }

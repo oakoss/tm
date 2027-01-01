@@ -1089,4 +1089,22 @@ fn setup_writes_nothing_when_the_file_changed_while_it_asked() {
     let link = std::fs::symlink_metadata(&settings).unwrap();
     assert!(link.file_type().is_symlink());
     assert_eq!(std::fs::read_to_string(&shared).unwrap(), "{}\n");
+
+    // So is the folder, which would lead the write out of the repo.
+    let outside = scratch.0.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let mut tm = tm_pty(&scratch, &repo, &["setup", "codex"]);
+    tm.exp_string("Write .codex/hooks.json? [y/N] ").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".codex")).unwrap();
+    tm.send_line("y").unwrap();
+    let rest = tm.exp_eof().unwrap();
+    assert!(rest.contains("is in a symlinked folder"), "{rest}");
+    assert!(!outside.join("hooks.json").exists());
+
+    let mut tm = tm_pty(&scratch, &repo, &["setup", "codex"]);
+    let rest = tm.exp_eof().unwrap();
+    assert!(
+        rest.contains("is in a symlinked folder") && !rest.contains("[y/N]"),
+        "refused before it asks: {rest}"
+    );
 }

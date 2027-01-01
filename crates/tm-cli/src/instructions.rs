@@ -329,9 +329,9 @@ pub(crate) fn write(path: &Path, text: &str, create: bool) -> io::Result<()> {
 
 /// The file `tm setup claude` would add tm's hooks to, if any. A settings
 /// file it cannot read or merge into is named in `warnings`, and setup still
-/// pointed at.
+/// pointed at; one it would refuse to write is only named.
 fn needs_hook(root: &Path, warnings: &mut Vec<String>) -> Option<&'static str> {
-    crate::setup::needed(root).unwrap_or_else(|err| {
+    crate::setup::needed(root, warnings).unwrap_or_else(|err| {
         warnings.push(err);
         Some(crate::setup::CLAUDE_LOCAL)
     })
@@ -890,8 +890,14 @@ mod tests {
         fs::write(&shared, "{}").unwrap();
         let local = dir.join(crate::setup::CLAUDE_LOCAL);
         symlink(&shared, &local).unwrap();
-        assert_eq!(needs_hook(&dir, &mut warnings), local_file);
-        assert!(warnings.remove(0).contains("is a symlink"));
+        assert_eq!(needs_hook(&dir, &mut warnings), None, "setup would refuse");
+        let named = format!(
+            "{} is a symlink, so tm leaves it alone; change {} instead; tm setup claude shows the \
+             hooks to add",
+            crate::setup::CLAUDE_LOCAL,
+            fs::canonicalize(&shared).unwrap().display()
+        );
+        assert_eq!(warnings.remove(0), named);
         fs::remove_file(&local).unwrap();
 
         // Hooks in the local file count as much as in the shared one.
