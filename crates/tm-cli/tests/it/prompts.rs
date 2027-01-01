@@ -935,7 +935,7 @@ fn setup_writes_the_hooks_on_a_yes_and_nothing_on_a_no() {
 
     // With the hooks in a file, setup acts there without asking where.
     let mut tm = tm_pty(&scratch, &repo, &["setup", "claude", "--undo"]);
-    tm.exp_string("Remove .claude/settings.local.json? [y/N] ")
+    tm.exp_string("Delete .claude/settings.local.json? [y/N] ")
         .unwrap();
     tm.send_line("y").unwrap();
     tm.exp_eof().unwrap();
@@ -979,10 +979,8 @@ fn an_undo_across_both_files_writes_neither_when_one_changed_while_it_asked() {
     std::fs::copy(&shared, &local).unwrap();
 
     let mut tm = tm_pty(&scratch, &repo, &["setup", "claude", "--undo"]);
-    tm.exp_string(
-        "Remove tm's hooks from .claude/settings.json and .claude/settings.local.json? [y/N] ",
-    )
-    .unwrap();
+    tm.exp_string("Delete .claude/settings.json and .claude/settings.local.json? [y/N] ")
+        .unwrap();
     std::fs::write(&local, "{\"model\": \"edited\"}\n").unwrap();
     tm.send_line("y").unwrap();
     let rest = tm.exp_eof().unwrap();
@@ -992,6 +990,62 @@ fn an_undo_across_both_files_writes_neither_when_one_changed_while_it_asked() {
     );
     exited(&tm, 1);
     assert!(shared.exists());
+}
+
+#[test]
+fn an_undo_across_both_files_asks_apart_to_delete_one_and_edit_the_other() {
+    let scratch = Scratch::new();
+    let repo = fixture(&scratch, "repo");
+    let shared = repo.join(".claude/settings.json");
+    let local = repo.join(".claude/settings.local.json");
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    let mine = "{\n  \"model\": \"mine\"\n}\n";
+    // The files that hold a setting of their own, and what undo asks.
+    let asked = [
+        (
+            [true, false],
+            "Remove tm's hooks from .claude/settings.json and delete .claude/settings.local.json?",
+        ),
+        (
+            [false, true],
+            "Remove tm's hooks from .claude/settings.local.json and delete .claude/settings.json?",
+        ),
+        (
+            [true, true],
+            "Remove tm's hooks from .claude/settings.json and .claude/settings.local.json?",
+        ),
+    ];
+    for (own, question) in asked {
+        for (path, own) in [&shared, &local].into_iter().zip(own) {
+            let _ = std::fs::remove_file(path);
+            if own {
+                std::fs::write(path, mine).unwrap();
+            }
+        }
+        // Local first: with hooks in the shared file, setup leaves it alone.
+        for args in [&["setup", "claude"][..], &["setup", "claude", "--shared"]] {
+            let made = crate::support::tm(&scratch, &repo, &[args, &["--yes"]].concat());
+            assert!(made.status.success(), "{made:?}");
+        }
+        let mut tm = tm_pty(&scratch, &repo, &["setup", "claude", "--undo"]);
+        tm.exp_string(&format!("{question} [y/N] ")).unwrap();
+        tm.send_line("y").unwrap();
+        tm.exp_eof().unwrap();
+        for (path, own) in [&shared, &local].into_iter().zip(own) {
+            let left = std::fs::read_to_string(path).ok();
+            assert_eq!(left.as_deref(), own.then_some(mine), "{question}");
+        }
+    }
+
+    // Both hold only settings of their own now; one file alone asks alike.
+    let made = crate::support::tm(&scratch, &repo, &["setup", "claude", "--yes"]);
+    assert!(made.status.success(), "{made:?}");
+    let mut tm = tm_pty(&scratch, &repo, &["setup", "claude", "--undo"]);
+    tm.exp_string("Remove tm's hooks from .claude/settings.local.json? [y/N] ")
+        .unwrap();
+    tm.send_line("y").unwrap();
+    tm.exp_eof().unwrap();
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), mine);
 }
 
 #[test]

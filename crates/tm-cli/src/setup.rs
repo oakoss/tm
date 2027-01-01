@@ -123,11 +123,7 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
         .map(|plan| plan.file)
         .collect::<Vec<_>>()
         .join(" and ");
-    let question = match plans.as_slice() {
-        [plan] if plan.after.is_none() => format!("Remove {}?", plan.file),
-        [plan] => format!("Write {}?", plan.file),
-        _ => format!("Remove tm's hooks from {names}?"),
-    };
+    let question = question(&plans, setup.undo);
     confirmed(&shown, &question, setup, &names, json)?;
     // A file may have been edited while tm asked; writing the text computed
     // before would lose that edit.
@@ -171,6 +167,23 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
     Ok(output)
 }
 
+/// What a person says yes to, naming each file tm deletes as one.
+fn question(plans: &[Plan], undo: bool) -> String {
+    let named = |deleted: bool| {
+        let plans = plans.iter().filter(|plan| plan.after.is_none() == deleted);
+        plans
+            .map(|plan| plan.file)
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    match (named(false).as_str(), named(true).as_str()) {
+        ("", deleted) => format!("Delete {deleted}?"),
+        (edited, _) if !undo => format!("Write {edited}?"),
+        (edited, "") => format!("Remove tm's hooks from {edited}?"),
+        (edited, deleted) => format!("Remove tm's hooks from {edited} and delete {deleted}?"),
+    }
+}
+
 /// One settings file's change, worked out before anything is written.
 struct Plan {
     file: &'static str,
@@ -194,10 +207,10 @@ fn plan(setup: &Setup, root: &Path, file: &'static str) -> Result<Plan, CliError
     };
     let emptied = setup.undo && settings == Json::Object(Vec::new());
     let after = (!emptied).then(|| render(&settings, before.as_deref()));
-    let shown = if changed.is_empty() {
-        String::new()
-    } else {
-        diff::unified(file, before.as_deref(), after.as_deref().unwrap_or(""))
+    let shown = match &after {
+        _ if changed.is_empty() => String::new(),
+        Some(after) => diff::unified(file, before.as_deref(), after),
+        None => diff::deleted(file, before.as_deref().unwrap_or_default()),
     };
     Ok(Plan {
         file,
