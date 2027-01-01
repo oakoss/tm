@@ -210,7 +210,8 @@ impl Confirm {
         let lines: Vec<Line> = self
             .proposal
             .diff
-            .lines()
+            // Not `lines`, which drops a `\r` that may be all that changed.
+            .split_terminator('\n')
             .map(|line| {
                 let shown = Line::from(printable(line).replace('\t', " "));
                 match line.chars().next() {
@@ -223,6 +224,16 @@ impl Confirm {
         let block = Block::bordered().title(Line::from(" Save this change? "));
         self.scroll
             .render(frame, Paragraph::new(lines), block, body);
+        if self.scroll.more() {
+            let note = Line::from(" more below ");
+            let row = Rect {
+                x: body.x.saturating_add(1),
+                y: body.bottom().saturating_sub(1),
+                width: body.width.saturating_sub(2),
+                height: 1,
+            };
+            frame.render_widget(note, row.intersection(body));
+        }
     }
 }
 

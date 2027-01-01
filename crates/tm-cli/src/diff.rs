@@ -144,46 +144,61 @@ fn kept(words: &[&str], first: usize, last: usize) -> Option<String> {
     Some(near.concat().join(" "))
 }
 
-/// `before` turned into `after` as a unified diff of one hunk without
-/// context, which is all tm's writes need; `None` is a file tm creates.
+/// Unchanged lines shown on each side of a change in a file.
+const CONTEXT: usize = 3;
+
+/// `before` turned into `after` as `git diff` shows it and `git apply` takes
+/// it; `None` is a file tm creates.
 pub(crate) fn unified(file: &str, before: Option<&str>, after: &str) -> String {
-    let old = before.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{file}"));
-    let (before, after): (Vec<&str>, Vec<&str>) = (
-        before.unwrap_or_default().lines().collect(),
-        after.lines().collect(),
+    let from = before.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{file}"));
+    let mut out = format!("--- {from}\n+++ b/{file}\n");
+    // Each line with its break, so one that comes or goes is a change.
+    let (old, new): (Vec<&str>, Vec<&str>) = (
+        before.unwrap_or_default().split_inclusive('\n').collect(),
+        after.split_inclusive('\n').collect(),
     );
-    let same_start = before
-        .iter()
-        .zip(&after)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let same_end = before[same_start..]
-        .iter()
-        .rev()
-        .zip(after[same_start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let removed = &before[same_start..before.len() - same_end];
-    let added = &after[same_start..after.len() - same_end];
-    // As `git diff -U0` writes them: an empty side names the line it follows,
-    // and a count of one is left out.
-    let range = |count: usize| match count {
-        0 => format!("{same_start},0"),
-        1 => format!("{}", same_start + 1),
-        _ => format!("{},{count}", same_start + 1),
-    };
-    let mut out = format!(
-        "--- {old}\n+++ b/{file}\n@@ -{} +{} @@\n",
-        range(removed.len()),
-        range(added.len())
-    );
-    for line in removed {
-        let _ = writeln!(out, "-{line}");
-    }
-    for line in added {
-        let _ = writeln!(out, "+{line}");
+    let places = changes(&old, &new);
+    // Two places whose context would meet share a hunk.
+    for hunk in places.chunk_by(|(lost, _), (next, _)| next.start - lost.end <= 2 * CONTEXT) {
+        let ((lost, gained), (last_lost, last_gained)) = (&hunk[0], &hunk[hunk.len() - 1]);
+        let lead = lost.start.min(CONTEXT);
+        let trail = (old.len() - last_lost.end).min(CONTEXT);
+        let shown = lost.start - lead..last_lost.end + trail;
+        let _ = writeln!(
+            out,
+            "@@ -{} +{} @@",
+            range(&shown),
+            range(&(gained.start - lead..last_gained.end + trail))
+        );
+        let mut at = shown.start;
+        for (lost, gained) in hunk {
+            put(&mut out, ' ', &old[at..lost.start]);
+            put(&mut out, '-', &old[lost.clone()]);
+            put(&mut out, '+', &new[gained.clone()]);
+            at = lost.end;
+        }
+        put(&mut out, ' ', &old[at..shown.end]);
     }
     out
+}
+
+/// `lines` as a hunk's header gives them: an empty range names the line it
+/// follows, and a count of one is left out.
+fn range(lines: &Range<usize>) -> String {
+    match lines.len() {
+        0 => format!("{},0", lines.start),
+        1 => format!("{}", lines.start + 1),
+        count => format!("{},{count}", lines.start + 1),
+    }
+}
+
+fn put(out: &mut String, mark: char, lines: &[&str]) {
+    for line in lines {
+        let _ = write!(out, "{mark}{line}");
+        if !line.ends_with('\n') {
+            out.push_str("\n\\ No newline at end of file\n");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -324,22 +339,83 @@ mod tests {
     }
 
     #[test]
-    fn one_hunk_names_where_it_goes() {
+    fn a_files_diff_shows_only_what_changed_and_the_lines_around_it() {
+        let hunks = |before, after| {
+            let shown = unified("f", Some(before), after);
+            shown.strip_prefix("--- a/f\n+++ b/f\n").unwrap().to_owned()
+        };
         assert_eq!(
             unified("f", None, "a\nb\n"),
             "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+a\n+b\n"
         );
         assert_eq!(
-            unified("f", Some("a\nold\nz\n"), "a\nnew\nz\n"),
-            "--- a/f\n+++ b/f\n@@ -2 +2 @@\n-old\n+new\n"
+            hunks("a\nold\nz\n", "a\nnew\nz\n"),
+            "@@ -1,3 +1,3 @@\n a\n-old\n+new\n z\n"
+        );
+        assert_eq!(hunks("", "b\n"), "@@ -0,0 +1 @@\n+b\n");
+        assert_eq!(hunks("b\n", ""), "@@ -1 +0,0 @@\n-b\n");
+        // Six unchanged lines between two edits are context, seven are not.
+        assert_eq!(
+            hunks("a\n1\n2\n3\n4\n5\n6\nz\n", "A\n1\n2\n3\n4\n5\n6\nZ\n"),
+            "@@ -1,8 +1,8 @@\n-a\n+A\n 1\n 2\n 3\n 4\n 5\n 6\n-z\n+Z\n"
         );
         assert_eq!(
-            unified("f", Some("a\n"), "a\n\nb\n"),
-            "--- a/f\n+++ b/f\n@@ -1,0 +2,2 @@\n+\n+b\n"
+            hunks(
+                "a\n1\n2\n3\n4\n5\n6\n7\nz\n",
+                "A\nB\n1\n2\n3\n4\n5\n6\n7\nZ\n"
+            ),
+            "@@ -1,4 +1,5 @@\n-a\n+A\n+B\n 1\n 2\n 3\n@@ -6,4 +7,4 @@\n 5\n 6\n 7\n-z\n+Z\n"
+        );
+        let none = "\\ No newline at end of file\n";
+        assert_eq!(
+            hunks("a\nb", "a\nb\n"),
+            format!("@@ -1,2 +1,2 @@\n a\n-b\n{none}+b\n")
         );
         assert_eq!(
-            unified("f", Some(""), "b\n"),
-            "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+b\n"
+            hunks("a\nb", "A\nb"),
+            format!("@@ -1,2 +1,2 @@\n-a\n+A\n b\n{none}")
         );
+        assert_eq!(
+            hunks("a\r\nb\n", "a\r\nb"),
+            format!("@@ -1,2 +1,2 @@\n a\r\n-b\n+b\n{none}")
+        );
+    }
+
+    /// `after` as git makes it of `before` and the diff a person was shown.
+    fn applied(before: &str, after: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("tm-diff-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("f"), before).unwrap();
+        let diff = unified("f", Some(before), after);
+        std::fs::write(dir.join("p"), &diff).unwrap();
+        // A person's own `core.autocrlf` would have git rewrite line endings.
+        let crlf = ["-c", "core.autocrlf=false"];
+        let apply = ["apply", "--whitespace=nowarn", "p"];
+        let git = crate::git::output(&dir, &[&crlf[..], &apply].concat()).unwrap();
+        // A file emptied is one git deletes.
+        let made = std::fs::read_to_string(dir.join("f")).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(git.status.success(), "{diff}\n{git:?}");
+        made
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn git_applies_a_files_diff(
+            before in "([ab]\r?\n){1,24}[ab]?",
+            edits in prop::collection::vec((0_usize..24, "([abc]\r?\n)?"), 1..5),
+            unbroken in any::<bool>(),
+        ) {
+            let mut lines: Vec<&str> = before.split_inclusive('\n').collect();
+            for (at, line) in &edits {
+                let at = at % lines.len();
+                lines[at] = line.as_str();
+            }
+            let after = lines.concat();
+            let after = if unbroken { after.trim_end() } else { &after };
+            prop_assume!(before != after);
+            prop_assert_eq!(applied(&before, after), after);
+        }
     }
 }
