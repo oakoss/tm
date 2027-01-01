@@ -123,7 +123,8 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
         .map(|plan| plan.file)
         .collect::<Vec<_>>()
         .join(" and ");
-    confirmed(&shown, &question(&plans), setup, &names, json)?;
+    let question = question(&plans, setup.undo);
+    confirmed(&shown, &question, setup, &names, json)?;
     // A file may have been edited while tm asked; writing the text computed
     // before would lose that edit.
     for plan in &plans {
@@ -167,24 +168,19 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
 }
 
 /// What a person says yes to, naming each file tm deletes as one.
-fn question(plans: &[Plan]) -> String {
+fn question(plans: &[Plan], undo: bool) -> String {
     let named = |deleted: bool| {
         let plans = plans.iter().filter(|plan| plan.after.is_none() == deleted);
-        plans.map(|plan| plan.file).collect::<Vec<_>>()
+        plans
+            .map(|plan| plan.file)
+            .collect::<Vec<_>>()
+            .join(" and ")
     };
-    let (edited, deleted) = (named(false), named(true).join(" and "));
-    match edited.as_slice() {
-        [] => format!("Delete {deleted}?"),
-        [file] if deleted.is_empty() => format!("Write {file}?"),
-        files => {
-            let files = files.join(" and ");
-            let delete = if deleted.is_empty() {
-                String::new()
-            } else {
-                format!(" and delete {deleted}")
-            };
-            format!("Remove tm's hooks from {files}{delete}?")
-        }
+    match (named(false).as_str(), named(true).as_str()) {
+        ("", deleted) => format!("Delete {deleted}?"),
+        (edited, _) if !undo => format!("Write {edited}?"),
+        (edited, "") => format!("Remove tm's hooks from {edited}?"),
+        (edited, deleted) => format!("Remove tm's hooks from {edited} and delete {deleted}?"),
     }
 }
 

@@ -1036,6 +1036,16 @@ fn an_undo_across_both_files_asks_apart_to_delete_one_and_edit_the_other() {
             assert_eq!(left.as_deref(), own.then_some(mine), "{question}");
         }
     }
+
+    // Both hold only settings of their own now; one file alone asks alike.
+    let made = crate::support::tm(&scratch, &repo, &["setup", "claude", "--yes"]);
+    assert!(made.status.success(), "{made:?}");
+    let mut tm = tm_pty(&scratch, &repo, &["setup", "claude", "--undo"]);
+    tm.exp_string("Remove tm's hooks from .claude/settings.local.json? [y/N] ")
+        .unwrap();
+    tm.send_line("y").unwrap();
+    tm.exp_eof().unwrap();
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), mine);
 }
 
 #[test]

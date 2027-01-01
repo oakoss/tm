@@ -243,6 +243,12 @@ fn the_diff_shown_is_what_a_yes_writes_and_leaves_out_what_stays() {
     let read = text(&yes.stdout);
     assert!(read.contains(r"echo mine\u{202e}"), "{read}");
     assert!(!read.contains('\u{202e}'), "nothing unseen: {read:?}");
+
+    let asked = tm(&scratch, &repo, &["--json", "setup", "claude", "--undo"]);
+    let diff = doc(&asked.stdout)["diff"].as_str().unwrap().to_owned();
+    fs::write(repo.join("shown.patch"), &diff).unwrap();
+    git(&scratch, &repo, &["apply", "shown.patch"]);
+    assert_eq!(fs::read_to_string(repo.join(LOCAL)).unwrap(), owners);
 }
 
 #[test]
