@@ -535,7 +535,11 @@ fn a_scan_says_when_origin_head_is_set_but_names_no_branch_it_can_read() {
     let remote = remote.to_str().unwrap();
     let clone = ["clone", "--quiet", "--bare", ".", remote];
     git(&scratch, &repo, &clone);
-    git(&scratch, &repo, &["remote", "add", "origin", remote]);
+    let add = ["remote", "add", "-m", "main", "origin", remote];
+    git(&scratch, &repo, &add);
+    let local = "scanned local main, since it tracks no remote branch, so commits not yet pushed count as merged";
+    let not_fetched = scan(&scratch, &repo);
+    assert_eq!(not_fetched["warnings"], json!([local]), "nothing to lose");
     git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
     let track = ["branch", "--set-upstream-to=origin/main", "main"];
     git(&scratch, &repo, &track);

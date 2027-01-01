@@ -462,7 +462,9 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
         });
     }
     if let Some(parts) = names.iter().find_map(|name| line_of(name)) {
-        let lost_head = !unread.iter().any(|said| of_origin(said))
+        // is_symref costs tm prime 8 ms, so only with one of origin's refs listed.
+        let lost_head = of_origin(&refs)
+            && !unread.iter().any(|said| of_origin(said))
             && (line_of(head).is_some() || is_symref(dir, head)?);
         let (local, upstream) = (parts[0], parts.get(2).copied().unwrap_or_default());
         let gone = parts.get(3).is_some_and(|track| track.contains("gone"));
