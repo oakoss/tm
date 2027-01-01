@@ -114,11 +114,7 @@ pub(crate) fn run(setup: &Setup, json: bool) -> Result<Output, CliError> {
         }
         return Ok(output);
     }
-    for plan in &plans {
-        if let Err(refusal) = writable(&plan.path, plan.file) {
-            return Err(by_hand(refusal, setup, plan, json)?);
-        }
-    }
+    all_writable(&plans, setup, json)?;
     let shown: String = plans.iter().map(|plan| plan.shown.as_str()).collect();
     let names = plans
         .iter()
@@ -542,27 +538,41 @@ fn read(path: &Path, file: &str) -> Result<Option<String>, CliError> {
     }
 }
 
-/// `refusal` with what `plan` would change, for a person to change by hand.
-/// The diff would show what the file holds, and a link in a cloned repo can
-/// lead to any file of theirs, so this names only commands of tm's.
-fn by_hand(
-    refusal: CliError,
-    setup: &Setup,
-    plan: &Plan,
-    json: bool,
-) -> Result<CliError, CliError> {
-    let (mut hooks, mut remove) = (Json::Object(Vec::new()), plan.changed.clone());
-    if !setup.undo {
-        let mut handlers = handlers(setup.harness);
-        let mut settings = parse(plan.before.as_deref(), plan.file)?;
-        remove = self::remove(&mut settings, &handlers, plan.file)?;
-        remove.retain(|found| handlers.iter().all(|handler| handler.command != *found));
-        handlers.retain(|handler| plan.changed.contains(&handler.command));
-        add(&mut hooks, &handlers, plan.file)?;
+/// Refuses when any of `plans` is not [`writable`], naming each that is not,
+/// with what a person is to change there by hand. The diff would show what
+/// the file holds, and a link in a cloned repo can lead to any file of
+/// theirs, so this names only commands of tm's.
+fn all_writable(plans: &[Plan], setup: &Setup, json: bool) -> Result<(), CliError> {
+    let (mut why, mut left) = (Vec::new(), Vec::new());
+    let (mut hooks, mut remove) = (Json::Object(Vec::new()), Vec::new());
+    for plan in plans {
+        let Err(refusal) = writable(&plan.path, plan.file) else {
+            left.push(format!(
+                "{} holds tm's hooks too; run tm setup claude --undo again for them",
+                plan.file
+            ));
+            continue;
+        };
+        why.push(refusal.message);
+        let mut found = plan.changed.clone();
+        if !setup.undo {
+            let mut handlers = handlers(setup.harness);
+            let mut settings = parse(plan.before.as_deref(), plan.file)?;
+            found = self::remove(&mut settings, &handlers, plan.file)?;
+            found.retain(|found| handlers.iter().all(|handler| handler.command != *found));
+            handlers.retain(|handler| plan.changed.contains(&handler.command));
+            add(&mut hooks, &handlers, plan.file)?;
+        }
+        found.retain(|command| !remove.contains(command));
+        remove.extend(found);
     }
+    if why.is_empty() {
+        return Ok(());
+    }
+    let refusal = refused(why.join("; ")).warned(left);
     if json {
         let hooks = serde_json::to_value(&hooks).expect("JSON values always serialize");
-        return Ok(refusal.with("add", hooks).with("remove", remove));
+        return Err(refusal.with("add", hooks).with("remove", remove));
     }
     let mut shown = String::new();
     if !setup.undo {
@@ -575,7 +585,7 @@ fn by_hand(
             "Take out each hook with one of these commands:\n  {commands}"
         );
     }
-    Ok(printed(refusal, &shown, "what to change was"))
+    Err(printed(refusal, &shown, "what to change was"))
 }
 
 /// `refusal` once `shown` is printed, with a warning where it cannot be.

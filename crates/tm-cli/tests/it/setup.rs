@@ -296,6 +296,30 @@ fn undo_across_both_files_shows_both_and_writes_neither_unless_both_can_be() {
         repo.join(SETTINGS).exists() && repo.join(LOCAL).exists(),
         "{refused:?}"
     );
+    let said = text(&refused.stderr);
+    let again = ".claude/settings.json holds tm's hooks too; run tm setup claude --undo again";
+    assert!(said.contains(again), "the writable one: {said}");
+
+    // Both refused are named at once, the hooks each holds listed once, and
+    // one an older tm wrote in either listed too.
+    let outside = scratch.0.join("outside");
+    fs::rename(repo.join(".claude"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join(".claude")).unwrap();
+    let held = String::from_utf8(whole).unwrap();
+    let aged = held.replace("command -v tm >/dev/null || exit 0; tm prime", "tm prime");
+    assert_ne!(aged, held);
+    fs::write(outside.join("settings.json"), aged).unwrap();
+    let out = tm(&scratch, &repo, &["--json", "setup", "claude", "--undo"]);
+    let refusal = doc(&out.stdout);
+    let message = refusal["message"].as_str().unwrap();
+    for file in [SETTINGS, LOCAL] {
+        let linked = format!("{file} is in a symlinked folder");
+        assert!(message.contains(&linked), "{refusal}");
+    }
+    let remove = refusal["remove"].as_array().unwrap();
+    assert_eq!(remove.len(), 7, "six of today's and the older: {refusal}");
+    assert!(remove.contains(&"tm prime".into()), "{refusal}");
+    assert_eq!(refusal["warnings"], serde_json::json!([]));
 }
 
 #[test]
