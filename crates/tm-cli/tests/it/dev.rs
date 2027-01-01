@@ -229,6 +229,12 @@ fn a_repo_that_cannot_be_read_whole_is_said_so_and_never_none() {
     assert!(warned.contains(fix), "{warned}");
     let (found, _) = unread("TM-2");
     assert_eq!(ids(&found), [""; 0], "HEAD's commits are not its own");
+    let main = repo.join(".git/refs/heads/main");
+    fs::write(&main, "damaged").unwrap();
+    let (_, warned) = unread("TM-2");
+    let said = "ignoring broken ref refs/heads/main";
+    assert_eq!(warned.matches(said).count(), 1, "said once: {warned}");
+    fs::remove_file(&main).unwrap();
 
     fs::write(repo.join(".git/HEAD"), "damaged").unwrap();
     let (found, warned) = dev(&scratch, &repo, "TM-1");

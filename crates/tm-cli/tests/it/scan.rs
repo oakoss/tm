@@ -1,6 +1,7 @@
 //! `tm git scan`: Issues a `Closes` line names on the default branch move to
 //! done, with a comment naming where they shipped.
 
+use std::fs;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -408,4 +409,62 @@ fn a_scan_names_the_branch_it_falls_back_to_or_fails() {
     let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["fix"], "git remote set-head origin --auto", "{doc}");
+}
+
+#[test]
+fn a_scan_says_which_damaged_branch_it_could_not_read() {
+    let scratch = Scratch::new();
+    let (repo, mut store, project) = initialized(&scratch);
+    let jace = Actor::human("jace");
+    store.create_issue(&jace, project, "task", "one").unwrap();
+    let damage = |name: &str| fs::write(repo.join(".git").join(name), "damaged").unwrap();
+    let missed = |name: &str| {
+        format!("Closes lines may be missed, since git said: warning: ignoring broken ref {name}")
+    };
+    // git warns of this beside every command, and leaves nothing out.
+    let old = ["config", "core.fsyncObjectFiles", "true"];
+    git(&scratch, &repo, &old);
+
+    let remote = scratch.0.join("remote.git");
+    let remote = remote.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--bare", ".", remote];
+    git(&scratch, &repo, &clone);
+    git(&scratch, &repo, &["remote", "add", "origin", remote]);
+    git(&scratch, &repo, &["fetch", "--quiet", "origin"]);
+    let track = ["branch", "--set-upstream-to", "origin/main"];
+    git(&scratch, &repo, &track);
+    git(&scratch, &repo, &["remote", "set-head", "origin", "main"]);
+    assert_eq!(scan(&scratch, &repo)["warnings"], json!([]));
+
+    // Local main lacks what origin/main closed.
+    damage("refs/remotes/origin/main");
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["branch"], "main");
+    let fallback = "scanned local main, since origin/main, the branch it tracks, cannot be read, so commits not yet pushed count as merged";
+    let warnings = json!([fallback, missed("refs/remotes/origin/main")]);
+    assert_eq!(doc["warnings"], warnings);
+
+    commit(&scratch, &repo, "feat: one", "Closes TM-1");
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["moved"][0]["key"], "TM-1");
+    assert_eq!(doc["warnings"], warnings);
+
+    // git removes no remote with a ref it cannot read.
+    fs::remove_file(repo.join(".git/refs/remotes/origin/main")).unwrap();
+    git(&scratch, &repo, &["remote", "remove", "origin"]);
+    git(&scratch, &repo, &["switch", "--quiet", "-c", "master"]);
+    damage("refs/heads/main");
+    let doc = scan(&scratch, &repo);
+    assert_eq!(doc["data"]["branch"], "master");
+    let warned = doc["warnings"].as_array().unwrap();
+    assert!(warned.contains(&json!(missed("refs/heads/main"))), "{doc}");
+
+    git(&scratch, &repo, &["branch", "-m", "master", "other"]);
+    let out = tm(&scratch, &repo, &["--json", "git", "scan"]);
+    assert!(!out.status.success());
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["error"], "no_branch", "{doc}");
+    let message = doc["message"].as_str().unwrap();
+    let damaged = "no main or master branch git can read; git said: warning: ignoring broken ref refs/heads/main";
+    assert!(message.ends_with(damaged), "{message}");
 }

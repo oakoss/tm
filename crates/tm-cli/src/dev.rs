@@ -84,10 +84,12 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     let refs = ["for-each-ref", format, "refs/heads", "refs/remotes"];
     // git leaves out a ref it cannot read, and only names it beside the list.
     let (refs, said) = scan::git_said(dir, &refs)?;
-    for skipped in said.lines().filter(|line| line.contains("refs/")) {
-        let skipped = printable(skipped);
-        let gap = format!("a branch may be missing, since git said: {skipped}");
-        dev.gaps.push(gap);
+    for skipped in scan::refs_named(&said) {
+        // The gap for no default branch may quote it already.
+        if !dev.gaps.iter().any(|gap| gap.contains(&skipped)) {
+            let gap = format!("a branch may be missing, since git said: {skipped}");
+            dev.gaps.push(gap);
+        }
     }
     // A branch's age proves nothing, unlike a commit's: a new one starts at
     // an old commit.
