@@ -82,10 +82,14 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     let mut issue = Wanted::new(here, id);
     let (refs, unread) = scan::branches(dir)?;
     // With no default branch, the gap above names each already.
-    if default.is_some() {
+    if let Some(default) = &default {
         let missing = "a branch may be missing, since git said";
         let gaps = unread.iter().map(|said| format!("{missing}: {said}"));
         dev.gaps.extend(gaps);
+        if default.lost_head {
+            let gap = format!("some merges may not be seen, since {}", scan::LOST_HEAD);
+            dev.gaps.push(gap);
+        }
     }
     // A branch's age proves nothing, unlike a commit's: a new one starts at
     // an old commit.

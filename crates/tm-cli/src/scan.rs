@@ -52,9 +52,20 @@ pub(crate) struct Branch {
     pub(crate) shown: String,
     /// Why commits on it may not be merged yet, when they may not.
     pub(crate) caveat: Option<String>,
-    /// What git said of each ref it could not read that may have been the one
-    /// to choose, for the caller to pass on.
-    pub(crate) unread: Vec<String>,
+    /// What git said of each ref it could not read that may have been chosen.
+    unread: Vec<String>,
+    /// origin/HEAD is set but unusable, and nothing in `unread` says why.
+    pub(crate) lost_head: bool,
+}
+
+pub(crate) const LOST_HEAD: &str = "origin/HEAD points at no branch git can read (to set it again: git fetch origin; git remote set-head origin --auto)";
+
+impl Branch {
+    /// Why this may be the wrong branch.
+    pub(crate) fn doubts(&self) -> impl Iterator<Item = String> + '_ {
+        let unread = self.unread.iter().map(|said| format!("git said: {said}"));
+        unread.chain(self.lost_head.then(|| LOST_HEAD.to_owned()))
+    }
 }
 
 /// What a scan says, built up an Issue at a time.
@@ -103,8 +114,8 @@ fn write(here: &mut Here, dry_run: bool) -> Result<(Output, Vec<String>), CliErr
         ..Report::default()
     };
     report.warnings.extend(branch.caveat.clone());
-    for said in &branch.unread {
-        let warning = format!("Closes lines may be missed, since git said: {said}");
+    for why in branch.doubts() {
+        let warning = format!("Closes lines may be missed, since {why}");
         report.warnings.push(warning);
     }
     if shallow(&dir)? {
@@ -447,9 +458,12 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
             full: full.to_owned(),
             caveat: None,
             unread: Vec::new(),
+            lost_head: false,
         });
     }
     if let Some(parts) = names.iter().find_map(|name| line_of(name)) {
+        let lost_head = !unread.iter().any(|said| of_origin(said))
+            && (line_of(head).is_some() || is_symref(dir, head)?);
         let (local, upstream) = (parts[0], parts.get(2).copied().unwrap_or_default());
         let gone = parts.get(3).is_some_and(|track| track.contains("gone"));
         if upstream.starts_with("refs/remotes/") && !gone {
@@ -458,6 +472,7 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
                 full: upstream.to_owned(),
                 caveat: None,
                 unread,
+                lost_head,
             });
         }
         let shown = shown(local);
@@ -475,9 +490,21 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
             shown,
             full: local.to_owned(),
             unread,
+            lost_head,
         });
     }
     Err(no_branch(dir)?)
+}
+
+fn is_symref(dir: &Path, name: &str) -> Result<bool, CliError> {
+    // git exits 1 for a ref that is no symref or not there, and 128 for one
+    // whose target is damaged.
+    let output = git_output(dir, &["symbolic-ref", "-q", name])?;
+    Ok(output.status.code() != Some(1))
+}
+
+fn of_origin(said: &str) -> bool {
+    said.contains("refs/remotes/origin/")
 }
 
 /// The error for a repo with no default branch to read, naming every branch
@@ -493,14 +520,13 @@ fn no_branch(dir: &Path) -> Result<CliError, CliError> {
     if !remotes.lines().any(|remote| remote == "origin") {
         return Ok(error);
     }
-    let of_origin = |said: &String| said.contains("refs/remotes/origin/");
     Ok(if unread.is_empty() {
         // set-head fails on a branch never fetched.
         error.fix("git fetch origin && git remote set-head origin --auto")
-    } else if !unread.iter().any(of_origin) {
+    } else if !unread.iter().any(|said| of_origin(said)) {
         error.fix("git remote set-head origin --auto")
-    } else if unread.iter().all(of_origin) {
-        error.fix("delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin")
+    } else if unread.iter().all(|said| of_origin(said)) {
+        error.fix("delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin && git remote set-head origin --auto")
     } else {
         // git fetches nothing while another branch is damaged, and deleting a
         // local one could lose commits not yet pushed.

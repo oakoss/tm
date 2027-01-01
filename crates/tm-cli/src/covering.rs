@@ -230,9 +230,9 @@ impl<'a> Git<'a> {
         if self.default.get().is_none() {
             let found = match scan::default_branch(self.dir) {
                 Ok(branch) => {
-                    for said in branch.unread {
+                    for why in branch.doubts() {
                         self.tell(format!(
-                            "what is committed off {} may be wrong, since git said: {said}",
+                            "what is committed off {} may be wrong, since {why}",
                             printable(&branch.shown)
                         ));
                     }
