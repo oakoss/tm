@@ -228,14 +228,25 @@ impl<'a> Git<'a> {
     /// The default branch's full ref; `None`, told once, when git cannot say.
     fn default(&mut self) -> Option<String> {
         if self.default.get().is_none() {
-            let found = scan::default_branch(self.dir).map(|branch| branch.full);
-            if let Err(err) = &found {
-                self.tell(format!(
-                    "cannot tell what is committed off the default branch: {}",
-                    said(err)
-                ));
-            }
-            let _ = self.default.set(found.ok());
+            let found = match scan::default_branch(self.dir) {
+                Ok(branch) => {
+                    for said in branch.unread {
+                        self.tell(format!(
+                            "what is committed off {} may be wrong, since git said: {said}",
+                            printable(&branch.shown)
+                        ));
+                    }
+                    Some(branch.full)
+                }
+                Err(err) => {
+                    self.tell(format!(
+                        "cannot tell what is committed off the default branch: {}",
+                        said(&err)
+                    ));
+                    None
+                }
+            };
+            let _ = self.default.set(found);
         }
         self.default.get().cloned().flatten()
     }

@@ -52,9 +52,9 @@ pub(crate) struct Branch {
     pub(crate) shown: String,
     /// Why commits on it may not be merged yet, when they may not.
     pub(crate) caveat: Option<String>,
-    /// What git said of each ref it could not read, any of which may have
-    /// been the one to choose.
-    unread: Vec<String>,
+    /// What git said of each ref it could not read that may have been the one
+    /// to choose, for the caller to pass on.
+    pub(crate) unread: Vec<String>,
 }
 
 /// What a scan says, built up an Issue at a time.
@@ -442,10 +442,14 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
         remote[1],
     ];
     let (refs, said) = git_said(dir, &args)?;
-    let unread: Vec<String> = refs_named(&said).collect();
     // A pattern also matches refs below it, such as refs/heads/main/wip.
     let lines: Vec<Vec<&str>> = refs.lines().map(words).collect();
     let line_of = |name: &str| lines.iter().find(|parts| parts.first() == Some(&name));
+    // A damaged local master is never what was missed: main comes first, and
+    // with neither to read, `no_branch` names it.
+    let unread = refs_named(&said)
+        .filter(|said| !said.contains(names[1]))
+        .collect();
     let origin = line_of(head).and_then(|parts| parts.get(1).copied());
     if let Some(full) = origin.filter(|full| !full.is_empty()) {
         return Ok(Branch {
@@ -467,12 +471,10 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
             });
         }
         let shown = shown(local);
-        let damaged = |said: &String| said.split(' ').any(|word| word == upstream);
-        let why = if gone && unread.iter().any(damaged) {
+        // git calls a damaged upstream gone too.
+        let why = if gone {
             let upstream = self::shown(upstream);
-            format!("{upstream}, the branch it tracks, cannot be read")
-        } else if gone {
-            format!("{}, the branch it tracks, is gone", self::shown(upstream))
+            format!("{upstream}, the branch it tracks, is gone or damaged")
         } else {
             "it tracks no remote branch".to_owned()
         };
@@ -485,18 +487,42 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
             unread,
         });
     }
+    Err(no_branch(dir)?)
+}
+
+/// The error for a repo with no default branch to read, naming every branch
+/// git cannot read.
+fn no_branch(dir: &Path) -> Result<CliError, CliError> {
+    let (_, said) = git_said(dir, &BRANCHES)?;
+    let unread: Vec<String> = refs_named(&said).collect();
     let mut message = "cannot tell this repo's default branch: it has no origin/HEAD and no main or master branch".to_owned();
     if !unread.is_empty() {
         let _ = write!(message, " git can read; git said: {}", unread.join("; "));
     }
     let error = CliError::new("no_branch", message);
     let remotes = git(dir, &["remote"])?;
-    Err(if remotes.lines().any(|remote| remote == "origin") {
+    if !remotes.lines().any(|remote| remote == "origin") {
+        return Ok(error);
+    }
+    let of_origin = |said: &String| said.contains("refs/remotes/origin/");
+    Ok(if !unread.iter().any(of_origin) {
         error.fix("git remote set-head origin --auto")
+    } else if unread.iter().all(of_origin) {
+        error.fix("delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin")
     } else {
+        // git fetches nothing while another branch is damaged, and deleting a
+        // local one could lose commits not yet pushed.
         error
     })
 }
+
+/// Lists every branch, local and remote.
+pub(crate) const BRANCHES: [&str; 4] = [
+    "for-each-ref",
+    "--format=%(refname)",
+    "refs/heads",
+    "refs/remotes",
+];
 
 fn words(line: &str) -> Vec<&str> {
     line.split(' ').collect()

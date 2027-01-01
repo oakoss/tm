@@ -370,6 +370,21 @@ fn prime_lists_committed_and_untracked_changes_and_says_what_it_cannot_check() {
 
     let took = in_session(&scratch, &repo, "s1", &["claim", "TM-2"]);
     assert!(took.status.success(), "{took:?}");
+    let main = repo.join(".git/refs/heads/main");
+    let whole = fs::read(&main).unwrap();
+    git(&scratch, &repo, &["branch", "master", "main"]);
+    fs::write(&main, "damaged").unwrap();
+    let wrong = "what is committed off master may be wrong, since git said: ";
+    let readme = repo.join("README.md").display().to_string();
+    let said = before_editing(&scratch, &repo, "s3", &readme);
+    assert!(said.contains(wrong), "{said}");
+    let primed = text(&in_session(&scratch, &repo, "s3", &["prime"]).stdout);
+    assert!(primed.contains(wrong), "{primed}");
+    let covers = "covers src/a.rs, src/b.rs, src/c.rs, and 1 more";
+    assert!(primed.contains(covers), "still checked: {primed}");
+    fs::write(&main, whole).unwrap();
+    git(&scratch, &repo, &["branch", "-D", "master"]);
+
     git(&scratch, &repo, &["branch", "-m", "main", "trunk"]);
     let said = before_editing(
         &scratch,
