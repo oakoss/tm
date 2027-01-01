@@ -5,6 +5,7 @@ use std::io::{self, BufRead, IsTerminal, Write as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::identity;
+use crate::output::printable;
 
 /// Set while `tm tui` draws on the terminal, where a question would print
 /// into its screen, and under `--json`.
@@ -33,15 +34,26 @@ fn is_human(terminal: bool, agent: bool) -> bool {
     terminal && !agent
 }
 
-/// Writes through a copy of the descriptor, as `output::finish` does: std's
-/// stdout reports success for a write to one that takes none, and a caller
-/// shows `text` to gate a write on it being seen.
+/// Writes `text` as [`readable`], through a copy of the descriptor, as
+/// `output::finish` does: std's stdout reports success for a write to one that
+/// takes none, and a caller shows `text` to gate a write on it being seen.
 pub(crate) fn print_now(text: &str) -> Result<(), String> {
     io::stdout()
         .flush()
         .and_then(|()| crate::output::stdout())
-        .and_then(|mut out| out.write_all(text.as_bytes()))
+        .and_then(|mut out| out.write_all(readable(text).as_bytes()))
         .map_err(|err| format!("cannot write output: {err}"))
+}
+
+/// `text` with each line printable, so that what a file holds, an unchanged
+/// line of its diff included, cannot hide or redraw what a person says yes to.
+fn readable(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| match line.strip_suffix('\n') {
+            Some(line) => printable(line) + "\n",
+            None => printable(line),
+        })
+        .collect()
 }
 
 /// Shows `shown` and asks `question` at the terminal, defaulting to no.
@@ -217,7 +229,16 @@ fn missing_values_from(
 
 #[cfg(test)]
 mod tests {
-    use super::{Asking, answer, is_human, line, missing_values_from};
+    use super::{Asking, answer, is_human, line, missing_values_from, readable};
+
+    #[test]
+    fn what_is_shown_before_a_yes_cannot_redraw_itself() {
+        let diff = " kept \u{1b}[8m\n-mine\r\u{1b}[2K-old\n+a\u{202e}b\r\n\n+end";
+        assert_eq!(
+            readable(diff),
+            " kept \\u{1b}[8m\n-mine\\r\\u{1b}[2K-old\n+a\\u{202e}b\\r\n\n+end"
+        );
+    }
 
     #[test]
     fn only_a_person_at_a_terminal_is_asked() {

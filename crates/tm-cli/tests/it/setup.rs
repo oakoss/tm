@@ -223,7 +223,7 @@ fn the_diff_shown_is_what_a_yes_writes_and_leaves_out_what_stays() {
     let far = far.concat();
     let owners = format!(
         "{{\n  \"hooks\": {{\n    \"SessionStart\": [\n      {{\n        \"hooks\": [\n          {{\n            \
-         \"type\": \"command\",\n            \"command\": \"echo mine\"\n          }}\n        ]\n      }}\n    \
+         \"type\": \"command\",\n            \"command\": \"echo mine\u{202e}\"\n          }}\n        ]\n      }}\n    \
          ]\n  }},\n  \"permissions\": {{\n    \"allow\": [\n{far}      \"Bash(ls:*)\"\n    ]\n  }}\n}}\n"
     );
     fs::create_dir_all(repo.join(".claude")).unwrap();
@@ -240,6 +240,9 @@ fn the_diff_shown_is_what_a_yes_writes_and_leaves_out_what_stays() {
     let yes = tm(&scratch, &repo, &["setup", "claude", "--yes"]);
     assert!(yes.status.success(), "{yes:?}");
     assert_eq!(fs::read_to_string(repo.join(LOCAL)).unwrap(), shown);
+    let read = text(&yes.stdout);
+    assert!(read.contains(r"echo mine\u{202e}"), "{read}");
+    assert!(!read.contains('\u{202e}'), "nothing unseen: {read:?}");
 }
 
 #[test]

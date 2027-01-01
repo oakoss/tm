@@ -25,6 +25,11 @@ pub(crate) struct Scroll {
 }
 
 impl Scroll {
+    /// Whether the last draw left lines below.
+    pub(crate) fn more(&self) -> bool {
+        self.at < self.bottom
+    }
+
     pub(crate) fn go(&mut self, to: Move) {
         self.at = match to {
             Move::Down => self.at.saturating_add(1),

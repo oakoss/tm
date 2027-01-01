@@ -375,6 +375,10 @@ mod tests {
             hunks("a\nb", "A\nb"),
             format!("@@ -1,2 +1,2 @@\n-a\n+A\n b\n{none}")
         );
+        assert_eq!(
+            hunks("a\r\nb\n", "a\r\nb"),
+            format!("@@ -1,2 +1,2 @@\n a\r\n-b\n+b\n{none}")
+        );
     }
 
     /// `after` as git makes it of `before` and the diff a person was shown.
@@ -384,7 +388,10 @@ mod tests {
         std::fs::write(dir.join("f"), before).unwrap();
         let diff = unified("f", Some(before), after);
         std::fs::write(dir.join("p"), &diff).unwrap();
-        let git = crate::git::output(&dir, &["apply", "--whitespace=nowarn", "p"]).unwrap();
+        // A person's own `core.autocrlf` would have git rewrite line endings.
+        let crlf = ["-c", "core.autocrlf=false"];
+        let apply = ["apply", "--whitespace=nowarn", "p"];
+        let git = crate::git::output(&dir, &[&crlf[..], &apply].concat()).unwrap();
         // A file emptied is one git deletes.
         let made = std::fs::read_to_string(dir.join("f")).unwrap_or_default();
         std::fs::remove_dir_all(&dir).unwrap();

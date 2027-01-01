@@ -540,7 +540,7 @@ impl Actions for Editing {
     fn propose(&self, edit: &ViewEdit) -> Result<Proposal, String> {
         self.proposed.borrow_mut().push(edit.clone());
         Ok(Proposal {
-            diff: "--- a/.config/tm.toml\n+++ b/.config/tm.toml\n-name = \"Firsts\"\n+name = \"Seconds\"\n".into(),
+            diff: "--- a/.config/tm.toml\n+++ b/.config/tm.toml\n-# ending\r\n-name = \"Firsts\"\n+# ending\n+name = \"Seconds\"\n".into(),
             before: "before".into(),
             after: "after".into(),
         })
@@ -596,11 +596,21 @@ fn e_edits_a_view_and_y_on_its_diff_saves_it() {
         shown.contains("Save this change?") && shown.contains("+name = \"Seconds\""),
         "{shown}"
     );
+    assert!(
+        shown.contains("-# ending\\r") && shown.contains("+# ending"),
+        "a line ending that changed shows: {shown}"
+    );
+    assert!(!shown.contains("more below"), "{shown}");
     assert!(actions.saved.borrow().is_empty(), "nothing saved before y");
-    assert_eq!(
-        shell.key(press(KeyCode::Char('j'))),
-        Flow::Stay,
-        "j scrolls"
+    assert!(drawn_sized(&mut shell, 100, 7).contains("more below"));
+    for _ in 0..9 {
+        let key = shell.key(press(KeyCode::Char('j')));
+        assert_eq!(key, Flow::Stay, "j scrolls");
+    }
+    let end = drawn_sized(&mut shell, 100, 7);
+    assert!(
+        !end.contains("more below") && end.contains("Seconds"),
+        "{end}"
     );
     assert_eq!(shell.key(press(KeyCode::Char('y'))), Flow::Write);
     shell.write(&actions);
