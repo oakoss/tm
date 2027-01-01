@@ -463,9 +463,15 @@ pub(crate) fn default_branch(dir: &Path) -> Result<Branch, CliError> {
     }
     if let Some(parts) = names.iter().find_map(|name| line_of(name)) {
         // is_symref costs tm prime 8 ms, so only with one of origin's refs listed.
-        let lost_head = of_origin(&refs)
+        let mut lost_head = of_origin(&refs)
             && !unread.iter().any(|said| of_origin(said))
             && (line_of(head).is_some() || is_symref(dir, head)?);
+        if lost_head {
+            // A damaged branch of origin's is why, or blocks setting it again.
+            let damaged = branches(dir)?.1.into_iter();
+            unread.extend(damaged.filter(|said| of_origin(said)));
+            lost_head = !unread.iter().any(|said| of_origin(said));
+        }
         let (local, upstream) = (parts[0], parts.get(2).copied().unwrap_or_default());
         let gone = parts.get(3).is_some_and(|track| track.contains("gone"));
         if upstream.starts_with("refs/remotes/") && !gone {
@@ -512,7 +518,7 @@ fn of_origin(said: &str) -> bool {
 /// The error for a repo with no default branch to read, naming every branch
 /// git cannot read.
 fn no_branch(dir: &Path) -> Result<CliError, CliError> {
-    let (_, unread) = branches(dir)?;
+    let (readable, unread) = branches(dir)?;
     let mut message = "cannot tell this repo's default branch: it has no origin/HEAD and no main or master branch".to_owned();
     if !unread.is_empty() {
         let _ = write!(message, " git can read; git said: {}", unread.join("; "));
@@ -525,7 +531,7 @@ fn no_branch(dir: &Path) -> Result<CliError, CliError> {
     Ok(if unread.is_empty() {
         // set-head fails on a branch never fetched.
         error.fix("git fetch origin && git remote set-head origin --auto")
-    } else if !unread.iter().any(|said| of_origin(said)) {
+    } else if !unread.iter().any(|said| of_origin(said)) && of_origin(&readable) {
         error.fix("git remote set-head origin --auto")
     } else if unread.iter().all(|said| of_origin(said)) {
         error.fix("delete the file of each damaged origin ref (git rev-parse --git-path REF prints its path), then git fetch origin && git remote set-head origin --auto")

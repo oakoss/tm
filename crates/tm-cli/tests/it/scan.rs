@@ -558,7 +558,8 @@ fn a_scan_says_when_origin_head_is_set_but_names_no_branch_it_can_read() {
 
     git(&scratch, &repo, &["remote", "set-head", "origin", "trunk"]);
     fs::write(origin.join("trunk"), "damaged").unwrap();
-    assert_eq!(warnings(), missed, "its branch is damaged");
+    let damaged = "Closes lines may be missed, since git said: warning: ignoring broken ref refs/remotes/origin/trunk";
+    assert_eq!(warnings(), json!([damaged]), "set-head would fail");
     fs::remove_file(origin.join("trunk")).unwrap();
     assert_eq!(warnings(), missed, "its branch is gone");
     let dev = tm(&scratch, &repo, &["--json", "show", "TM-1", "--dev"]);
@@ -606,6 +607,9 @@ fn a_scan_with_no_branch_to_read_offers_only_a_fix_that_works() {
     };
     let branch = || scan(&scratch, &repo)["data"]["branch"].clone();
 
+    fs::write(&local, "damaged").unwrap();
+    assert_eq!(fix(&["heads/main"]), Value::Null, "neither command works");
+    fs::remove_file(&local).unwrap();
     let never_fetched = fix(&[]);
     let steps = ["fetch origin", "remote set-head origin --auto"];
     assert_eq!(
