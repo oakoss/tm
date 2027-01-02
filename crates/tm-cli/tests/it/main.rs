@@ -36,6 +36,7 @@ mod prime;
 mod prompts;
 mod protected;
 mod ready;
+mod releases;
 mod remember;
 mod scan;
 mod scheme;

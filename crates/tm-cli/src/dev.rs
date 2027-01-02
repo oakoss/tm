@@ -4,6 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde_json::{Value, json};
 use tm_core::ProjectId;
@@ -12,6 +13,7 @@ use uuid::Uuid;
 use crate::error::CliError;
 use crate::here::Here;
 use crate::output::{Output, local_time, printable};
+use crate::releases::{Releases, Ships};
 use crate::scan::{self, Named};
 
 /// Adds what git at the working directory holds for the Issue `id`. Where git
@@ -56,6 +58,8 @@ struct Naming {
     closes: bool,
     /// Whether it is on the default branch, when that is known.
     merged: Option<bool>,
+    /// What it releases, for a merged one in a repo with bump files.
+    ships: Option<Ships>,
 }
 
 fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
@@ -63,7 +67,7 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     let mut dev = Dev::default();
     let shallow = scan::shallow(dir)?;
     if shallow {
-        let gap = "this clone is shallow, so commits it lacks are not listed and some merges are not seen";
+        let gap = "this clone is shallow, so commits it lacks are not listed, some merges are not seen and no Release is named";
         dev.gaps.push(gap.to_owned());
     }
     let default = match scan::default_branch(dir) {
@@ -114,6 +118,15 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     if let Some(default) = &default {
         let log = scan::log(dir, WORDS, &[&default.full])?;
         issue.commits(&log, Some(true), &mut dev)?;
+        if !shallow {
+            match dev.shipped(dir, &default.full) {
+                Err(err) if err.code == "git_failed" => {
+                    let gap = format!("no Release is named: {}", err.message);
+                    dev.gaps.push(gap);
+                }
+                read => read?,
+            }
+        }
     }
     dev.commits.sort_by_key(|naming| Reverse(naming.at_ms));
     dev.default = default.map(|branch| branch.shown);
@@ -171,6 +184,7 @@ impl<'a> Wanted<'a> {
                     pr: commit.pr(),
                     closes,
                     merged,
+                    ships: None,
                 });
             }
             if !closes && self.line("closes", commit.subject, commit.at)?
@@ -198,6 +212,25 @@ impl<'a> Wanted<'a> {
 }
 
 impl Dev {
+    /// Finds what each merged commit releases.
+    fn shipped(&mut self, dir: &Path, default: &str) -> Result<(), CliError> {
+        let merged = |naming: &&mut Naming| naming.merged == Some(true);
+        let mut merged: Vec<&mut Naming> = self.commits.iter_mut().filter(merged).collect();
+        if merged.is_empty() {
+            return Ok(());
+        }
+        let Some(mut releases) = Releases::read(dir, default)? else {
+            return Ok(());
+        };
+        let ids: Vec<&str> = merged.iter().map(|naming| naming.commit.as_str()).collect();
+        let ships = releases.of(&ids)?;
+        for (naming, ships) in merged.iter_mut().zip(ships) {
+            naming.ships = Some(ships);
+        }
+        self.gaps.append(&mut releases.gaps);
+        Ok(())
+    }
+
     fn json(&self) -> Value {
         let commits = self.commits.iter().map(|naming| {
             json!({
@@ -207,6 +240,7 @@ impl Dev {
                 "pr": naming.pr,
                 "closes": naming.closes,
                 "merged": naming.merged,
+                "ships": naming.ships.as_ref().map(Ships::json),
             })
         });
         json!({
@@ -248,6 +282,9 @@ impl Dev {
                 let _ = write!(text, "  (not on {default})");
             }
             text.push('\n');
+            if let Some(ships) = &naming.ships {
+                let _ = writeln!(text, "           {}", ships.said());
+            }
         }
     }
 }
