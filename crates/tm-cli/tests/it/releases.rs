@@ -10,7 +10,7 @@ use tm_core::Actor;
 use crate::support::{Scratch, git, initialized, text, tm};
 
 /// A repo with Issues TM-1 to TM-9 and a `.changeset` folder in use.
-fn repo(scratch: &Scratch) -> PathBuf {
+pub(crate) fn repo(scratch: &Scratch) -> PathBuf {
     let (repo, mut store, project) = initialized(scratch);
     let jace = Actor::human("jace");
     for n in 1..10 {
@@ -24,7 +24,7 @@ fn repo(scratch: &Scratch) -> PathBuf {
 }
 
 /// Commits everything in the working tree with `body`.
-fn save(scratch: &Scratch, repo: &Path, body: &str) -> String {
+pub(crate) fn save(scratch: &Scratch, repo: &Path, body: &str) -> String {
     git(scratch, repo, &["add", "--all"]);
     let message = format!("feat: a change\n\n{body}");
     let commit = ["commit", "--quiet", "--allow-empty", "-m", &message];
@@ -33,12 +33,12 @@ fn save(scratch: &Scratch, repo: &Path, body: &str) -> String {
     text(&head.stdout).trim().to_owned()
 }
 
-fn bump(repo: &Path, name: &str, frontmatter: &str) {
+pub(crate) fn bump(repo: &Path, name: &str, frontmatter: &str) {
     let text = format!("---\n{frontmatter}---\n\nz: major\n");
     fs::write(repo.join(".changeset").join(name), text).unwrap();
 }
 
-fn consume(repo: &Path, names: &[&str]) {
+pub(crate) fn consume(repo: &Path, names: &[&str]) {
     for name in names {
         fs::remove_file(repo.join(".changeset").join(name)).unwrap();
     }
@@ -98,7 +98,7 @@ fn an_issue_says_which_release_of_each_component_it_shipped_in() {
     let shipped = component("a", "minor", "released", Some("a@1.0.0"));
     let expected = json!({ "bump_files": 1, "unread": 0, "components": [gone, shipped] });
     assert_eq!(one, expected);
-    let untagged = "ships in a@1.0.0; no tag here holds it, and its bump file is gone or names it no more: \
+    let untagged = "ships in a@1.0.0; no Release here shipped it, and its bump file is gone or names it no more: \
                     @x/b (patch); git fetch --tags may bring one";
     assert_eq!(said, untagged);
     assert_eq!(warnings, json!([]));
@@ -204,6 +204,8 @@ fn a_merge_that_keeps_its_commits_ships_the_bump_file_apart_from_the_closes_line
     git(&scratch, &repo, &["switch", "--quiet", "main"]);
     let merge = ["merge", "--quiet", "--no-ff", "-m", "merge work", "work"];
     git(&scratch, &repo, &merge);
+    consume(&repo, &["one.md"]);
+    save(&scratch, &repo, "");
     git(&scratch, &repo, &["tag", "v0.1.0"]);
     let (one, _, _) = ships(&scratch, &repo, "TM-1");
     assert_eq!(one["components"][0]["release"], "v0.1.0");
@@ -247,7 +249,7 @@ fn what_cannot_be_read_is_told_and_a_repo_without_bump_files_says_nothing() {
     bump(&repo, "two.md", "a: minor\n");
     save(&scratch, &repo, "Closes TM-2");
     fs::create_dir_all(repo.join(".git/refs/tags")).unwrap();
-    let missing = "a Release may be missing, since git said: ";
+    let missing = "a Release may be missing, since git ";
     let unknown = "unknown, since git cannot read a tag or a bump file: a (minor)";
     // The second names an object the repo does not have, which git passes
     // over in silence.
@@ -295,15 +297,19 @@ fn each_commit_of_an_issue_tells_every_outcome_of_its_bump_files() {
     let repo = repo(&scratch);
     save(&scratch, &repo, "");
     bump(&repo, "a1.md", "a: huge\n");
-    bump(&repo, "a2.md", "a: patch\nb: patch\nc: patch\n");
+    bump(&repo, "a2.md", "a: patch\nb: patch\n");
+    bump(&repo, "a3.md", "c: patch\n");
     save(&scratch, &repo, "Refs TM-1");
+    consume(&repo, &["a2.md"]);
+    save(&scratch, &repo, "");
     git(&scratch, &repo, &["tag", "a@1.0.0"]);
     git(&scratch, &repo, &["tag", "b@1.0.0"]);
-    git(&scratch, &repo, &["tag", "c@1.0.0", "HEAD~1"]);
+    // Its bump file is still there, so this is not the Release of it.
+    git(&scratch, &repo, &["tag", "c@1.0.0"]);
     save(&scratch, &repo, "Closes TM-1");
     // What waits is read from the default branch, not from HEAD.
     git(&scratch, &repo, &["switch", "--quiet", "-c", "side"]);
-    consume(&repo, &["a2.md"]);
+    consume(&repo, &["a3.md"]);
     save(&scratch, &repo, "");
 
     let out = tm(&scratch, &repo, &["show", "TM-1", "--dev"]);
@@ -311,7 +317,7 @@ fn each_commit_of_an_issue_tells_every_outcome_of_its_bump_files() {
     for line in [
         "no bump file in this commit",
         "ships in a@1.0.0, b@1.0.0; not released yet: c (patch); \
-         bump files that cannot be read: 1 of 2",
+         bump files that cannot be read: 1 of 3",
     ] {
         assert!(said.contains(line), "{said}");
     }

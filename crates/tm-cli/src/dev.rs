@@ -2,19 +2,17 @@
 //! from git when asked and stored nowhere.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tm_core::ProjectId;
 use uuid::Uuid;
 
 use crate::error::CliError;
 use crate::here::Here;
 use crate::output::{Output, local_time, printable};
 use crate::releases::{Releases, Ships};
-use crate::scan::{self, Named};
+use crate::scan::{self, Lines};
 
 /// Adds what git at the working directory holds for the Issue `id`. Where git
 /// cannot be read a warning says so, and `dev` is null.
@@ -83,7 +81,7 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     dev.notes
         .extend(default.iter().filter_map(|branch| branch.caveat.clone()));
 
-    let mut issue = Wanted::new(here, id);
+    let mut lines = Lines::new(here);
     let (refs, unread) = scan::branches(dir)?;
     // With no default branch, the gap above names each already.
     if let Some(default) = &default {
@@ -100,7 +98,7 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     let mut branches = Vec::new();
     for full in refs.lines() {
         for key in scan::branch_keys(full) {
-            if issue.named(&key)?.is_some() {
+            if lines.issue(&key)?.is_some_and(|named| named == id) {
                 branches.push(full);
                 break;
             }
@@ -113,11 +111,12 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
             range.extend(["--not", &default.full]);
         }
         let merged = (default.is_some() && !shallow).then_some(false);
-        issue.commits(&scan::log(dir, WORDS, &range)?, merged, &mut dev)?;
+        let log = scan::log(dir, scan::NAMING, &range)?;
+        commits(&mut lines, id, &log, merged, &mut dev)?;
     }
     if let Some(default) = &default {
-        let log = scan::log(dir, WORDS, &[&default.full])?;
-        issue.commits(&log, Some(true), &mut dev)?;
+        let log = scan::log(dir, scan::NAMING, &[&default.full])?;
+        commits(&mut lines, id, &log, Some(true), &mut dev)?;
         if !shallow {
             match dev.shipped(dir, &default.full) {
                 Err(err) if err.code == "git_failed" => {
@@ -134,81 +133,44 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     Ok(dev)
 }
 
-/// What a line naming an Issue starts with.
-const WORDS: &str = "closes|refs";
-
-/// The Issue looked for, with what each Key read so far names.
-struct Wanted<'a> {
-    here: &'a Here,
+/// Adds each commit of `log` that names the Issue `id` to `dev`.
+fn commits(
+    lines: &mut Lines,
     id: Uuid,
-    /// The Project of each Key that names the Issue.
-    known: HashMap<String, Option<ProjectId>>,
-}
-
-impl<'a> Wanted<'a> {
-    fn new(here: &'a Here, id: Uuid) -> Self {
-        let known = HashMap::new();
-        Self { here, id, known }
-    }
-
-    /// The Project of the Key `written`, when it names the Issue.
-    fn named(&mut self, written: &str) -> Result<Option<ProjectId>, CliError> {
-        if let Some(known) = self.known.get(written) {
-            return Ok(*known);
-        }
-        let project = match scan::names(self.here, written)? {
-            Some((project, Named::Issue(id))) if id == self.id => Some(project),
-            _ => None,
+    log: &str,
+    merged: Option<bool>,
+    dev: &mut Dev,
+) -> Result<(), CliError> {
+    for commit in scan::commits(log) {
+        let commit = match commit {
+            Ok(commit) => commit,
+            Err(gap) => {
+                dev.gaps.push(gap);
+                continue;
+            }
         };
-        self.known.insert(written.to_owned(), project);
-        Ok(project)
-    }
-
-    /// Adds each commit of `log` that names the Issue to `dev`.
-    fn commits(&mut self, log: &str, merged: Option<bool>, dev: &mut Dev) -> Result<(), CliError> {
-        for commit in scan::commits(log) {
-            let commit = match commit {
-                Ok(commit) => commit,
-                Err(gap) => {
-                    dev.gaps.push(gap);
-                    continue;
-                }
-            };
-            let closes = self.line("closes", commit.body, commit.at)?;
-            let named = closes || self.line("refs", commit.body, commit.at)?;
-            if named {
-                dev.commits.push(Naming {
-                    commit: commit.id.to_owned(),
-                    at_ms: commit.at.saturating_mul(1000),
-                    subject: commit.subject.trim().to_owned(),
-                    pr: commit.pr(),
-                    closes,
-                    merged,
-                    ships: None,
-                });
-            }
-            if !closes && self.line("closes", commit.subject, commit.at)?
-                || !named && self.line("refs", commit.subject, commit.at)?
-            {
-                let unread = "a Closes or Refs in the subject is not read; put it in the body";
-                dev.notes.push(format!("{}: {unread}", &commit.id[..7]));
-            }
+        let mut says = |word, text| -> Result<bool, CliError> {
+            Ok(!lines.named(word, text, commit.at, Some(id))?.is_empty())
+        };
+        let closes = says("closes", commit.body)?;
+        let named = closes || says("refs", commit.body)?;
+        if named {
+            dev.commits.push(Naming {
+                commit: commit.id.to_owned(),
+                at_ms: commit.at.saturating_mul(1000),
+                subject: commit.subject.trim().to_owned(),
+                pr: commit.pr(),
+                closes,
+                merged,
+                ships: None,
+            });
         }
-        Ok(())
-    }
-
-    /// Whether a line of `text` starting with `word`, in a commit made at
-    /// `at`, names the Issue.
-    fn line(&mut self, word: &str, text: &str, at: i64) -> Result<bool, CliError> {
-        for written in text.lines().flat_map(|line| scan::keys(word, line).0) {
-            if let Some(project) = self.named(written)?
-                && !scan::predates(self.here, at, project, Some(self.id))?
-            {
-                return Ok(true);
-            }
+        if !closes && says("closes", commit.subject)? || !named && says("refs", commit.subject)? {
+            let note = format!("{}: {}", &commit.id[..7], scan::IN_SUBJECT);
+            dev.notes.push(note);
         }
-        Ok(false)
     }
+    Ok(())
 }
 
 impl Dev {
@@ -224,7 +186,10 @@ impl Dev {
         };
         let ids: Vec<&str> = merged.iter().map(|naming| naming.commit.as_str()).collect();
         let ships = releases.of(&ids)?;
-        for (naming, ships) in merged.iter_mut().zip(ships) {
+        for (naming, mut ships) in merged.iter_mut().zip(ships) {
+            for gap in ships.gaps.drain(..) {
+                releases.gap(gap);
+            }
             naming.ships = Some(ships);
         }
         self.gaps.append(&mut releases.gaps);

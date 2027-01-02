@@ -53,9 +53,11 @@ mod scheme_edit;
 mod scheme_seen;
 mod session;
 mod setup;
+mod shipped;
 mod shortlist;
 mod show;
 mod start;
+mod tags;
 mod trace;
 mod tui;
 mod undo;
@@ -102,6 +104,7 @@ const GROUPS: [(&str, &[&str]); 6] = [
             "comment",
             "check",
             "plan",
+            "shipped",
             "notifications",
             "link",
             "unlink",
@@ -289,6 +292,17 @@ enum Command {
     ///
     /// A snapshot outlives the file, and each one stays in `tm history`.
     Plan(plan::Plan),
+    /// List what is merged but unreleased, or what a Release holds.
+    ///
+    /// By Component, each Issue with the level its bump files ask for, from
+    /// the commits on the default branch with a `Closes` or `Refs` line for
+    /// it, as this clone last fetched them, and for a Release those its tag
+    /// holds. Issues that ask for no version
+    /// bump are counted apart.
+    Shipped {
+        /// A Release, by its tag, such as v0.9.0 or review-cycle@0.53.0.
+        release: Option<String>,
+    },
     /// Link two Issues, such as `tm link TM-1 blocks TM-2`.
     ///
     /// A Link reads from either end: `tm link TM-2 is blocked by TM-1` makes
@@ -860,6 +874,7 @@ fn run(command: Option<Command>, json: bool) -> Result<Output, CliError> {
         Some(Command::Sessions { limit }) => session::list(limit, json),
         Some(Command::Shortlist(args)) => shortlist::run(&args, json),
         Some(Command::Show(args)) => show::run(&args),
+        Some(Command::Shipped { release }) => shipped::run(release.as_deref()),
         Some(Command::History { issue, limit, all }) => history::run(&issue, limit, all, json),
         Some(Command::Undo {
             batch,

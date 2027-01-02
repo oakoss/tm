@@ -8,7 +8,7 @@ use std::process::Output;
 use serde_json::Value;
 use tm_core::Actor;
 
-use crate::support::{Scratch, initialized, text, tm, tm_command};
+use crate::support::{Scratch, git, initialized, text, tm, tm_command};
 
 /// `tm` in a directory no repo or Workspace reaches.
 fn elsewhere(scratch: &Scratch, args: &[&str]) -> String {
@@ -117,6 +117,11 @@ fn every_command_in_the_guide_runs_as_printed() {
         store.create_issue(&jace, project, "task", title).unwrap();
     }
     drop(store);
+    // For tm shipped.
+    fs::create_dir(repo.join(".changeset")).unwrap();
+    fs::write(repo.join(".changeset/README.md"), "").unwrap();
+    git(&scratch, &repo, &["add", ".changeset"]);
+    git(&scratch, &repo, &["commit", "--quiet", "-m", "bump files"]);
 
     let guide = elsewhere(&scratch, &["guide"]);
     let mut batch = String::new();
