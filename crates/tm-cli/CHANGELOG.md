@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.0 (2027-01-02)
+
+### Added
+
+`tm doctor` on a healthy store gives the date of the newest backup and whether it can be read, and names any backups `tm export --dated` kept from being replaced. It warns when that backup cannot be read, and how to write a fresh one, and when it holds records the store does not, as after the store lost its last writes or an older backup was restored. It also warns when the backups cannot be looked at, as on a disk that is not mounted, and when something else has a backup's name. None of these changes its exit code. `--json` gains `newest_backup` and `kept_backups`.
+
+`tm history` shows what changed when someone rewrites a long text, such as a description or a plan, instead of only its size, and what an edited comment or Check said before: the lines lost and gained, and in a line mostly kept, the words marked `[-lost-]` and `{+gained+}`. `--json` gives an edited Check's earlier text as `before`.
+
+`tm show KEY --dev` lists the branches named for an Issue, and the commits with a `Closes` or `Refs` line for it, each with its date, subject and whether it is on the default branch yet. `--json` carries them as `dev`. It reads the local repository when asked, and says so when it cannot read all of it.
+
+`tm show KEY --dev` says which Release each merged commit shipped in, such as `ships in review-cycle@0.53.0`, or that it is not released yet, in a repo that uses oakum bump files. It reads the bump files the commit added and the repo's tags (`name@1.2.3`, `name/v1.2.3`, `name-v1.2.3`, or `v1.2.3` where no tag names the Component), with nothing to configure. A commit with no bump file is told as such, since it may still have changed what ships. `--json` has it as `ships` on each commit.
+
+`tm shipped` lists the Issues merged and not released yet, by Component, each with the level its bump files ask for and its pull requests. `tm shipped v0.9.0`, or `tm shipped review-cycle@0.53.0`, lists the Issues in that Release. Issues that ask for no version bump are counted apart, so no merged Issue is left out, and a name that is no Release is answered with the nearest ones.
+
+`tm show KEY --dev` and `tm shipped` count a change as released by the first Release that used its bump file up, and a repo that moves from `v1.2.3` tags to `name@1.2.3` ones keeps the plain tag for what that shipped.
+
+### Fixed
+
+On macOS a write clones the store for the read-only Snapshot instead of copying it, so its time no longer grows with the Workspace: on 10,000 Issues, `tm comment` takes about a third of the time it did. Where a clone is not possible the store is copied as before. A write no longer warns that the Snapshot was not updated when it was and only the checkpoint after it failed.
+
+`tm findings --json` and `tm memories --json` give as `total` how many matched, as `tm list` does, and as `held` how many there are to filter: a Project's, an Issue's with `--issue`, or this repo's with `--path`. `total` was the number held, so a Project whose Findings are all settled read as having open ones. `tm findings --state all` no longer advises `--state all` when nothing matches.
+
+`tm doctor` finds damage to the store, which it used to pass: a record that does not match its hash or is gone from the log, and faults in the database file, even one too damaged to open. It names what is damaged, exits 1, and lists every backup with how many of the log's records it lacks and how many it holds that the log does not. Choosing one and restoring it is left to a person. Where it can read only the Snapshot, as in a sandbox, it now says the store was not checked and exits 1. `--json` gains `damaged`, `file_faults`, `store_checked` and `backups`. `tm export` refuses a log with a damaged record instead of writing it out, and a damaged index no longer makes it write a file `tm import` refuses. Errors from a damaged store name `tm doctor`.
+
+The diff tm shows before it writes a file, as in `tm scheme edit`, `tm setup` and saving a View, shows only what changes, with up to three lines around it. It repeated every line between two edits as if it had changed. It also says when a file's final newline comes or goes, shows control and hidden characters as text, so a file cannot disguise what you say yes to, and in `tm tui` says when there is more below.
+
+`tm heartbeat`, which the hooks run after every tool use, no longer starts git or takes the write lock while none of the session's Claims is due for renewal and none was taken over. An identity it cannot resolve is told when a Claim comes due or was taken over; a Claim with no expiry never comes due.
+
+`tm export --dated` no longer replaces today's backup when that one holds records the log has since lost, as after restoring an older backup. It keeps the earlier file as `<date>-kept.jsonl` beside the new one and says so. A backup from today that it cannot read is kept the same way.
+
+`tm git scan` says when it may have read the wrong branch because git cannot read a damaged `main` or `master`, local or on origin, or because `origin/HEAD` points at a branch that is damaged or gone. It used to read another branch without a word, so a finished Issue could stay open with no reason given. `tm show --dev` says so too, and so do `tm prime` and the edit hook when they check Path Claims. When no branch is left to read, the error names each damaged one, and says how to repair origin's when only those are damaged. The advice for an origin never fetched now fetches first; `git remote set-head` alone failed there.
+
+`tm setup claude` and `tm setup codex`, with `--undo` too, leave a settings file alone when its `.claude` or `.codex` folder is a symlink. They used to write or delete the file the link led to, while the diff showed a path inside the repo. The refusal, as for a settings file that is a symlink, now names the real file and lists the hooks of tm's to add or take out there by hand, and `tm init` no longer sends you to a setup that would refuse. An undo that deletes a file now ends with "Deleted", as its question does, and an undo says to commit the file only where git tracks it.
+
+`tm setup claude --undo` says which files it will delete. Undoing tm's hooks in both settings files asked only to "Remove tm's hooks from" them, even when that deleted one or both, as it does a file left with nothing else in it. The question now says "Delete" for a file that goes and "Remove tm's hooks from" for one that stays, for one file as for two, and the diff above it, `--json`'s too, shows a deleted file as `git diff` does, with `+++ /dev/null`.
+
 ## 0.8.0 (2026-12-24)
 
 ### Added
