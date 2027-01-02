@@ -70,7 +70,8 @@ pub(crate) struct Show {
           value_parser = comment_limit)]
     comments: Option<Comments>,
     /// Also list this repository's branches named for it, and the commits
-    /// with a `Closes` or `Refs` line for it.
+    /// with a `Closes` or `Refs` line for it, each with the Release it shipped
+    /// in where the repository has bump files.
     #[arg(long)]
     dev: bool,
 }

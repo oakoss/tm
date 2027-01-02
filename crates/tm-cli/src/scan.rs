@@ -547,7 +547,11 @@ pub(crate) fn branches(dir: &Path) -> Result<(String, Vec<String>), CliError> {
     refs(dir, "--format=%(refname)", &["refs/heads", "refs/remotes"])
 }
 
-fn refs(dir: &Path, format: &str, asked: &[&str]) -> Result<(String, Vec<String>), CliError> {
+pub(crate) fn refs(
+    dir: &Path,
+    format: &str,
+    asked: &[&str],
+) -> Result<(String, Vec<String>), CliError> {
     let (refs, said) = git_said(dir, &[&["for-each-ref", format], asked].concat())?;
     // A warning that names no ref is about git's config.
     let unread = said.lines().filter(|line| line.contains("refs/"));
@@ -585,6 +589,19 @@ fn git_said(dir: &Path, args: &[&str]) -> Result<(String, String), CliError> {
     Ok((text(&output.stdout), text(&output.stderr)))
 }
 
+/// The bytes git printed, by [`crate::git::output_from`].
+pub(crate) fn git_from(dir: &Path, args: &[&str], input: &str) -> Result<Vec<u8>, CliError> {
+    let output = crate::git::output_from(dir, args, input).map_err(|err| cannot_run(&err))?;
+    if !output.status.success() {
+        return Err(git_failed(args, &output));
+    }
+    Ok(output.stdout)
+}
+
+fn cannot_run(err: &std::io::Error) -> CliError {
+    CliError::new("git_failed", format!("cannot run git: {err}"))
+}
+
 /// `git_failed` for the git `args` that ended as `output`, with what git said.
 pub(crate) fn git_failed(args: &[&str], output: &std::process::Output) -> CliError {
     let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -601,8 +618,7 @@ pub(crate) fn git_failed(args: &[&str], output: &std::process::Output) -> CliErr
 
 /// [`crate::git::output`], as a `git_failed` error when git cannot run.
 pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output, CliError> {
-    crate::git::output(dir, args)
-        .map_err(|err| CliError::new("git_failed", format!("cannot run git: {err}")))
+    crate::git::output(dir, args).map_err(|err| cannot_run(&err))
 }
 
 /// The commits in `range` with a line that starts with one of `words`, such

@@ -85,7 +85,7 @@ fn an_issues_branches_and_commits_are_listed_and_similar_keys_are_not() {
     assert_eq!(commits[1]["merged"], false);
     let expected = json!({
         "commit": closes, "at_ms": (at + 1) * 1000, "subject": "chore: dated",
-        "pr": null, "closes": true, "merged": true,
+        "pr": null, "closes": true, "merged": true, "ships": null,
     });
     assert_eq!(commits[3], expected);
     assert_eq!(commits[4]["closes"], false);

@@ -980,3 +980,28 @@ fn a_check_keeps_the_stores_warnings_whether_it_judges_or_not() {
         );
     }
 }
+
+#[test]
+fn an_older_scheme_a_partial_clone_left_out_is_fetched() {
+    let scratch = Scratch::new();
+    let repo = two_tasks(&scratch);
+    repo_scheme(&repo, AREA);
+    git(&scratch, &repo, &["add", "--all"]);
+    git(&scratch, &repo, &["commit", "--quiet", "-m", "scheme"]);
+    git(
+        &scratch,
+        &repo,
+        &["config", "uploadpack.allowFilter", "true"],
+    );
+    let partial = repo.with_file_name("partial");
+    let to = partial.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--no-checkout", "--no-local"];
+    let clone = [&clone[..], &["--filter=blob:none", ".", to]].concat();
+    git(&scratch, &repo, &clone);
+    repo_scheme(&partial, AREA);
+    let config = ".config/tm.toml";
+    fs::copy(repo.join(config), partial.join(config)).unwrap();
+    let check = ["scheme", "check", "--against", "HEAD"];
+    let out = tm(&scratch, &partial, &check);
+    assert!(out.status.success(), "{out:?}");
+}
