@@ -3,6 +3,7 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -10,10 +11,11 @@ use serde_json::{Value, json};
 use crate::error::CliError;
 use crate::output::printable;
 use crate::scan;
+use crate::tags::{Left, Tags, Whose};
 
 /// The size of version change a bump file asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Level {
+pub(crate) enum Level {
     Patch,
     Minor,
     Major,
@@ -31,7 +33,7 @@ impl Level {
         found.map(|(_, level)| *level)
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         LEVELS[self as usize].0
     }
 }
@@ -42,33 +44,37 @@ pub(crate) struct Ships {
     /// How many bump files the commit adds.
     files: usize,
     /// How many of them could not be read.
-    unread: usize,
-    components: Vec<Component>,
+    pub(crate) unread: usize,
+    pub(crate) components: Vec<Component>,
+    /// The bump files that name no Component, or cannot be read.
+    rest: Vec<String>,
+    /// What of them could not be read.
+    pub(crate) gaps: Vec<String>,
 }
 
 #[derive(Debug)]
-struct Component {
-    name: String,
-    level: Level,
-    state: State,
+pub(crate) struct Component {
+    pub(crate) name: String,
+    pub(crate) level: Level,
+    pub(crate) state: State,
 }
 
 /// What is known of a Component, the more telling the greater.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum State {
-    /// No tag holds the commit, and its bump file is gone from the default
-    /// branch or names the Component no more.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum State {
+    /// No Release shipped it, and its bump file is gone from the default branch
+    /// or names the Component no more.
     Gone,
     /// Git cannot read a tag or a bump file that would tell.
     Unknown,
     /// Its bump file on the default branch still names it.
     Waiting,
-    /// The tag of the first Release that holds the commit.
+    /// The tag of the first Release that shipped it.
     Released(String),
 }
 
 impl State {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Gone => "gone",
             Self::Unknown => "unknown",
@@ -144,10 +150,71 @@ impl<'a> Releases<'a> {
             return Ok(());
         }
         let commits: Vec<&str> = tags.iter().map(|(_, commit)| *commit).collect();
-        let walk = ["rev-list", "--parents", "--stdin"];
+        let walk = ["rev-list", "--topo-order", "--parents", "--stdin"];
         let history = scan::git_from(self.dir, &walk, &lines(&commits))?;
-        self.tags = Tags::of(&tags, &String::from_utf8_lossy(&history));
+        let left = self.left(&tags)?;
+        self.tags = Tags::of(&tags, &String::from_utf8_lossy(&history), &left);
         Ok(())
+    }
+
+    /// What the commit of each of `tags` has yet to release.
+    fn left<'t>(&mut self, tags: &[(&str, &'t str)]) -> Result<HashMap<&'t str, Left>, CliError> {
+        // By way of the folder above, since git answers alike for a folder
+        // that is not there and one it cannot read.
+        let roots: Vec<String> = tags
+            .iter()
+            .map(|(_, at)| format!("{at}^{{tree}}"))
+            .collect();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let roots = objects(self.dir, &roots)?;
+        let mut folders = Vec::new();
+        for ((name, commit), root) in tags.iter().zip(roots) {
+            let Some(root) = root else {
+                self.left_gap(name);
+                continue;
+            };
+            let mut entries = tree_entries(&root, commit.len() / 2).into_iter();
+            let folder = entries.find(|(entry, _)| entry == "40000 .changeset");
+            folders.extend(folder.map(|(_, id)| (*name, *commit, id)));
+        }
+        let ids: Vec<&str> = folders.iter().map(|(.., id)| id.as_str()).collect();
+        let mut files = Vec::new();
+        for ((name, commit, _), folder) in folders.iter().zip(objects(self.dir, &ids)?) {
+            let Some(folder) = folder else {
+                self.left_gap(name);
+                continue;
+            };
+            for (entry, id) in tree_entries(&folder, commit.len() / 2) {
+                let file = entry.split_once(' ').map(|(_, file)| file.to_owned());
+                let file = file.filter(|file| is_bump_file(file));
+                files.extend(file.map(|file| (*name, *commit, file, id)));
+            }
+        }
+        let blobs: Vec<&str> = files.iter().map(|(.., id)| id.as_str()).collect();
+        let texts = blob_texts(self.dir, &blobs)?;
+        let mut left: HashMap<&str, Left> = HashMap::new();
+        for (name, commit, file, id) in files {
+            // One git has that is no bump file is left, and told of its commit.
+            if !texts.contains_key(&id) {
+                let (file, tag) = (printable(&file), printable(name));
+                self.gap(format!(
+                    "a change may be shown as released too late, since git cannot read bump \
+                     file {file} as the tag {tag} has it"
+                ));
+            }
+            let named = texts.get(&id).and_then(|text| bumps(text));
+            let named = named.map(|bumps| bumps.into_iter().map(|(name, _)| name).collect());
+            left.entry(commit).or_default().insert(file, named);
+        }
+        Ok(left)
+    }
+
+    fn left_gap(&mut self, tag: &str) {
+        let tag = printable(tag);
+        self.gap(format!(
+            "a change may be shown as released too early, since git cannot read what the tag \
+             {tag} had yet to release"
+        ));
     }
 
     fn tag_gap(&mut self, why: &str) {
@@ -155,9 +222,58 @@ impl<'a> Releases<'a> {
         self.gap(format!("a Release may be missing, since {why}"));
     }
 
-    fn gap(&mut self, gap: String) {
+    /// Keeps `gap`, once.
+    pub(crate) fn gap(&mut self, gap: String) {
         if !self.gaps.contains(&gap) {
             self.gaps.push(gap);
+        }
+    }
+
+    /// Refuses a `typed` name that is no Release here, with the nearest.
+    pub(crate) fn check(&self, typed: &str) -> Result<(), CliError> {
+        if self.tags.whose(typed).is_some() {
+            return Ok(());
+        }
+        let near = self.tags.nearest(typed);
+        let known = if near.is_empty() {
+            "no tag here is, and one would be named v1.2.3 or name@1.2.3".to_owned()
+        } else {
+            format!("the nearest here: {}", near.join(", "))
+        };
+        let (typed, known) = (printable(typed), printable(&known));
+        let message =
+            format!("no tag {typed} is a Release here; {known}; git fetch --tags may bring more");
+        Err(CliError::new("not_found", message).with("nearest", near))
+    }
+
+    /// Whether `commit`, which `ships` was read of, belongs with `release`, or
+    /// for none, with what is not released.
+    pub(crate) fn has(&mut self, release: Option<&str>, commit: &str, ships: &Ships) -> bool {
+        let components = ships.components.iter();
+        if (components.map(|one| &one.state)).any(|state| self.lists(release, state)) {
+            return true;
+        }
+        if !ships.components.is_empty() && ships.rest.is_empty() {
+            return false;
+        }
+        let rest: Vec<&str> = ships.rest.iter().map(String::as_str).collect();
+        let Some(release) = release else {
+            return self.tags.opener(&Whose::Anyones, commit, &rest).is_none();
+        };
+        let Some(whose) = self.tags.whose(release) else {
+            return false;
+        };
+        let first = self.tags.opener(&whose, commit, &rest).map(str::to_owned);
+        first.is_some_and(|first| self.tags.covers(release, &first))
+    }
+
+    /// Whether `release` covers a Component in `state`, or for none, whether
+    /// it is not released.
+    pub(crate) fn lists(&self, release: Option<&str>, state: &State) -> bool {
+        match (release, state) {
+            (Some(release), State::Released(tag)) => self.tags.covers(release, tag),
+            (Some(_), _) | (None, State::Released(_)) => false,
+            (None, _) => true,
         }
     }
 
@@ -207,18 +323,24 @@ impl<'a> Releases<'a> {
             files: files.len(),
             ..Ships::default()
         };
-        let mut named: BTreeMap<String, (Level, State)> = BTreeMap::new();
+        let mut named: BTreeMap<String, (Level, State, Vec<&str>)> = BTreeMap::new();
         for (name, blob) in files {
             let Some(bumps) = read(blob) else {
                 ships.unread += 1;
+                ships.rest.push((*name).to_owned());
                 let name = printable(name);
-                self.gap(format!("{}: cannot read its bump file {name}", &id[..7]));
+                let gap = format!("{}: cannot read its bump file {name}", &id[..7]);
+                ships.gaps.push(gap);
                 continue;
             };
             let now = self.waiting.get(*name).map(|blob| read(blob));
             if let Some(None) = now {
                 let name = printable(name);
-                self.gap(format!("cannot read bump file {name} as it is now"));
+                let gap = format!("cannot read bump file {name} as it is now");
+                ships.gaps.push(gap);
+            }
+            if bumps.is_empty() {
+                ships.rest.push((*name).to_owned());
             }
             for (component, level) in bumps {
                 let state = match &now {
@@ -230,11 +352,12 @@ impl<'a> Releases<'a> {
                 };
                 match named.entry(component) {
                     Entry::Vacant(new) => {
-                        new.insert((level, state));
+                        new.insert((level, state, vec![*name]));
                     }
                     Entry::Occupied(mut held) => {
                         let held = held.get_mut();
                         held.0 = held.0.max(level);
+                        held.2.push(*name);
                         if state > held.1 {
                             held.1 = state;
                         }
@@ -242,8 +365,8 @@ impl<'a> Releases<'a> {
                 }
             }
         }
-        let components = named.into_iter().map(|(name, (level, state))| {
-            let state = match self.tags.first(Some(&name), id) {
+        let components = named.into_iter().map(|(name, (level, state, files))| {
+            let state = match self.tags.first(&Whose::Component(name.clone()), id, &files) {
                 Some(tag) => State::Released(tag.to_owned()),
                 None if self.unread_tags => State::Unknown,
                 None => state,
@@ -298,7 +421,7 @@ impl Ships {
             ("ships in ", tags, ""),
             ("not released yet: ", waiting, ""),
             (
-                "no tag here holds it, and its bump file is gone or names it no more: ",
+                "no Release here shipped it, and its bump file is gone or names it no more: ",
                 gone,
                 "; git fetch --tags may bring one",
             ),
@@ -327,8 +450,12 @@ impl Ships {
 /// The name of the bump file at `path`, or `None` for another file.
 fn bump_file(path: &str) -> Option<&str> {
     let name = path.strip_prefix(".changeset/")?;
+    is_bump_file(name).then_some(name)
+}
+
+fn is_bump_file(name: &str) -> bool {
     let other = name == "README.md" || name.starts_with('_') || name.contains('/');
-    (!other && name.strip_suffix(".md").is_some()).then_some(name)
+    !other && name.strip_suffix(".md").is_some()
 }
 
 /// The name and blob of each bump file each commit adds, from what
@@ -358,25 +485,50 @@ fn lines(ids: &[&str]) -> String {
 
 /// The text of each of `blobs`, by id, but for those git does not have.
 fn blob_texts(dir: &Path, blobs: &[&str]) -> Result<HashMap<String, String>, CliError> {
-    let mut texts = HashMap::new();
-    let printed = scan::git_from(dir, &["cat-file", "--batch"], &lines(blobs))?;
+    let texts = blobs.iter().zip(objects(dir, blobs)?);
+    let texts = texts.filter_map(|(blob, text)| {
+        let text = String::from_utf8_lossy(&text?).into_owned();
+        Some(((*blob).to_owned(), text))
+    });
+    Ok(texts.collect())
+}
+
+/// What git holds under each of `names`, in their order, but for those it
+/// does not have.
+fn objects(dir: &Path, names: &[&str]) -> Result<Vec<Option<Vec<u8>>>, CliError> {
+    let printed = scan::git_from(dir, &["cat-file", "--batch"], &lines(names))?;
     let mut rest = printed.as_slice();
-    // `<blob> blob <size>`, the text and a line break, or `<blob> missing`.
-    while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+    let mut next = || {
+        // `<id> <type> <size>`, the content and a line break, or
+        // `<name> missing`.
+        let end = rest.iter().position(|byte| *byte == b'\n')?;
         let about = String::from_utf8_lossy(&rest[..end]);
         rest = &rest[end + 1..];
-        let mut words = about.split(' ');
-        let blob = words.next().unwrap_or_default();
-        let Some(size) = words.nth(1).and_then(|size| size.parse().ok()) else {
-            continue;
-        };
-        let Some((text, after)) = rest.split_at_checked(size) else {
+        let size = about.split(' ').nth(2)?.parse().ok()?;
+        let (content, after) = rest.split_at_checked(size)?;
+        rest = after.get(1..).unwrap_or_default();
+        Some(content.to_vec())
+    };
+    Ok(names.iter().map(|_| next()).collect())
+}
+
+/// The entries of a folder as git stores it, each a mode and name with the id
+/// it leads to: `<mode> <name>`, a NUL and an id of `id` bytes.
+fn tree_entries(mut tree: &[u8], id: usize) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
+    while let Some(end) = tree.iter().position(|byte| *byte == 0) {
+        let Some((entry, rest)) = tree.split_at_checked(end + 1 + id) else {
             break;
         };
-        texts.insert(blob.to_owned(), String::from_utf8_lossy(text).into_owned());
-        rest = after.get(1..).unwrap_or_default();
+        let name = String::from_utf8_lossy(&entry[..end]).into_owned();
+        let mut id = String::new();
+        for byte in &entry[end + 1..] {
+            let _ = write!(id, "{byte:02x}");
+        }
+        entries.push((name, id));
+        tree = rest;
     }
-    Ok(texts)
+    entries
 }
 
 /// The Components a bump file's frontmatter releases and how far each bumps, or
@@ -410,213 +562,9 @@ fn bumps(text: &str) -> Option<Vec<(String, Level)>> {
     None
 }
 
-/// A repo's tags and the commits they hold.
-#[derive(Default)]
-struct Tags {
-    /// Each tag's name and the commit it is on.
-    all: Vec<(String, usize)>,
-    /// Each commit's number, by id.
-    commits: HashMap<String, usize>,
-    /// Each commit's parents, by number.
-    parents: Vec<Vec<usize>>,
-    /// The tag of the first Release of a Component that holds each commit,
-    /// for the Components asked about so far.
-    first: HashMap<Option<String>, Vec<Option<usize>>>,
-}
-
-impl Tags {
-    /// `tags` with their commits, in the history `git rev-list --parents`
-    /// printed of them.
-    fn of(tags: &[(&str, &str)], history: &str) -> Self {
-        let mut read = Self::default();
-        for line in history.lines() {
-            let mut ids = line
-                .split(' ')
-                .map(|id| read.number(id))
-                .collect::<Vec<_>>();
-            if !ids.is_empty() {
-                let commit = ids.remove(0);
-                read.parents[commit] = ids;
-            }
-        }
-        for (name, commit) in tags {
-            let commit = read.number(commit);
-            read.all.push(((*name).to_owned(), commit));
-        }
-        read
-    }
-
-    fn number(&mut self, id: &str) -> usize {
-        if let Some(number) = self.commits.get(id) {
-            return *number;
-        }
-        let number = self.parents.len();
-        self.commits.insert(id.to_owned(), number);
-        self.parents.push(Vec::new());
-        number
-    }
-
-    /// The tag of the first Release of `component` that holds `commit`, or
-    /// for `None` the first plain version tag.
-    fn first(&mut self, component: Option<&str>, commit: &str) -> Option<&str> {
-        let commit = *self.commits.get(commit)?;
-        let component = component.map(str::to_owned);
-        if !self.first.contains_key(&component) {
-            let first = self.holders(component.as_deref());
-            self.first.insert(component.clone(), first);
-        }
-        let tag = self.first.get(&component)?.get(commit).copied()??;
-        Some(&self.all[tag].0)
-    }
-
-    /// The first of a Component's Releases to hold each commit.
-    fn holders(&self, component: Option<&str>) -> Vec<Option<usize>> {
-        let mut first = vec![None; self.parents.len()];
-        for tag in self.releases(component) {
-            self.mark(tag, &mut first);
-        }
-        first
-    }
-
-    /// The tags of a Component's Releases, lowest version first. Plain
-    /// version tags are its own where no tag names it, and where one does,
-    /// those from before the first that does.
-    fn releases(&self, component: Option<&str>) -> Vec<usize> {
-        let sorted = |component: Option<&str>| {
-            let tags = self.all.iter().enumerate();
-            let mut tags: Vec<(([u64; 3], bool), usize)> = tags
-                .filter_map(|(at, (name, _))| Some((numbered(name, component)?, at)))
-                .collect();
-            tags.sort_unstable();
-            tags
-        };
-        let named = component.map_or_else(Vec::new, |name| sorted(Some(name)));
-        let mut plain = sorted(None);
-        // A version's prereleases come before it.
-        let earliest = named
-            .iter()
-            .min_by_key(|((version, pre), _)| (*version, !pre));
-        if let Some((_, earliest)) = earliest {
-            let mut before = vec![None; self.parents.len()];
-            self.mark(*earliest, &mut before);
-            let on = self.all[*earliest].1;
-            plain.retain(|(_, tag)| {
-                let commit = self.all[*tag].1;
-                commit != on && before[commit].is_some()
-            });
-        }
-        let releases = plain.into_iter().chain(named);
-        let releases = releases.filter(|((_, pre), _)| !pre);
-        releases.map(|(_, tag)| tag).collect()
-    }
-
-    /// Marks every commit `tag` holds that `marked` does not have yet.
-    fn mark(&self, tag: usize, marked: &mut [Option<usize>]) {
-        let mut next = vec![self.all[tag].1];
-        while let Some(commit) = next.pop() {
-            if marked[commit].is_none() {
-                marked[commit] = Some(tag);
-                next.extend(&self.parents[commit]);
-            }
-        }
-    }
-}
-
-/// The version in `tag`, and whether it is a prerelease, which is no Release:
-/// `component@1.2.3`, `component/v1.2.3` or `component-v1.2.3`, or for no
-/// component `v1.2.3`.
-fn numbered(tag: &str, component: Option<&str>) -> Option<([u64; 3], bool)> {
-    let rest = match component {
-        Some(component) => tag.strip_prefix(component)?.strip_prefix(['@', '/', '-'])?,
-        None => tag,
-    };
-    let rest = rest.strip_prefix('v').unwrap_or(rest);
-    let core = rest.split_once('-').map(|(core, _)| core);
-    let mut parts = core.unwrap_or(rest).split('.');
-    let mut next = || {
-        let part = parts.next()?;
-        let digits = part.bytes().all(|byte| byte.is_ascii_digit());
-        part.parse().ok().filter(|_| digits)
-    };
-    let version = [next()?, next()?, next()?];
-    parts.next().is_none().then_some((version, core.is_some()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_tag_is_a_components_only_by_its_whole_name() {
-        for tag in ["a-b@1.2.3", "a-b/v1.2.3", "a-b-v1.2.3", "a-b@v1.2.3"] {
-            assert_eq!(
-                numbered(tag, Some("a-b")),
-                Some(([1, 2, 3], false)),
-                "{tag}"
-            );
-            assert_eq!(numbered(tag, Some("a")), None, "{tag}");
-            assert_eq!(numbered(tag, None), None, "{tag}");
-        }
-        let scoped = numbered("@x/ui@0.1.0", Some("@x/ui"));
-        assert_eq!(scoped, Some(([0, 1, 0], false)));
-        assert_eq!(numbered("v1.2.3", None), Some(([1, 2, 3], false)));
-        assert_eq!(numbered("v1.2.3-rc.1", None), Some(([1, 2, 3], true)));
-        for other in ["v1.2", "v1.2.3.4", "v1.2.+3", "nightly", "v..1"] {
-            assert_eq!(numbered(other, None), None, "{other}");
-        }
-    }
-
-    /// Commits `1` to `6` in a line, with `side` off `2`.
-    const HISTORY: &str = "6 5\n5 4\n4 3\nside 2\n3 2\n2 1\n1\n";
-
-    #[test]
-    fn the_first_release_is_the_lowest_version_that_holds_the_commit() {
-        let tags = [
-            ("a@0.10.0", "5"),
-            ("a@0.2.0", "3"),
-            ("a@0.1.9", "side"),
-            ("b@1.0.0", "4"),
-            ("d@2.0.0-rc.1", "4"),
-            ("v0.9.0", "4"),
-        ];
-        let mut tags = Tags::of(&tags, HISTORY);
-        let mut first = |component, commit| tags.first(component, commit).map(str::to_owned);
-        for (component, commit, tag) in [
-            (Some("a"), "2", Some("a@0.1.9")),
-            (Some("a"), "3", Some("a@0.2.0")),
-            (Some("a"), "4", Some("a@0.10.0")),
-            (Some("a"), "6", None),
-            (Some("a"), "elsewhere", None),
-            (Some("c"), "3", Some("v0.9.0")),
-            // Its one tag is a prerelease, on the commit of the plain one.
-            (Some("d"), "3", None),
-            (None, "3", Some("v0.9.0")),
-        ] {
-            let told = first(component, commit);
-            assert_eq!(told.as_deref(), tag, "{component:?} {commit}");
-        }
-    }
-
-    #[test]
-    fn plain_tags_from_before_a_components_first_are_its_own() {
-        let tags = [
-            ("v0.1.0", "1"),
-            ("v0.2.0", "3"),
-            ("a@0.3.0-rc.1", "4"),
-            ("a@0.3.0", "5"),
-            ("v9.0.0", "6"),
-        ];
-        let mut tags = Tags::of(&tags, HISTORY);
-        let mut first = |commit| tags.first(Some("a"), commit).map(str::to_owned);
-        for (commit, tag) in [
-            ("1", Some("v0.1.0")),
-            ("2", Some("v0.2.0")),
-            ("4", Some("a@0.3.0")),
-            ("6", None),
-        ] {
-            assert_eq!(first(commit).as_deref(), tag, "{commit}");
-        }
-    }
 
     #[test]
     fn a_bump_file_is_read_by_its_frontmatter() {

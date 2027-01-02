@@ -47,6 +47,7 @@ mod scheme_seen;
 mod sessions;
 mod setup;
 mod shapes;
+mod shipped;
 mod shortlist;
 mod show;
 mod smoke;

@@ -230,34 +230,53 @@ pub(crate) fn predates(
     Ok(created.is_some_and(before))
 }
 
+/// Why a Key a commit writes names no one Issue.
+const NOTHING: &str = "is no Issue";
+const SEVERAL: &str = "more than one imported Issue came from that id";
+
+pub(crate) const IN_SUBJECT: &str =
+    "a Closes or Refs in the subject is not read; put it in the body";
+
+/// What a line that names an Issue starts with, for [`log`].
+pub(crate) const NAMING: &str = "closes|refs";
+
 /// Which Issues the lines of commits name, by the rules of [`names`] and
 /// [`predates`], with what each Key read so far names.
 pub(crate) struct Lines<'a> {
     here: &'a Here,
-    known: HashMap<String, Option<(ProjectId, Uuid)>>,
+    known: HashMap<String, Option<(ProjectId, Named)>>,
+    /// What was written for a Key that names no one Issue, and why not.
+    pub(crate) unknown: Vec<String>,
 }
 
 impl<'a> Lines<'a> {
     pub(crate) fn new(here: &'a Here) -> Self {
-        let known = HashMap::new();
-        Self { here, known }
+        Self {
+            here,
+            known: HashMap::new(),
+            unknown: Vec::new(),
+        }
     }
 
-    /// The Issue the Key `written` names, whenever it was written.
-    pub(crate) fn issue(&mut self, written: &str) -> Result<Option<(ProjectId, Uuid)>, CliError> {
+    fn read(&mut self, written: &str) -> Result<Option<(ProjectId, Named)>, CliError> {
         if let Some(known) = self.known.get(written) {
             return Ok(*known);
         }
-        let issue = match names(self.here, written)? {
-            Some((project, Named::Issue(id))) => Some((project, id)),
+        let named = names(self.here, written)?;
+        self.known.insert(written.to_owned(), named);
+        Ok(named)
+    }
+
+    /// The Issue the Key `written` names, whenever it was written.
+    pub(crate) fn issue(&mut self, written: &str) -> Result<Option<Uuid>, CliError> {
+        Ok(match self.read(written)? {
+            Some((_, Named::Issue(id))) => Some(id),
             _ => None,
-        };
-        self.known.insert(written.to_owned(), issue);
-        Ok(issue)
+        })
     }
 
     /// The Issues that lines of `text` starting with `word` name, in a commit
-    /// made at `at`; with `only`, no other Issue is looked at.
+    /// made at `at`; with `only`, no other Key is looked at.
     pub(crate) fn named(
         &mut self,
         word: &str,
@@ -265,19 +284,34 @@ impl<'a> Lines<'a> {
         at: i64,
         only: Option<Uuid>,
     ) -> Result<Vec<Uuid>, CliError> {
-        let mut named = Vec::new();
+        let mut issues = Vec::new();
         for written in text.lines().flat_map(|line| keys(word, line).0) {
-            let Some((project, id)) = self.issue(written)? else {
+            let Some((project, named)) = self.read(written)? else {
                 continue;
             };
-            if only.is_none_or(|only| only == id)
-                && !named.contains(&id)
-                && !predates(self.here, at, project, Some(id))?
-            {
-                named.push(id);
+            let id = match named {
+                Named::Issue(id) => Some(id),
+                Named::Nothing | Named::Several => None,
+            };
+            let passed = only.is_some_and(|only| id != Some(only));
+            if passed || predates(self.here, at, project, id)? {
+                continue;
+            }
+            match named {
+                Named::Issue(id) if issues.contains(&id) => {}
+                Named::Issue(id) => issues.push(id),
+                Named::Nothing => {
+                    let key = written.to_ascii_uppercase();
+                    self.unknown.push(format!("{key} {NOTHING}"));
+                }
+                Named::Several => {
+                    let written = printable(written);
+                    self.unknown
+                        .push(format!("{written} is unclear: {SEVERAL}"));
+                }
             }
         }
-        Ok(named)
+        Ok(issues)
     }
 }
 
@@ -302,13 +336,12 @@ fn named(
         Named::Issue(_) => {}
         Named::Nothing => {
             let key = &closing.key;
-            warnings.push(format!("{shipped} closes {key}, which is no Issue"));
+            warnings.push(format!("{shipped} closes {key}, which {NOTHING}"));
         }
         Named::Several => {
             let written = printable(&closing.written);
-            let why = "more than one imported Issue came from that id";
             warnings.push(format!(
-                "{shipped} closes {written}, but {why}, so none moved"
+                "{shipped} closes {written}, but {SEVERAL}, so none moved"
             ));
         }
     }

@@ -98,7 +98,7 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     let mut branches = Vec::new();
     for full in refs.lines() {
         for key in scan::branch_keys(full) {
-            if lines.issue(&key)?.is_some_and(|(_, named)| named == id) {
+            if lines.issue(&key)?.is_some_and(|named| named == id) {
                 branches.push(full);
                 break;
             }
@@ -111,11 +111,11 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
             range.extend(["--not", &default.full]);
         }
         let merged = (default.is_some() && !shallow).then_some(false);
-        let log = scan::log(dir, WORDS, &range)?;
+        let log = scan::log(dir, scan::NAMING, &range)?;
         commits(&mut lines, id, &log, merged, &mut dev)?;
     }
     if let Some(default) = &default {
-        let log = scan::log(dir, WORDS, &[&default.full])?;
+        let log = scan::log(dir, scan::NAMING, &[&default.full])?;
         commits(&mut lines, id, &log, Some(true), &mut dev)?;
         if !shallow {
             match dev.shipped(dir, &default.full) {
@@ -132,9 +132,6 @@ fn read(here: &Here, id: Uuid) -> Result<Dev, CliError> {
     dev.branches = branches.into_iter().map(scan::shown).collect();
     Ok(dev)
 }
-
-/// What a line naming an Issue starts with.
-const WORDS: &str = "closes|refs";
 
 /// Adds each commit of `log` that names the Issue `id` to `dev`.
 fn commits(
@@ -169,8 +166,8 @@ fn commits(
             });
         }
         if !closes && says("closes", commit.subject)? || !named && says("refs", commit.subject)? {
-            let unread = "a Closes or Refs in the subject is not read; put it in the body";
-            dev.notes.push(format!("{}: {unread}", &commit.id[..7]));
+            let note = format!("{}: {}", &commit.id[..7], scan::IN_SUBJECT);
+            dev.notes.push(note);
         }
     }
     Ok(())
@@ -189,7 +186,10 @@ impl Dev {
         };
         let ids: Vec<&str> = merged.iter().map(|naming| naming.commit.as_str()).collect();
         let ships = releases.of(&ids)?;
-        for (naming, ships) in merged.iter_mut().zip(ships) {
+        for (naming, mut ships) in merged.iter_mut().zip(ships) {
+            for gap in ships.gaps.drain(..) {
+                releases.gap(gap);
+            }
             naming.ships = Some(ships);
         }
         self.gaps.append(&mut releases.gaps);

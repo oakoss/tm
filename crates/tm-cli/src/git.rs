@@ -5,8 +5,9 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 /// What `git args` printed in `dir`, however it exited. It takes no
-/// optional locks, so it never holds up another git, and git's trace
-/// variables are left out, so stderr carries only what git has to say.
+/// optional locks, so it never holds up another git. git's trace variables
+/// are left out, so stderr carries only what git has to say, and so are those
+/// that change what a path in `args` means.
 pub(crate) fn output(dir: &Path, args: &[&str]) -> io::Result<Output> {
     let _git = tracing::debug_span!("git", ?args).entered();
     command(dir, args).output()
@@ -37,7 +38,8 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0");
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_TRACE") {
+        let named = name.to_string_lossy();
+        if named.starts_with("GIT_TRACE") || named.ends_with("_PATHSPECS") {
             command.env_remove(name);
         }
     }

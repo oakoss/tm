@@ -21,6 +21,9 @@ Find work
   tm list is:blocked         the open Issues an open Issue or a Gate holds
                              back, each with what holds it;
                              blocked-by:KEY, what KEY blocks
+  tm shipped                 what is merged and waits for a Release, by
+                             Component; tm shipped v0.9.0, what one
+                             Release holds
   tm history KEY             what happened to an Issue, who did it, what
                              a rewritten text lost and gained, and each
                              write's batch for tm undo
