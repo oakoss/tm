@@ -2,7 +2,7 @@
 //! commit is on the default branch, and comments where it shipped. tm only
 //! reads git here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -228,6 +228,57 @@ pub(crate) fn predates(
     let view = issue.map(|id| here.store.issue(id)).transpose()?.flatten();
     let created = view.and_then(|view| view.fields.get("created").and_then(Value::as_i64));
     Ok(created.is_some_and(before))
+}
+
+/// Which Issues the lines of commits name, by the rules of [`names`] and
+/// [`predates`], with what each Key read so far names.
+pub(crate) struct Lines<'a> {
+    here: &'a Here,
+    known: HashMap<String, Option<(ProjectId, Uuid)>>,
+}
+
+impl<'a> Lines<'a> {
+    pub(crate) fn new(here: &'a Here) -> Self {
+        let known = HashMap::new();
+        Self { here, known }
+    }
+
+    /// The Issue the Key `written` names, whenever it was written.
+    pub(crate) fn issue(&mut self, written: &str) -> Result<Option<(ProjectId, Uuid)>, CliError> {
+        if let Some(known) = self.known.get(written) {
+            return Ok(*known);
+        }
+        let issue = match names(self.here, written)? {
+            Some((project, Named::Issue(id))) => Some((project, id)),
+            _ => None,
+        };
+        self.known.insert(written.to_owned(), issue);
+        Ok(issue)
+    }
+
+    /// The Issues that lines of `text` starting with `word` name, in a commit
+    /// made at `at`; with `only`, no other Issue is looked at.
+    pub(crate) fn named(
+        &mut self,
+        word: &str,
+        text: &str,
+        at: i64,
+        only: Option<Uuid>,
+    ) -> Result<Vec<Uuid>, CliError> {
+        let mut named = Vec::new();
+        for written in text.lines().flat_map(|line| keys(word, line).0) {
+            let Some((project, id)) = self.issue(written)? else {
+                continue;
+            };
+            if only.is_none_or(|only| only == id)
+                && !named.contains(&id)
+                && !predates(self.here, at, project, Some(id))?
+            {
+                named.push(id);
+            }
+        }
+        Ok(named)
+    }
 }
 
 /// The Issue `closing` names, if it can close one.

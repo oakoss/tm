@@ -247,7 +247,7 @@ fn what_cannot_be_read_is_told_and_a_repo_without_bump_files_says_nothing() {
     bump(&repo, "two.md", "a: minor\n");
     save(&scratch, &repo, "Closes TM-2");
     fs::create_dir_all(repo.join(".git/refs/tags")).unwrap();
-    let missing = "a Release may be missing, since git said: ";
+    let missing = "a Release may be missing, since git ";
     let unknown = "unknown, since git cannot read a tag or a bump file: a (minor)";
     // The second names an object the repo does not have, which git passes
     // over in silence.
